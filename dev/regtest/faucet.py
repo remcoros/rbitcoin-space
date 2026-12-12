@@ -2,7 +2,7 @@
 """Exercise the actual signer on a disposable rbitcoin chain. See docs/FAUCET.md."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -16,6 +16,9 @@ import time
 
 import regtest as r
 
+if not __debug__:
+    raise SystemExit("Faucet tests require Python assertions. Remove -O and unset PYTHONOPTIMIZE.")
+
 NODE = "ghcr.io/rbitcoin-org/rbitcoin:0.10.2@sha256:bfad0f290e20dfabf8b6402aeb8412a15bc8e1cbb8f842a2fe4542384662c04c"
 ROOT = Path(__file__).resolve().parents[2]
 SIGNER = ROOT / "target/debug/faucet-signer"
@@ -24,6 +27,11 @@ PAYOUT = 1_000_000
 
 def endpoints():
     return dict(rpc=f"http://127.0.0.1:{r.port('rpc')}", esplora=f"http://127.0.0.1:{r.port('esplora')}")
+
+
+def require_regtest():
+    if r.rpc("getblockchaininfo")["chain"] != "regtest":
+        raise RuntimeError("faucet test requires a private regtest node")
 
 
 def rpc_socket(path, op, **args):
@@ -61,6 +69,7 @@ class Wallet:
         self.stop()
         self.cfg.update(overrides)
         (self.path / "signer.json").write_text(json.dumps(self.cfg))
+        self.started = time.monotonic()
         self.process = subprocess.Popen([SIGNER], env=self.env)
         for _ in range(120):
             if self.process.poll() is not None:
@@ -74,7 +83,12 @@ class Wallet:
     def stop(self):
         if self.process and self.process.poll() is None:
             self.process.terminate()
-            self.process.wait(timeout=10)
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+                raise
 
     def admin(self, op, **kwargs):
         if op != "status":
@@ -106,33 +120,30 @@ def test_wallet():
     # Ignore all inherited compose settings and never reuse an existing project.
     os.environ.update(REGTEST_PROJECT="faucet-" + secrets.token_hex(10), REGTEST_IMAGE=NODE)
     r._ports.clear()
-    with tempfile.TemporaryDirectory() as work:
-        wallet = None
-        try:
-            r.cmd_up(None)
-            assert r.rpc("getblockchaininfo")["chain"] == "regtest"
-            for _ in range(4):
-                r.mine(27)
-            wallet = Wallet(Path(work))
-            initial = wallet.start()
-            assert initial["node_ready"], initial
-            wallet.address = initial["address"]
-            assert wallet.address.startswith("bcrt1")
-            # The harness mines to a native SegWit script whose witness it knows.
-            coinbase = r.take_coins()[0][0]
-            wallet.destination = r.esplora(f"/tx/{coinbase}")["vout"][0]["scriptpubkey_address"]
-            wallet.deposit(50_000_000)
-            assert wallet.claim(1)["problem"] == "unfunded"
-            assert wallet.admin("status")["slots"] == 0
-            r.mine(1)
-            funded = wallet.admin("reconcile")
-            assert funded["spendable"] == 50_000_000, funded
-            yield wallet
-        finally:
-            if wallet:
-                wallet.stop()
-            r.compose("down", "-v")
-            r._ports.clear()
+    with tempfile.TemporaryDirectory() as work, ExitStack() as cleanup:
+        # Always remove our chain, even if the signer fails to shut down.
+        cleanup.callback(r._ports.clear)
+        cleanup.callback(r.compose, "down", "-v")
+        r.cmd_up(None)
+        require_regtest()
+        for _ in range(4):
+            r.mine(27)
+        wallet = Wallet(Path(work))
+        cleanup.callback(wallet.stop)
+        initial = wallet.start()
+        assert initial["node_ready"], initial
+        wallet.address = initial["address"]
+        assert wallet.address.startswith("bcrt1")
+        # The harness mines to a native SegWit script whose witness it knows.
+        coinbase = r.take_coins()[0][0]
+        wallet.destination = r.esplora(f"/tx/{coinbase}")["vout"][0]["scriptpubkey_address"]
+        wallet.deposit(50_000_000)
+        assert wallet.claim(1)["problem"] == "unfunded"
+        assert wallet.admin("status")["slots"] == 0
+        r.mine(1)
+        funded = wallet.admin("reconcile")
+        assert funded["spendable"] == 50_000_000, funded
+        yield wallet
 
 
 def recover(w):
@@ -154,6 +165,7 @@ def recover(w):
               for n in range(1, r.rpc("getblockcount") + 1)]
     r._ports.clear()
     r.cmd_reset(None)
+    require_regtest()
     for block in blocks:
         assert r.rpc("submitblock", block) is None
     assert not r.rpc("getrawmempool")
@@ -169,6 +181,23 @@ def recover(w):
     assert w.pay(1) == first and w.pay(2) == second
     print("Two chained payments recovered with identical transaction IDs and two slots.", flush=True)
     return first
+
+
+def check_nine_claims(w, *, confirmed):
+    # A pass revisits at most four confirmed payments. A periodic poll can
+    # change which four are next, so wait for the full set before checking each.
+    deadline = time.monotonic() + 15
+    while True:
+        result = w.admin("reconcile")
+        assert result["slots"] == 9, result
+        if result["confirmed"] == (9 if confirmed else 0):
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"receipts did not reach confirmed={confirmed}: {result}")
+        time.sleep(0.25)
+    for n in range(1, 10):
+        receipt, = w.status(n)["receipts"]
+        assert (receipt["state"] == "confirmed") == confirmed, (n, receipt)
 
 
 def branches(w, first):
@@ -191,13 +220,11 @@ def branches(w, first):
     assert ninth["vin"][0]["txid"] == deposit
     assert w.admin("status")["slots"] == 9
     tip = r.mine(1)[0]
-    assert w.admin("reconcile")["confirmed"] == 9
-    assert w.status(1)["receipts"][0]["state"] == "confirmed"
+    check_nine_claims(w, confirmed=True)
     r.rpc("invalidateblock", tip)
-    assert w.admin("reconcile")["slots"] == 9
-    assert w.status(1)["receipts"][0]["state"] != "confirmed"
+    check_nine_claims(w, confirmed=False)
     r.rpc("reconsiderblock", tip)
-    assert w.admin("reconcile")["confirmed"] == 9
+    check_nine_claims(w, confirmed=True)
     assert w.status()["state"] == "ready"
     print("Eight payments shared one limit. An unrelated deposit, confirmation and reorg passed.", flush=True)
 
@@ -244,12 +271,16 @@ def maintenance(w):
     # A standalone split is only allowed after the normal payout path has had
     # a minute to split its own change. Check the real timer and fee on-chain.
     w.start(maintenance=True)
-    deadline = time.monotonic() + 85
-    while not r.rpc("getrawmempool"):
-        if time.monotonic() > deadline:
+    while True:
+        mempool = r.rpc("getrawmempool")
+        elapsed = time.monotonic() - w.started
+        if elapsed > 85:
             raise TimeoutError("no reserve split")
+        if mempool:
+            assert elapsed >= 60, f"early reserve split after {elapsed:.2f} seconds"
+            [split] = mempool
+            break
         time.sleep(1)
-    [split] = r.rpc("getrawmempool")
     tx = r.esplora(f"/tx/{split}")
     assert len(tx["vout"]) == 8
     assert 0 < tx["fee"] <= w.cfg["max_fee"]

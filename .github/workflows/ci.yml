@@ -78,6 +78,8 @@ jobs:
               - *rust
               - *web
               - dev/regtest/**
+              # Receipt navigation in web/e2e/faucet.e2e.ts reads this directly.
+              - fixtures/esplora/testnet4/tx-unconfirmed.json
             faucet:
               - *rust
               - dev/regtest/**

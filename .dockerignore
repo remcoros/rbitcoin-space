@@ -18,6 +18,7 @@ web/playwright-report/
 **/signer.json
 **/web.json
 **/*.sqlite*
-/.backups/
+**/.backups/
 **/store.json
 **/.cookie
+**/rpc.cookie

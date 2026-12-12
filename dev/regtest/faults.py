@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Crash the signer on either side of the journal commit and the node's acceptance."""
 
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -78,9 +78,8 @@ class Proxy(BaseHTTPRequestHandler):
 
 @contextmanager
 def intercept(wallet, boundary):
-    if r.rpc("getblockchaininfo")["chain"] != "regtest":
-        raise RuntimeError("fault test requires a private regtest node")
-    with HTTPServer(("127.0.0.1", 0), Proxy) as server:
+    faucet.require_regtest()
+    with HTTPServer(("127.0.0.1", 0), Proxy) as server, ExitStack() as cleanup:
         server.wallet = wallet
         server.boundary = boundary
         server.stopped = False
@@ -89,13 +88,11 @@ def intercept(wallet, boundary):
         server.sent = []
         thread = Thread(target=server.serve_forever)
         thread.start()
-        try:
-            wallet.start(rpc=f"http://127.0.0.1:{server.server_port}")
-            yield server
-        finally:
-            wallet.stop()
-            server.shutdown()
-            thread.join()
+        cleanup.callback(thread.join)
+        cleanup.callback(server.shutdown)
+        cleanup.callback(wallet.stop)
+        wallet.start(rpc=f"http://127.0.0.1:{server.server_port}")
+        yield server
 
 
 def journal(wallet, proxy, committed):

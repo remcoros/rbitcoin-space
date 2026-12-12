@@ -59,7 +59,7 @@ To retire, pause and settle payments, then mark the faucet retired. Preview the 
 
 ## Local verification
 
-Run the following from the fork root. Docker Compose is required for the private chain. Each script creates a fresh randomly named project and removes its own node and data. The test build requires both the `regtest` feature and an explicit environment switch set by the harness. The image build selects neither.
+Run the following from the fork root with Python assertions enabled. Remove `-O` and unset `PYTHONOPTIMIZE` before running the scripts. Docker Compose is required for the private chain. Each chain test creates a fresh randomly named project and removes its own node and data. The test build requires both the `regtest` feature and an explicit environment switch set by the harness. The image build selects neither.
 
 ```sh
 cargo fmt --all -- --check
@@ -74,4 +74,4 @@ python3 -B dev/regtest/faults.py
 
 The first exercise removes the whole mempool and reconstructs just the mined chain. It checks transaction identities, child inputs, recipient activity, the eighth payout, an unrelated deposit, reorgs, cookie replacement, concurrent requests, paused recovery and stale sweep approval. The maintenance test waits for the real one-minute timer. The limit test submits 500 distinct payments, checks the refusal of claim 501 and restarts the signer. The fault test stops the process at preflight, before submission and after the node accepts a payment. The Rust HTTP tests use a loopback provider. The frontend faucet tests use browser fixtures.
 
-After building and loading a local production image, run `python3 -B dev/regtest/faucet_image.py IMAGE_ID` to exercise the two containers, wallet initialization, read-only claims mount, redirects, pause state and signer outage. The separate StartOS wrapper describes how to build both S9PKs. Local checks do not establish live OAuth registrations, proxy trust, StartOS restore behavior or Testnet5 relay.
+After building and loading a local production image, run `python3 -B dev/regtest/faucet_image.py IMAGE_ID` to exercise the two containers, wallet initialization, read-only claims mount, redirects, pause state and signer outage. It also checks that the signer rejects `FAUCET_REGTEST=1` and leaves an empty wallet directory untouched. The separate StartOS wrapper describes how to build both S9PKs. Local checks do not establish live OAuth registrations, proxy trust, StartOS restore behavior or Testnet5 relay.
