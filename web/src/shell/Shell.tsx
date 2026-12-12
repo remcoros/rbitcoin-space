@@ -90,7 +90,12 @@ export function Shell(props: { children?: JSX.Element }) {
           </p>
         </div>
       </Show>
-      <Header networks={networks} ark={() => config()?.ark} lightning={() => config()?.lightning} />
+      <Header
+        networks={networks}
+        ark={() => config()?.ark}
+        lightning={() => config()?.lightning}
+        faucet={() => config()?.faucet}
+      />
       <main id="main" class="site-main" tabindex="-1" ref={main}>
         <Errored
           fallback={(error, reset) => {
@@ -113,7 +118,11 @@ export function Shell(props: { children?: JSX.Element }) {
           </Pending>
         </Errored>
       </main>
-      <Footer version={() => config()?.version} broadcast={() => config()?.broadcast} />
+      <Footer
+        version={() => config()?.version}
+        broadcast={() => config()?.broadcast}
+        faucet={() => config()?.faucet}
+      />
     </>
   );
 }

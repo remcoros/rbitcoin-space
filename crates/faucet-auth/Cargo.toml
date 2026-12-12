@@ -1,0 +1,37 @@
+[package]
+name = "faucet-auth"
+description = "Server-side OAuth and browser sessions for the Testnet5 faucet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Only the server's dev-dependencies enable the loopback provider.
+test-provider = []
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+faucet-protocol.workspace = true
+form_urlencoded.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ring.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+tokio = { workspace = true, features = ["time"] }
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

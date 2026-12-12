@@ -1,0 +1,69 @@
+# Testnet5 faucet
+
+This fork of [rbitcoin.space v0.6.0](https://github.com/smolcars/rbitcoin-space/tree/v0.6.0) adds an optional Testnet5 faucet. The explorer stays at `/testnet5/`. The short paths `/` and `/faucet` redirect to the explorer and `/testnet5/faucet`. Visitors supply a native SegWit or Taproot receive address from their own wallet. Testnet4, Testnet5 and Signet share address encodings. The signer checks the node's chain and genesis independently.
+
+## Boundaries
+
+| Component | Has access to | Cannot do through its normal interface |
+| --- | --- | --- |
+| `rbitcoin-space` | Explorer data, node reads, OAuth clients, private identity key, memory-only sessions and claim socket | Read the seed or journal, select inputs, change a payout amount or order a sweep |
+| `faucet-signer` | Wallet, payment journal, node credentials, claims socket and a separate administration socket | Accept HTTP, OAuth tokens, arbitrary transaction bytes or a caller-selected amount |
+| StartOS actions | Operator settings, backup volumes and administration socket | Issue visitor claims or show a visitor's account history |
+
+The signer trusts the web process to authenticate a provider account. A compromised web process could invent account codes and spend up to the signer's rolling limit. Protect the host, proxy and OAuth registrations. Fees have separate per-transaction limits. There is no aggregate daily fee allowance.
+
+The StartOS service `rbitcoin-space-testnet-faucet` builds both subcontainers from one image. Only the explorer exposes a website. Run each binary as uid and gid 65532 in its own mount namespace. Never mount the signer settings, wallet or administration directory in the explorer. Mount the claims directory read-only in the explorer and writable in the signer. Unix socket access still works through a read-only mount. Both configuration files are private. Their exact fields are in [faucet-protocol](../crates/faucet-protocol/src/lib.rs). The wrapper generates them from operator settings.
+
+- `FAUCET_CONFIG` selects the explorer's web JSON file. It requires only `TESTNET5_*` endpoints, `BROADCAST_ENABLED=false` and `LOG_REQUESTS=off`. Keep client logging, analytics, Onion-Location, MCP and base paths disabled. `SITE_NAME` controls the branding. The explorer alone runs without this JSON file.
+- `FAUCET_SIGNER_CONFIG` selects the signer's JSON file. Set `rpc` and `esplora` to the node's private HTTP origins with ports and `cookie` to the mounted cookie file. The signer re-reads the cookie. The wrapper subscribes to changes for explorer credentials.
+- `faucet-signer init /wallet` runs only on first installation with an empty private directory. Normal startup requires both the original wallet and matching journal. The directory lock excludes a second signer using the same volume. Never run two copies of a backup.
+- The production signer accepts only Testnet5. It requires rbitcoin with RPC, Electrum for the explorer, Esplora and the script-hash index. The test target is rbitcoin 0.10.2. An unreachable signer, absent OAuth settings or unverified ingress leaves the public explorer available.
+
+## Sign-in and claims
+
+Use a dedicated HTTPS host. For an installation at `https://testnet5.info`, retain the existing Testnet4 registrations and append these exact callbacks where the provider allows it. Check the available slots and verify both sites before opening payouts. Shared registrations also share provider limits and secret rotations.
+
+| OAuth provider | Additional callback | Requested permissions |
+| --- | --- | --- |
+| GitHub | `https://testnet5.info/auth/callback/github` | Public identity, no extra scope |
+| Discord | `https://testnet5.info/auth/callback/discord` | `identify` |
+| X | `https://testnet5.info/auth/callback/x` | `users.read tweet.read` |
+
+Preserve the host, path, query and WebSocket upgrades through the tunnel. Configure one immediate proxy IP that replaces the forwarded scheme with `https` for secure requests. Do not trust a shared bridge or a client-supplied forwarding header. Check direct access with forged headers and leave sign-in disabled if the peer cannot be distinguished. Bypass caching and request logging on `/auth/*` and `/testnet5/app/faucet*`. Keep the Cloudflare analytics beacon off. Verify any visitor-IP header independently before using it for rate limits.
+
+The private routes sit outside the explorer's cross-origin API. A status GET returns availability, payout, return address, spendable balance and account rules. A signed-in session also sees its own last 50 receipts. Browser POSTs require the configured HTTPS host and peer, exact origin and `X-Faucet-CSRF`. Login uses single-use state bound to the browser and provider, S256 PKCE and a five-minute deadline. A callback can create a session, never a payment. Session cookies are host-only, Secure and HttpOnly. Sessions expire after 30 minutes or disappear on restart. A policy change invalidates old sessions and quotes.
+
+After the account-age check, only an HMAC-SHA256 account code survives. Its input is `faucet-v1`, a zero byte, the provider name, another zero byte and the decimal account ID. The key is 32 random bytes unique to this installation. Back it up with the journal. Tokens, profile details and account dates are discarded. No visitor seed is needed. A payment's script and value become public on broadcast.
+
+## Accounting and recovery
+
+The initial payout is 1,000,000 sats net. The initial cap is 500 claims per rolling 24 hours. Age defaults to six calendar months. Zero months disables that check. Zero repeat days means one lifetime payment per provider account. The optional GitHub operator can repeat after submission, subject to all other checks. Start paused. The wrapper initially limits fees to 10 sat/vB and 10,000 sats per transaction. An operator can adjust these values.
+
+1. The wallet generates a random 32-byte seed and derives separate Taproot receiving and change keys. Only confirmed external deposits count. Coins below 1,000 sats are excluded. The normal scan checks at most 128 deposit candidates and 128 recorded change outputs. If the public script exceeds index or response limits, independently verified change may remain usable. Investigate the incomplete scan in StartOS before further funding or retirement.
+2. Prefer confirmed funds and split useful change into a reserve of up to eight outputs during normal payments. With automatic preparation enabled, the signer also checks for a needed standalone split each minute. At most one standalone split can be outstanding, with at least an hour between splits. Maintenance consumes no claim slot.
+3. Only recorded change still held by the local node can extend an unconfirmed chain. Branches share the default allowance of eight payouts. Recipient spends count toward the node's cluster limits. The signer checks the live fee floor, cluster headroom and `testmempoolaccept`. An unsafe new payment is refused before it consumes eligibility.
+4. The single signer journals the unique request, account, selected inputs, change, receipt and exact signed bytes in one SQLite transaction before submitting. Retrying a request ID returns its original receipt only to its owner. A pending or unresolved claim holds a slot. Submitted claims use their first observed submission time. Maintenance fees and retirement transfers never use payout slots.
+5. The signer checks missing payments parent-first and can resubmit only the saved bytes. Pausing stops automatic spending and rebroadcast. Other funding remains independent. Review unconfirmed, pending and unresolved counts in StartOS. Never delete reservations to force another attempt.
+
+Back up the stopped service's settings and wallet together. This includes provider secrets, the identity key, seed and full journal. Keep the backup private. Restore starts locked. Reconcile all saved payments, check the missing interval since backup and confirm that no other signer is running. A backup cannot reconstruct lost eligibility records from the chain. Completing recovery leaves spending paused. Re-enable explicitly after review.
+
+To retire, pause and settle payments, then mark the faucet retired. Preview the destination, exact fee, net amount and excluded funds. Confirm the single-use preview within two minutes. Changes to the selected inputs or fee require a new preview. Each sweep uses at most 128 inputs, subject to the fee limits. Keep the wallet for later returns. No website route can authorize retirement.
+
+## Local verification
+
+Run the following from the fork root. Docker Compose is required for the private chain. Each script creates a fresh randomly named project and removes its own node and data. The test build requires both the `regtest` feature and an explicit environment switch set by the harness. The image build selects neither.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+RUST_TEST_THREADS=4 cargo test --locked --workspace
+cargo build --locked -p faucet-signer --features regtest
+python3 -B dev/regtest/faucet.py
+python3 -B dev/regtest/faucet.py --maintenance
+python3 -B dev/regtest/faucet.py --limit
+python3 -B dev/regtest/faults.py
+```
+
+The first exercise removes the whole mempool and reconstructs just the mined chain. It checks transaction identities, child inputs, recipient activity, the eighth payout, an unrelated deposit, reorgs, cookie replacement, concurrent requests, paused recovery and stale sweep approval. The maintenance test waits for the real one-minute timer. The limit test submits 500 distinct payments, checks the refusal of claim 501 and restarts the signer. The fault test stops the process at preflight, before submission and after the node accepts a payment. The Rust HTTP tests use a loopback provider. The frontend faucet tests use browser fixtures.
+
+After building and loading a local production image, run `python3 -B dev/regtest/faucet_image.py IMAGE_ID` to exercise the two containers, wallet initialization, read-only claims mount, redirects, pause state and signer outage. The separate StartOS wrapper describes how to build both S9PKs. Local checks do not establish live OAuth registrations, proxy trust, StartOS restore behavior or Testnet5 relay.

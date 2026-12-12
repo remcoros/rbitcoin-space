@@ -12,6 +12,8 @@ rbitcoin.space is a sidecar: one Rust server beside a stock rbitcoin node, a sta
                         └── HTTPS ────────────► Arkade server (Ark indexer)
 ```
 
+The optional [Testnet5 variant](FAUCET.md) adds an isolated Rust signer with its own durable wallet and payment journal. The principles below describe the explorer's derived data. Only the signer owns the payment journal.
+
 ## Principles
 
 1. **The node is the source of truth.** Anything rbitcoin can answer is asked of rbitcoin, never copied into our own store. Blocks, transactions, addresses and spends stay in the node.
@@ -25,6 +27,9 @@ rbitcoin.space is a sidecar: one Rust server beside a stock rbitcoin node, a sta
 | Crate | Path | Owns |
 |---|---|---|
 | `rbitcoin-space` (binary) | `crates/server` | Config, HTTP routes, WebSocket hub, middleware, static file serving, wiring |
+| `faucet-auth` | `crates/faucet-auth` | In-memory OAuth flows, account codes and browser sessions |
+| `faucet-protocol` | `crates/faucet-protocol` | Private configuration and bounded web-to-signer messages |
+| `faucet-signer` | `crates/faucet-signer` | Wallet, signed transaction journal, policy, node submission, recovery and private management |
 | `node` | `crates/node` | Typed clients for rbitcoin: Esplora (TCP and unix socket), Electrum with subscriptions, JSON-RPC |
 | `engine` | `crates/engine` | Mempool tracking, projected blocks, block summaries, the SQLite store. Pure logic is kept separate from I/O so it can be unit-tested |
 | `ln` | `crates/ln` | The gossip-only LDK peer and Lightning graph tracking |

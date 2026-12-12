@@ -14,6 +14,7 @@ arkade = { path = "crates/arkade" }
 bark = { path = "crates/bark" }
 card = { path = "crates/card" }
 engine = { path = "crates/engine" }
+faucet-protocol = { path = "crates/faucet-protocol" }
 ln = { path = "crates/ln" }
 logging = { path = "crates/logging" }
 node = { path = "crates/node" }
@@ -22,8 +23,12 @@ node = { path = "crates/node" }
 # feature only; no libm.
 ab_glyph_rasterizer = "0.1.10"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
+base64 = "0.22.1"
 bitcoin = { version = "0.32.102", default-features = false, features = ["std", "serde"] }
 bytes = "1.12.1"
+# OAuth account age uses UTC calendar months. No timezone database or clock feature.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+form_urlencoded = "1.2.2"
 http-body-util = "0.1.5"
 hyper = { version = "1.12.0", features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
@@ -34,6 +39,9 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 # release; lightning-net-tokio's newest 0.2 release is 0.2.0.
 lightning = { version = "0.2.8", default-features = false, features = ["std"] }
 lightning-net-tokio = "0.2.0"
+# PKCE and account identifiers use the existing TLS cryptography dependencies.
+ring = "0.17.14"
+subtle = "2.6.1"
 # Bundled: a pinned SQLite compiled in, so neither CI nor the distroless image needs libsqlite3.
 # hooks: the progress handler that enforces the read time limit. Adds no crates.
 rusqlite = { version = "0.42.0", default-features = false, features = ["bundled", "hooks"] }

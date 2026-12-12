@@ -1,0 +1,278 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+use crate::{App, Config};
+use axum::body::{Body, to_bytes};
+use axum::http::Request as HttpRequest;
+use axum::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, COOKIE, HOST, LOCATION, REFERRER_POLICY};
+use serde_json::Value;
+use tokio::net::{TcpListener, UnixListener};
+use tower::ServiceExt;
+
+const ORIGIN_URL: &str = "https://faucet.example";
+const STATUS: &str = "/testnet5/app/faucet";
+const ACCOUNT: &str = "1e93d26fac686841becfe96acf306668e94f0b839c5fcbe3bab156fcc0a5e2f4";
+
+fn request(uri: &str) -> axum::http::request::Builder {
+    HttpRequest::builder()
+        .uri(uri)
+        .extension(ConnectInfo(
+            "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+        ))
+        .header(HOST, "faucet.example")
+        .header("x-forwarded-proto", "https")
+}
+
+async fn send(
+    app: &Router,
+    req: axum::http::request::Builder,
+    payload: Value,
+    status: u16,
+) -> (HeaderMap, Value) {
+    let req = if payload.is_null() {
+        req.body(Body::empty())
+    } else {
+        req.method(Method::POST)
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+    }
+    .unwrap();
+    let response = app.clone().oneshot(req).await.unwrap();
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, 65536).await.unwrap();
+    assert_eq!(parts.status.as_u16(), status, "{:?}", bytes);
+    assert!(!parts.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+    assert_eq!(parts.headers[REFERRER_POLICY], "no-referrer");
+    let json = serde_json::from_slice(&bytes).unwrap_or_default();
+    (parts.headers, json)
+}
+
+fn cookie_pair(headers: &HeaderMap) -> &str {
+    let cookie = headers[SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("Secure") && cookie.contains("HttpOnly") && !cookie.contains("Domain"));
+    cookie.split(';').next().unwrap()
+}
+
+fn settings(path: &str) -> Result<Config, String> {
+    Config::from_vars(|k| {
+        Some(
+            match k {
+                "TESTNET5_RPC_HOST" => "127.0.0.1",
+                "TESTNET5_RPC_PORT" => "1",
+                "TESTNET5_RPC_USER" => "test",
+                "TESTNET5_RPC_PASSWORD" => "unused",
+                "TESTNET5_ESPLORA_URL" => "http://127.0.0.1:1",
+                "TESTNET5_ELECTRUM_ADDR" => "127.0.0.1:1",
+                "FAUCET_CONFIG" => path,
+                "BROADCAST_ENABLED" => "false",
+                "LOG_REQUESTS" => "off",
+                _ => return None,
+            }
+            .to_owned(),
+        )
+    })
+}
+
+async fn signer(listener: UnixListener) {
+    let mut paid = false;
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let mut line = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        let req: Request = serde_json::from_str(&line).unwrap();
+        let receipt = json!({"id":"ab".repeat(16),"amount":1000000,"txid":"11".repeat(32),"created":12345678,"state":"submitted"});
+        let reply = match req {
+            Request::Status { account } => {
+                if let Some(account) = account {
+                    assert_eq!(account, ACCOUNT);
+                }
+                // Even if a faulty peer includes history in a public reply it must be stripped.
+                json!({"status":{"state":"ready","payout":1000000,"balance":4000000,
+                    "return_address":"tb1qexample","repeat_days":0,"eligible":!paid,
+                    "receipts":if paid {vec![receipt]} else {vec![]}}})
+            }
+            Request::Claim {
+                account,
+                id,
+                address,
+                version,
+            } => {
+                assert_eq!(account, ACCOUNT);
+                assert_eq!(id, "ab".repeat(16));
+                assert_eq!(address, "tb1qexample");
+                assert_eq!(version, "policy1");
+                assert!(!paid);
+                paid = true;
+                json!({"receipt":receipt})
+            }
+        };
+        stream
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn browser_session_owns_claim_and_receipts() {
+    let dir = std::env::temp_dir().join(format!("faucet-{}", generate_csrf().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let socket = dir.join("s");
+    let path = dir.join("web.json");
+    std::fs::write(
+        &path,
+        json!({
+            "version":"policy1","socket":socket,"origin":ORIGIN_URL,"proxy":"127.0.0.1",
+            "min_age_months":6,"payout":1000000,"repeat_days":0,"identity_key":"2a".repeat(32),
+            "github":{"client_id":"test","client_secret":"example"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut config = settings(path.to_str().unwrap()).unwrap();
+    assert!(!format!("{config:?}").contains(&"2a".repeat(32)));
+    let mock = Router::new()
+        .route(
+            "/login/oauth/access_token",
+            post(|| async { Json(json!({"access_token":"mock","token_type":"bearer"})) }),
+        )
+        .route(
+            "/user",
+            get(|| async {
+                Json(json!({"id":123456789012345678_u64,"created_at":"2010-01-01T00:00:00Z"}))
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    Arc::get_mut(config.faucet.as_mut().unwrap())
+        .unwrap()
+        .auth
+        .as_mut()
+        .unwrap()
+        .set_test_provider(port);
+    let app = App::new(&config).router();
+    let (_, offline) = send(&app, request(STATUS), Value::Null, 200).await;
+    assert_eq!(offline["status"]["state"], "unavailable");
+    assert!(offline["status"]["balance"].is_null());
+    assert_eq!(
+        send(&app, request("/"), Value::Null, 307).await.0[LOCATION],
+        "/testnet5/"
+    );
+    assert_eq!(
+        send(&app, request("/faucet"), Value::Null, 307).await.0[LOCATION],
+        PAGE
+    );
+    let (_, info) = send(&app, request("/app/config"), Value::Null, 200).await;
+    assert_eq!(info["faucet"], true);
+    assert_eq!(info["broadcast"], false);
+    let server = tokio::spawn(signer(UnixListener::bind(&socket).unwrap()));
+    let impostor = || {
+        request(STATUS).extension(ConnectInfo(
+            "127.0.0.2:12345".parse::<SocketAddr>().unwrap(),
+        ))
+    };
+    let (h, public) = send(&app, impostor(), Value::Null, 200).await;
+    assert!(public["csrf"].is_null() && public["secure"] == false && !h.contains_key(SET_COOKIE));
+    let (h, anon) = send(&app, request(STATUS), Value::Null, 200).await;
+    assert_eq!(h[CACHE_CONTROL], "private, no-store");
+    let login = || {
+        request(&format!("{STATUS}/login"))
+            .header(COOKIE, cookie_pair(&h))
+            .header("x-faucet-csrf", anon["csrf"].as_str().unwrap())
+    };
+    send(
+        &app,
+        login().header(ORIGIN, "https://other.example"),
+        json!({"provider":"github"}),
+        403,
+    )
+    .await;
+    send(
+        &app,
+        login()
+            .header(ORIGIN, ORIGIN_URL)
+            .header("x-faucet-csrf", "repeated"),
+        json!({"provider":"github"}),
+        403,
+    )
+    .await;
+    let (login_headers, login) = send(
+        &app,
+        login().header(ORIGIN, ORIGIN_URL),
+        json!({"provider":"github"}),
+        200,
+    )
+    .await;
+    let state = login["url"]
+        .as_str()
+        .unwrap()
+        .split("state=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap();
+    let callback = |name: &str| {
+        request(&format!("/auth/callback/{name}?code=local&state={state}"))
+            .header(COOKIE, cookie_pair(&login_headers))
+    };
+    send(&app, callback("%67ithub"), Value::Null, 400).await;
+    let (session, _) = send(&app, callback("github"), Value::Null, 303).await;
+    assert_eq!(session[LOCATION], PAGE);
+    assert_eq!(session[CACHE_CONTROL], "private, no-store");
+    assert!(
+        !send(&app, callback("github"), Value::Null, 303)
+            .await
+            .0
+            .contains_key(SET_COOKIE)
+    );
+    let me = || request(STATUS).header(COOKIE, cookie_pair(&session));
+    let (_, view) = send(&app, me(), Value::Null, 200).await;
+    assert_eq!(view["provider"], "github");
+    assert!(!view.to_string().contains(ACCOUNT));
+    let action = |name: &str| {
+        request(&format!("{STATUS}/{name}"))
+            .header(COOKIE, cookie_pair(&session))
+            .header(ORIGIN, ORIGIN_URL)
+            .header("x-faucet-csrf", view["csrf"].as_str().unwrap())
+    };
+    let mut claim = json!({"id":"ab".repeat(16),"address":"tb1qexample","version":"old"});
+    send(&app, action("claim"), claim.clone(), 409).await;
+    claim["version"] = json!("policy1");
+    claim["account"] = json!("untrusted");
+    send(&app, action("claim"), claim.clone(), 400).await;
+    claim.as_object_mut().unwrap().remove("account");
+    let (_, paid) = send(&app, action("claim"), claim.clone(), 200).await;
+    assert_eq!(paid["receipt"]["amount"], 1000000);
+    assert_eq!(
+        send(&app, me(), Value::Null, 200).await.1["status"]["receipts"][0],
+        paid["receipt"]
+    );
+    assert_eq!(
+        send(
+            &app,
+            impostor().header(COOKIE, cookie_pair(&session)),
+            Value::Null,
+            200
+        )
+        .await
+        .1["status"]["receipts"],
+        json!([])
+    );
+    server.abort();
+    let _ = server.await;
+    let (_, offline) = send(&app, me(), Value::Null, 200).await;
+    assert_eq!(offline["provider"], "github");
+    assert_eq!(offline["csrf"], view["csrf"]);
+    assert_eq!(offline["status"]["state"], "unavailable");
+    send(&app, action("logout"), json!({}), 200).await;
+    send(&app, action("claim"), claim, 401).await;
+    assert_eq!(
+        send(&app, me(), Value::Null, 200).await.1["status"]["receipts"],
+        json!([])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -222,6 +222,11 @@ impl Pages {
                     "{on}'s newest blocks, its mempool and the blocks it would fill next, live."
                 ),
             },
+            [_, Some("faucet"), None, None] if network == Network::Testnet5 => Head {
+                title: "Faucet".into(),
+                description: "Request Testnet5 coins for your own wallet or return unused coins."
+                    .into(),
+            },
             [_, Some("block"), Some("next"), n] => projected(on, n)?,
             [_, Some("block"), Some(id), None] => self.block(ctx, on, id).await?,
             [_, Some("blocks"), from, None] => {

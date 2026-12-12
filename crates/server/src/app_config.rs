@@ -36,6 +36,7 @@ pub fn routes(config: &Config) -> Router {
         "lightning": config.networks.iter().filter(|n| n.lightning.is_some()).map(|n| n.network.name()).collect::<Vec<_>>(),
         "broadcast": config.broadcast,
         "mcp": config.mcp,
+        "faucet": config.faucet.is_some(),
     });
     Router::new().route(
         "/app/config",

@@ -8,6 +8,7 @@ import "./Footer.css";
 export function Footer(props: {
   version: Accessor<string | undefined>;
   broadcast: Accessor<boolean | undefined>;
+  faucet: Accessor<boolean | undefined>;
 }) {
   return (
     <footer class="site-footer">
@@ -16,7 +17,11 @@ export function Footer(props: {
           <Logo />
           <p>
             <span class="site-footer__name">{SITE_NAME}</span>
-            <span class="muted">A block explorer for rbitcoin.</span>
+            <span class="muted">
+              {props.faucet()
+                ? "Based on the rbitcoin.space block explorer."
+                : "A block explorer for rbitcoin."}
+            </span>
           </p>
         </div>
         <div class="site-footer__row">

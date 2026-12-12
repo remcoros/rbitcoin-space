@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+faucet-protocol.workspace = true
+faucet-auth = { path = "../faucet-auth" }
+subtle.workspace = true
 arkade.workspace = true
 bark.workspace = true
 card.workspace = true
@@ -28,6 +31,7 @@ tower.workspace = true
 tower-http.workspace = true
 
 [dev-dependencies]
+faucet-auth = { path = "../faucet-auth", features = ["test-provider"] }
 # Already built for `ln`: the tests build a real graph to copy from.
 lightning.workspace = true
 # A feature, not a crate: paused clocks for the timing tests.

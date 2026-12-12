@@ -14,3 +14,7 @@ web/test-results/
 web/playwright-report/
 **/.env*
 **/.DS_Store
+**/wallet.key
+**/signer.json
+**/web.json
+**/*.sqlite*

@@ -100,7 +100,13 @@ export function PaletteKey(props: {
     window.addEventListener("resize", place, { passive: true });
     // The field also changes size with the window still: sections arriving beside it narrow it.
     const field = cell.querySelector(".search__field");
-    const sized = typeof ResizeObserver === "function" ? new ResizeObserver(place) : undefined;
+    // On WebKit a read while the field still has zero width can re-enter layout.
+    const sized =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(([entry]) => {
+            if ((entry?.contentRect.width ?? 0) > 0) place();
+          })
+        : undefined;
     if (field) sized?.observe(field);
     return () => {
       cell.removeEventListener("focusin", place);

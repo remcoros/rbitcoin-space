@@ -11,6 +11,7 @@ describe("parseConfig", () => {
       ark: {},
       lightning: [],
       broadcast: false,
+      faucet: false,
     });
   });
 
@@ -24,7 +25,13 @@ describe("parseConfig", () => {
       ark: {},
       lightning: [],
       broadcast: false,
+      faucet: false,
     });
+  });
+
+  it("only enables the faucet on an explicit true", () => {
+    expect(parseConfig({ networks: ["testnet5"], faucet: true })?.faucet).toBe(true);
+    expect(parseConfig({ networks: ["testnet5"], faucet: "true" })?.faucet).toBe(false);
   });
 
   it("reads whether the server broadcasts, only from a true", () => {

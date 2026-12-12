@@ -386,6 +386,8 @@ impl Default for Backfill {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Set only on a dedicated Testnet5 instance. Contains the in-memory login state.
+    pub faucet: Option<std::sync::Arc<crate::faucet::Faucet>>,
     pub listen: SocketAddr,
     /// `WEB_DIR`: the built frontend. `None` (set to the empty string) serves no frontend.
     pub web_dir: Option<PathBuf>,
@@ -686,7 +688,24 @@ impl Config {
             }
         };
 
+        let faucet = if let Some(path) = var("FAUCET_CONFIG") {
+            if !matches!(networks.as_slice(), [n] if n.network == Network::Testnet5)
+                || broadcast
+                || mcp
+                || !base_path.is_empty()
+                || cloudflare_web_analytics
+                || onion_location.is_some()
+                || log_client_addr
+                || log_requests != RequestLog::Off
+            {
+                return Err("FAUCET_CONFIG needs Testnet5 alone at the root, BROADCAST_ENABLED=false, LOG_REQUESTS=off and client logging, MCP, analytics and Onion-Location disabled".into());
+            }
+            Some(std::sync::Arc::new(crate::faucet::Faucet::load(&path)?))
+        } else {
+            None
+        };
         Ok(Self {
+            faucet,
             listen,
             web_dir,
             data_dir,

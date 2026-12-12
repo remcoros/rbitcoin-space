@@ -10,6 +10,10 @@
   Over Tor: <a href="http://7zsiqhi2bnfvwxwpvxu7zfjqra7boz6xahhjaq3nr4dehepfgt2sjtqd.onion"><code>7zsiqhi2bnfvwxwpvxu7zfjqra7boz6xahhjaq3nr4dehepfgt2sjtqd.onion</code></a>
 </p>
 
+## Testnet5 faucet fork
+
+This branch adds an optional [Testnet5 faucet](docs/FAUCET.md) to the v0.6.0 explorer. It uses a separate Rust signer and one dedicated StartOS package. See the [local checks](docs/FAUCET.md#local-verification) before enabling any spending. The upstream image and compose instructions below run the explorer alone.
+
 ## What it is
 
 One Rust server beside a stock rbitcoin node (`nightly-20261122` or later, [`docs/RBITCOIN.md`](docs/RBITCOIN.md)), serving a Solid frontend and an Esplora-compatible API for mainnet, signet, testnet4 and Testnet 5 (regtest for development). It shows blocks, the live mempool with projected blocks and fee recommendations, transactions, addresses, replacements, mining pools and block audits, and the Lightning graph.

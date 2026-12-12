@@ -22,8 +22,19 @@ COPY design/fonts/ /src/design/fonts/
 COPY Cargo.toml /src/Cargo.toml
 RUN bun run build
 
-FROM ${RUST_IMAGE} AS server
+# Cross-build on x86 hosts without installing a host-wide emulator. Native
+# release runners use the compiler already in the pinned Rust image.
+FROM --platform=$BUILDPLATFORM ${RUST_IMAGE} AS toolchain
+ARG BUILDPLATFORM
 ARG TARGETPLATFORM
+RUN if [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ]; then \
+        test "$BUILDPLATFORM:$TARGETPLATFORM" = linux/amd64:linux/arm64 \
+        && apt-get update \
+        && apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+        && rustup target add aarch64-unknown-linux-gnu; \
+    fi
+FROM toolchain AS server
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 # The commit being built, reported at /healthz; the context has no .git to read it from.
 # `unknown` when not given. release.yml passes the same commit as the image's revision label.
 ARG SOURCE_REVISION=unknown
@@ -35,17 +46,21 @@ COPY dev/load/ dev/load/
 # Cached target/ and registry: a change recompiles our own crates, never the dependency tree.
 # Cargo trusts a cached output newer than its sources' mtimes, and a context's mtimes need not
 # be newer (`git archive` stamps every file with its commit's time), so they are made new here.
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=cargo-registry-$TARGETPLATFORM,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-target-$TARGETPLATFORM,target=/src/target \
     find Cargo.toml Cargo.lock crates dev -exec touch {} + \
-    && cargo build --release --locked -p rbitcoin-space \
-    && cp target/release/rbitcoin-space /rbitcoin-space \
+    && target="$(rustc -vV | sed -n 's/^host: //p')" \
+    && if [ "$BUILDPLATFORM" != "$TARGETPLATFORM" ]; then target=aarch64-unknown-linux-gnu; fi \
+    && cargo build --release --locked --target "$target" -p rbitcoin-space -p faucet-signer \
+    && cp target/"$target"/release/rbitcoin-space /rbitcoin-space \
+    && cp target/"$target"/release/faucet-signer /faucet-signer \
     && mkdir /data
 
 FROM ${RUNTIME_IMAGE}
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
 COPY --from=server /rbitcoin-space /usr/local/bin/rbitcoin-space
+COPY --from=server /faucet-signer /usr/local/bin/faucet-signer
 COPY --from=web /src/web/dist /srv/web
 # The one writable place, for the SQLite store. A volume mounted here starts with this owner.
 COPY --from=server --chown=65532:65532 /data /data

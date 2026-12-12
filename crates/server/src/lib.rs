@@ -19,6 +19,7 @@ pub mod difficulty;
 mod docs;
 pub mod error;
 pub mod esplora;
+mod faucet;
 pub mod health;
 mod kept;
 pub mod ledger;
@@ -464,6 +465,10 @@ impl App {
             );
         }
 
+        // Keep all faucet endpoints out of the explorer API and the MCP router.
+        if let Some(faucet) = &config.faucet {
+            app = app.merge(faucet::routes(Arc::clone(faucet)));
+        }
         let cache =
             |v| SetResponseHeaderLayer::overriding(CACHE_CONTROL, HeaderValue::from_static(v));
         let page = axum::handler::Handler::with_state(pages::page, pages);

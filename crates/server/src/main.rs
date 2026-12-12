@@ -82,6 +82,7 @@ fn started(config: &Config, log: logging::Settings) {
         log_client_addr: config.log_client_addr,
         log_max_bytes_per_sec: log.max_bytes_per_sec,
         broadcast_enabled: config.broadcast,
+        faucet_config: config.faucet.is_some(),
         mcp_enabled: config.mcp,
         cloudflare_web_analytics: config.cloudflare_web_analytics,
         onion_location: config.onion_location.as_deref(),
@@ -222,6 +223,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let config = Config {
+            faucet: None,
             listen: addr,
             web_dir: Some("missing".into()),
             data_dir: None,

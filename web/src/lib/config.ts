@@ -12,6 +12,8 @@ export interface AppConfig {
   lightning: Network[];
   /** Whether the server sends transactions (`BROADCAST_ENABLED`); the broadcast page needs it. */
   broadcast: boolean;
+  /** The optional Testnet5 faucet, independent of transaction broadcast. */
+  faucet?: boolean;
 }
 
 /** The `ark` map: known networks, each with a list of short lower-case names. */
@@ -36,7 +38,15 @@ export function parseConfig(body: unknown): AppConfig | null {
   const lightning = "lightning" in body && Array.isArray(body.lightning) ? body.lightning : [];
   const known = (list: unknown[]) => list.filter((n) => isNetwork(n));
   const broadcast = "broadcast" in body && body.broadcast === true;
-  return { networks: known(networks), version, ark, lightning: known(lightning), broadcast };
+  const faucet = "faucet" in body && body.faucet === true;
+  return {
+    networks: known(networks),
+    version,
+    ark,
+    lightning: known(lightning),
+    broadcast,
+    faucet,
+  };
 }
 
 /**

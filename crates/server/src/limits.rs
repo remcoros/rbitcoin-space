@@ -296,7 +296,7 @@ pub fn is_static(path: &str) -> bool {
     let mut segs = path.trim_start_matches('/').split('/');
     let first = segs.next().unwrap_or_default();
     let second = segs.next();
-    !(matches!(first, "api" | "app" | "healthz" | "readyz" | "mcp")
+    !(matches!(first, "api" | "app" | "auth" | "healthz" | "readyz" | "mcp")
         || matches!(second, Some("api" | "app")))
 }
 

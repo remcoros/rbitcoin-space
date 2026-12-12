@@ -4,6 +4,8 @@ A private rbitcoin node on regtest, the build the explorer requires ([`RBITCOIN.
 
 It needs Docker with Compose v2.23 or later, and `python3`. Nothing else: the script uses only the Python standard library.
 
+The [faucet integration checks](FAUCET.md#local-verification) use separate disposable projects pinned to rbitcoin 0.10.2.
+
 ## Quick start
 
 ```bash

@@ -18,6 +18,10 @@ node_modules/
 *.sqlite-shm
 *.sqlite-wal
 /data/
+wallet.key
+/signer.json
+/web.json
+/wallet/
 
 .DS_Store
 

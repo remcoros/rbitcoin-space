@@ -2,7 +2,7 @@ import { useIsRouting, useLocation } from "@solidjs/router";
 import { type Accessor, onSettled } from "solid-js";
 import { Link } from "../components/Link";
 import { SearchField } from "../components/SearchField";
-import { type Network, networkFromPath, stripNetwork } from "../lib/network";
+import { type Network, networkFromPath, paths, stripNetwork } from "../lib/network";
 import { SITE_NAME } from "../lib/site";
 import { Logo } from "./Logo";
 import { NetworkSwitch } from "./NetworkSwitch";
@@ -18,21 +18,24 @@ const NAV = [
   { href: "/mining", label: "Mining", match: (p: string) => /^\/mining(\/|$)/.test(p) },
   { href: "/lightning", label: "Lightning", match: (p: string) => /^\/lightning(\/|$)/.test(p) },
   { href: "/ark", label: "Ark", match: (p: string) => /^\/ark(\/|$)/.test(p) },
+  { href: paths.faucet(), label: "Faucet", match: (p: string) => p === paths.faucet() },
 ];
 
 /**
  * The tabs a network offers: Lightning only where its operator switched it on, Ark only where it
- * has an implementation. Both lists come from the server; while it has not answered, neither shows.
+ * has an implementation, Faucet only on Testnet5 when configured.
  */
 export function tabs(
   network: Network,
   lightning: readonly Network[] | undefined,
   ark: Partial<Record<Network, string[]>> | undefined,
+  faucet = false,
 ) {
   return NAV.filter(
     (item) =>
       (item.href !== "/lightning" || (lightning?.includes(network) ?? false)) &&
-      (item.href !== "/ark" || (ark?.[network]?.length ?? 0) > 0),
+      (item.href !== "/ark" || (ark?.[network]?.length ?? 0) > 0) &&
+      (item.href !== paths.faucet() || (faucet && network === "testnet5")),
   );
 }
 
@@ -42,11 +45,13 @@ export function Header(props: {
   ark: Accessor<Partial<Record<Network, string[]>> | undefined>;
   /** The networks with Lightning switched on, from the server. */
   lightning: Accessor<readonly Network[] | undefined>;
+  faucet: Accessor<boolean | undefined>;
 }) {
   const location = useLocation();
   const isRouting = useIsRouting();
   const page = () => stripNetwork(location.pathname);
-  const nav = () => tabs(networkFromPath(location.pathname), props.lightning(), props.ark());
+  const nav = () =>
+    tabs(networkFromPath(location.pathname), props.lightning(), props.ark(), props.faucet());
   let search: HTMLInputElement | undefined;
   /** The search's text while it has focus: the palette opened from it starts there. */
   const typed = () =>

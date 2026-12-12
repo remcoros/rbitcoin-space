@@ -15,6 +15,7 @@ import {
   withBoth,
 } from "./ark-answers";
 import { withInvoice } from "./decode-answers";
+import { FAUCET, withFaucet, visitor, RECEIPT } from "./faucet-answers";
 import { chain, expect, stubRetargets } from "./fixtures";
 import { KEPT, LARGE, stubLarge } from "./large-address";
 import { ACINQ, mainnet, penalties, recorded, serve } from "./lightning-answers";
@@ -109,6 +110,21 @@ export const PAGES: SweptPage[] = [
   { path: `/regtest/tx/${chain.txs.cpfp_child}`, ready: outputs },
   // Waiting for a transaction: the decoder hands one over in the history entry, never the URL.
   { path: "/regtest/tx/push" },
+  {
+    path: FAUCET,
+    stub: (page) => withFaucet(page),
+    ready: (p) => p.getByRole("button", { name: "Sign in with GitHub" }),
+  },
+  {
+    path: `${FAUCET}#receipts`,
+    stub: async (page) => {
+      const account = visitor("github");
+      account.status.repeat_days = 7;
+      account.status.receipts = [RECEIPT];
+      await withFaucet(page, account);
+    },
+    ready: (p) => p.getByLabel("Testnet5 receive address"),
+  },
   // Two payments pending, one of them a CPFP child.
   { path: `/regtest/address/${chain.addresses.p2wpkh}`, ready: balance },
   // As of a block, with its band (docs/FRONTEND.md "An address as of a block"), in the longest form.

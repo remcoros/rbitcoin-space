@@ -1,0 +1,145 @@
+//! Transactions are immutable after preflight. A timeout at any later await leaves
+//! a durable reservation and only one possible transaction to recover.
+use bitcoin::{Transaction, Txid};
+
+use crate::{
+    Chain, Error, Limits, Result, Signer, Status,
+    funding::headroom,
+    journal::Purpose,
+    spending,
+    wallet::{Coin, Signed, Target},
+};
+
+impl<N: Chain> Signer<N> {
+    pub async fn record(
+        &mut self,
+        purpose: Purpose<'_>,
+        inputs: &[Coin],
+        signed: &Signed,
+        now: u64,
+    ) -> Result<()> {
+        self.node.preflight(&signed.tx).await?;
+        self.db.commit(&self.cfg, purpose, inputs, signed, now)?;
+        self.cached = None;
+        self.submit(&signed.tx, now).await
+    }
+
+    async fn submit(&self, tx: &Transaction, now: u64) -> Result<()> {
+        let id = tx.compute_txid();
+        self.db.attempt(id, now)?;
+        let status = match self.node.submit(tx).await {
+            Ok(()) => Status::Mempool,
+            Err(_) => self.node.status(id).await.unwrap_or(Status::Missing),
+        };
+        self.db.observe(id, status, now.max((self.clock)()?), None)
+    }
+
+    pub async fn maintain(&mut self, now: u64) -> Result<()> {
+        spending(&self.cfg)?;
+        if !self.cfg.maintenance || !self.db.can_split(now)? {
+            return Ok(());
+        }
+        let funding = self.funding().await?;
+        let Some((coin, count)) = funding.split(self.cfg.payout)? else {
+            return Ok(());
+        };
+        let signed = self
+            .wallet
+            .build(&[coin], Target::Split(count), funding.fees)?;
+        self.record(Purpose::Split, &[coin], &signed, now).await
+    }
+
+    // Visit older transactions before children. Even when a parent is outside this batch,
+    // a child can only proceed once the node independently confirms its parent is present.
+    pub async fn reconcile(&mut self, now: u64, manual: bool) -> Result<()> {
+        let limits = self.node.policy().await?;
+        self.cached = None;
+        let mut degraded = false;
+        for id in self.db.due(&self.cfg, now, manual)? {
+            let Ok(status) = self.node.status(id).await else {
+                self.db.deferred(id, now)?;
+                degraded = true;
+                continue;
+            };
+            self.db.observe(
+                id,
+                status,
+                now.max((self.clock)()?),
+                self.cfg.recovery.then_some(self.cfg.version.as_str()),
+            )?;
+            // One blocked branch must not stop unrelated payments.
+            if status == Status::Missing && !self.cfg.recovery {
+                match self.retry(id, limits, now, manual).await {
+                    Err(Error::Storage) => return Err(Error::Storage),
+                    Err(Error::Node | Error::Identity) => degraded = true,
+                    _ => {}
+                }
+            }
+        }
+        if degraded { Err(Error::Node) } else { Ok(()) }
+    }
+
+    async fn retry(&self, id: Txid, limits: Limits, now: u64, manual: bool) -> Result<()> {
+        let saved = self.db.load(id)?;
+        if saved.sweep {
+            if !manual || !self.cfg.retired || self.cfg.enabled {
+                return Ok(());
+            }
+        } else {
+            spending(&self.cfg)?;
+        }
+        if !manual && (saved.conflict || saved.retry > now) {
+            return Ok(());
+        }
+        let size = saved.tx.vsize() as u64;
+        if !headroom(limits, 0, 0, size) {
+            return Err(Error::Waiting);
+        }
+        if saved.fee > self.cfg.max_fee
+            || saved.fee > size.saturating_mul(self.cfg.max_fee_rate)
+            || saved.fee < size.saturating_mul(limits.min_rate)
+        {
+            return Err(Error::Fee);
+        }
+        for input in &saved.tx.input {
+            let point = input.previous_output;
+            let (value, change) = self.db.input(point)?;
+            let mut checked_unconfirmed = false;
+            if change {
+                match self.node.status(point.txid).await? {
+                    Status::Missing => return Err(Error::Waiting),
+                    Status::Mempool => {
+                        let group = self.node.cluster(point.txid).await?;
+                        if saved.tx.input.len() != 1
+                            || group.members.len() > 256
+                            || !group.members.contains(&point.txid)
+                            || !headroom(limits, group.members.len(), group.vsize, size)
+                            || self.db.cluster_claims(&group.members, true)? >= self.cfg.max_chain
+                        {
+                            return Err(Error::Waiting);
+                        }
+                        checked_unconfirmed = true;
+                    }
+                    Status::Confirmed => {}
+                }
+            }
+            let Some(coin) = self.node.unspent(&self.wallet, point).await? else {
+                // A reorg can remove the deposit itself. A spent outpoint of a
+                // still-confirmed parent, however, requires manual review.
+                if self.node.status(point.txid).await? == Status::Confirmed {
+                    self.db.conflict(id)?;
+                }
+                return Err(Error::Waiting);
+            };
+            if coin.value != value
+                || coin.change != change
+                || coin.outpoint != point
+                || (!checked_unconfirmed && !coin.confirmed)
+            {
+                return Err(Error::Waiting);
+            }
+        }
+        self.node.preflight(&saved.tx).await?;
+        self.submit(&saved.tx, now).await
+    }
+}
