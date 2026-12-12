@@ -272,7 +272,7 @@ impl<N: Chain> Signer<N> {
             return Err(Error::Ineligible);
         }
         let funding = self.funding().await?;
-        self.recheck_before_claim(account, now, used).await?;
+        self.recheck_before_claim(account, id, now, used).await?;
         let cfg = &self.cfg;
         let (inputs, reserves) = funding.select(cfg.payout, script.len())?;
         let signed = self.wallet.build(

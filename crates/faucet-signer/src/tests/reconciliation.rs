@@ -1,6 +1,38 @@
 use super::*;
 
 #[tokio::test]
+async fn recovered_change_must_still_be_confirmed_when_retrying_a_payment() {
+    let dir = Temp::new();
+    let mut s = dir.signer();
+    let parent = {
+        let mut chain = s.node.chain.borrow_mut();
+        chain.coins[0].change = true;
+        chain.coins[0].outpoint.txid
+    };
+    assert!(s.funding().await.unwrap().history_gap);
+    s.node.drop_tx = true;
+    let receipt = s.pay(1, 1, NOW).await.unwrap();
+    s.node.drop_tx = false;
+    {
+        let mut chain = s.node.chain.borrow_mut();
+        chain.coins[0].confirmed = false;
+        chain.seen.insert(parent, Status::Mempool);
+    }
+
+    s.reconcile(NOW + 10, false).await.unwrap();
+    assert_eq!(s.node.chain.borrow().broadcast.len(), 1);
+    assert_eq!(s.db.counts().unwrap().unresolved, 1);
+    assert_eq!(s.db.slots(NOW + DAY).unwrap(), 1);
+
+    s.node.confirm();
+    s.reconcile(NOW + 20, false).await.unwrap();
+    let chain = s.node.chain.borrow();
+    assert_eq!(chain.broadcast.len(), 2);
+    assert_eq!(chain.broadcast[0], chain.broadcast[1]);
+    assert_eq!(chain.broadcast[1].compute_txid().to_string(), receipt.txid);
+}
+
+#[tokio::test]
 async fn lost_submit_reply_and_failed_lookup_keep_the_pending_receipt() {
     let dir = Temp::new();
     let mut s = dir.signer();
@@ -39,6 +71,29 @@ async fn older_independent_payment_must_be_accounted_for_before_an_operator_repe
     assert_eq!(s.db.slots(NOW + 1).unwrap(), 34);
     assert!(s.db.find(&account(1), &request(35)).unwrap().is_none());
     s.pay(2, 36, NOW + 1).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_request_cannot_resume_a_cancelled_repeat_check() {
+    let dir = Temp::new();
+    let mut s = dir.signer();
+    s.cfg.operator = Some(account(1));
+    s.node.chain.borrow_mut().coins = (1..=3).map(|id| deposit(id, AMOUNT + 111)).collect();
+    let first = s.pay(1, 1, NOW).await.unwrap();
+    let second = s.pay(1, 2, NOW).await.unwrap();
+    s.node.blocked = Some(second.txid.parse().unwrap());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), s.pay(1, 3, NOW + 1))
+            .await
+            .is_err()
+    );
+    s.node.blocked = None;
+    let missing: Txid = first.txid.parse().unwrap();
+    s.node.chain.borrow_mut().seen.remove(&missing);
+
+    assert_eq!(s.pay(1, 4, NOW + 2).await.unwrap_err(), Error::Waiting);
+    assert_eq!(s.db.counts().unwrap().unresolved, 1);
+    assert_eq!(s.node.chain.borrow().broadcast.len(), 2);
 }
 
 #[tokio::test(start_paused = true)]

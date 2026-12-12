@@ -16,16 +16,22 @@ use crate::{
 const BATCH_TIME: Duration = Duration::from_secs(5);
 const PAYMENT_TIME: Duration = Duration::from_secs(4);
 
-// Keep a single cancelled repeat check while it makes progress. A completed
-// scan, inactivity, a restart or a different repeat claimant starts from the beginning.
+// Only a retry of the same claim can reuse an interrupted repeat check.
 pub struct RepeatScan {
     account: String,
+    request: String,
     progress: Instant,
     through: i64,
 }
 
 impl<N: Chain> Signer<N> {
-    pub async fn recheck_before_claim(&mut self, account: &str, now: u64, used: u32) -> Result<()> {
+    pub async fn recheck_before_claim(
+        &mut self,
+        account: &str,
+        request: &str,
+        now: u64,
+        used: u32,
+    ) -> Result<()> {
         let check = async |id| {
             let state = self.node.status(id).await?;
             self.db.observe(id, state, now.max((self.clock)()?), None)?;
@@ -37,12 +43,15 @@ impl<N: Chain> Signer<N> {
         if self.cfg.operator.as_deref() == Some(account) || self.cfg.repeat_days > 0 {
             self.cached = None;
             if self.repeat_scan.as_ref().is_some_and(|s| {
-                s.account != account || s.progress.elapsed() >= Duration::from_secs(30)
+                s.account != account
+                    || s.request != request
+                    || s.progress.elapsed() >= Duration::from_secs(30)
             }) {
                 self.repeat_scan = None;
             }
             let scan = self.repeat_scan.get_or_insert_with(|| RepeatScan {
                 account: account.to_owned(),
+                request: request.to_owned(),
                 progress: Instant::now(),
                 through: 0,
             });
@@ -182,9 +191,14 @@ impl<N: Chain> Signer<N> {
                 match self.node.status(point.txid).await? {
                     Status::Missing => return Err(Error::Waiting),
                     Status::Mempool => {
-                        let group = self.node.cluster(point.txid).await?;
+                        // A recovered coin can match the change script without a journaled parent.
                         if saved.tx.input.len() != 1
-                            || group.members.len() > 256
+                            || self.db.recorded_value(point)? != Some(value)
+                        {
+                            return Err(Error::Waiting);
+                        }
+                        let group = self.node.cluster(point.txid).await?;
+                        if group.members.len() > 256
                             || !group.members.contains(&point.txid)
                             || !headroom(limits, group.members.len(), group.vsize, size)
                             || self.db.cluster_claims(&group.members, true)? >= self.cfg.max_chain
