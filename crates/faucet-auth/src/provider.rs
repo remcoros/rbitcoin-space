@@ -4,11 +4,12 @@ use std::time::SystemTime;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use chrono::{DateTime, Months, Utc};
 use faucet_protocol::Client;
 use form_urlencoded::Serializer;
 use hyper::Request;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE};
+use jiff::tz::Offset;
+use jiff::{Span, Timestamp};
 use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 
@@ -146,14 +147,15 @@ impl Provider {
         let token = self.exchange(http, client, origin, verifier, code).await?;
         let req = Request::get(path).header(AUTHORIZATION, format!("Bearer {token}"));
         let profile = http.json(host, req, String::new()).await?;
-        self.eligible_id(&profile, months, SystemTime::now().into())
+        let now = Timestamp::try_from(SystemTime::now()).map_err(|_| Unavailable)?;
+        self.eligible_id(&profile, months, now)
     }
 
     pub(crate) fn eligible_id(
         self,
         profile: &[u8],
         months: u32,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<u64, AuthError> {
         #[derive(Deserialize)]
         struct User<T> {
@@ -176,7 +178,7 @@ impl Provider {
                 let id = decimal_id(&user.id)?;
                 // Discord snowflake, milliseconds from 2015-01-01 UTC.
                 let created =
-                    DateTime::from_timestamp_millis((id >> 22) as i64 + 1_420_070_400_000);
+                    Timestamp::from_millisecond((id >> 22) as i64 + 1_420_070_400_000).ok();
                 (id, created)
             }
             Self::X => {
@@ -188,10 +190,11 @@ impl Provider {
             return Err(Unavailable);
         }
         if months != 0 {
-            let eligible = created
-                .and_then(|date| date.checked_add_months(Months::new(months)))
-                .ok_or(Age)?;
-            if eligible > now {
+            // Add whole calendar months in UTC, clamping to the target month's last day.
+            let age = Span::new().try_months(months).map_err(|_| Age)?;
+            let created = Offset::UTC.to_datetime(created.ok_or(Age)?);
+            let eligible = created.checked_add(age).map_err(|_| Age)?;
+            if eligible > Offset::UTC.to_datetime(now) {
                 return Err(Age);
             }
         }
@@ -207,10 +210,8 @@ fn decimal_id(raw: &str) -> Result<u64, AuthError> {
     Ok(id)
 }
 
-fn timestamp(value: Option<String>) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(&value?)
-        .ok()
-        .map(|t| t.to_utc())
+fn timestamp(value: Option<String>) -> Option<Timestamp> {
+    value?.parse().ok()
 }
 
 #[derive(Default)]

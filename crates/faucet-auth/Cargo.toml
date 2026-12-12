@@ -14,12 +14,12 @@ test-provider = []
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
-chrono.workspace = true
 faucet-protocol.workspace = true
 form_urlencoded.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+jiff.workspace = true
 ring.workspace = true
 rustls.workspace = true
 serde.workspace = true

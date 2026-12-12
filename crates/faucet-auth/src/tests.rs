@@ -3,9 +3,9 @@
 use super::*;
 use axum::Router;
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use hyper::{Method, StatusCode, Uri};
+use jiff::Timestamp;
 use ring::digest::{SHA256, digest};
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -162,9 +162,9 @@ fn incomplete_configuration_cannot_open_an_oauth_flow() {
 
 #[test]
 fn calendar_month_anniversary_is_inclusive_in_utc_for_every_provider() {
-    let created: DateTime<Utc> = "2023-08-31T12:34:56.123Z".parse().unwrap();
-    let eligible: DateTime<Utc> = "2024-02-29T12:34:56.123Z".parse().unwrap();
-    let snowflake = ((created.timestamp_millis() - 1_420_070_400_000) << 22) | 320;
+    let created: Timestamp = "2023-08-31T12:34:56.123Z".parse().unwrap();
+    let eligible: Timestamp = "2024-02-29T12:34:56.123Z".parse().unwrap();
+    let snowflake = ((created.as_millisecond() - 1_420_070_400_000) << 22) | 320;
     let discord = format!(r#"{{"id":"{snowflake}"}}"#);
     for (provider, profile) in [
         (
@@ -189,6 +189,17 @@ fn calendar_month_anniversary_is_inclusive_in_utc_for_every_provider() {
         );
         assert!(provider.eligible_id(profile, 0, created).is_ok());
     }
+}
+
+#[test]
+fn age_uses_the_utc_month_even_when_the_provider_reports_the_next_day() {
+    let profile = br#"{"id":7,"created_at":"2024-03-01T00:30:00+01:00"}"#;
+    let anniversary = "2024-03-29T23:30:00Z".parse().unwrap();
+    assert_eq!(Provider::Github.eligible_id(profile, 1, anniversary), Ok(7));
+    assert_eq!(
+        Provider::Github.eligible_id(profile, 1, anniversary - Duration::from_millis(1)),
+        Err(AuthError::Age)
+    );
 }
 
 #[test]
