@@ -6,8 +6,7 @@
     max-width: 70rem;
     padding-block: var(--space-6) var(--space-8);
   }
-  .faucet__line,
-  .faucet__providers {
+  .faucet__line {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -84,12 +83,20 @@
     margin-top: var(--space-4);
     gap: var(--space-4);
   }
+  .faucet__claim {
+    container-type: inline-size;
+  }
   .faucet__providers {
-    justify-content: flex-start;
+    display: grid;
+    grid-auto-flow: column;
+    gap: var(--space-2);
     margin-top: var(--space-4);
   }
   .faucet__providers button {
-    flex: 1 1 auto;
+    padding-inline: var(--space-2);
+  }
+  .faucet__providers svg {
+    flex: none;
   }
   .faucet__providers button,
   .faucet__claim .btn--accent {
@@ -143,6 +150,11 @@
       padding: var(--space-3) 0 0;
     }
   }
+  @container (max-width: 31rem) {
+    .faucet__providers {
+      grid-auto-flow: row;
+    }
+  }
   @media (max-width: 40em) {
     .faucet__columns {
       grid-template-columns: minmax(0, 1fr);
@@ -150,12 +162,13 @@
     .faucet__overview dd:first-of-type {
       font-size: var(--text-lg);
     }
-    .faucet__providers {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-    }
     .faucet__claim .btn--accent {
       width: 100%;
+    }
+  }
+  @media (max-width: 21em) {
+    .faucet__claim {
+      padding-inline: var(--space-3);
     }
   }
 }

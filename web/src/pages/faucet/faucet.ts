@@ -51,13 +51,9 @@ export interface Faucet {
 }
 
 export function rules(days: number, months: number): string {
-  const age =
-    months === 0
-      ? ""
-      : ` Your account must be at least ${groupDigits(months)} calendar month${months === 1 ? "" : "s"} old.`;
-  const interval =
-    days === 0 ? "once" : days === 1 ? "once a day" : `every ${groupDigits(days)} days`;
-  return `Each provider account can claim ${interval}.${age}`;
+  const interval = days === 0 ? "" : days === 1 ? " daily" : ` every ${groupDigits(days)} days`;
+  const age = months === 0 ? "" : ` (${groupDigits(months)}+ month${months === 1 ? "" : "s"} old)`;
+  return `One claim${interval} per account${age}.`;
 }
 
 /** Check the form locally so a mistaken paste stays here. Only the signer validates the address. */

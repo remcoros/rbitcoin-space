@@ -297,6 +297,7 @@ async fn callback(
             let code = match error {
                 AuthError::Cancelled => "denied",
                 AuthError::Invalid => "expired",
+                AuthError::Provider => "provider",
                 AuthError::Age => "age",
                 _ => "auth",
             };

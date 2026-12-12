@@ -38,6 +38,7 @@ const MAX_SESSIONS: usize = 2048;
 pub enum AuthError {
     Disabled,
     Invalid,
+    Provider,
     Cancelled,
     Age,
     Busy,

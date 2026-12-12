@@ -27,6 +27,7 @@ import {
   signInUrl,
   STAGES,
 } from "./faucet";
+import { providerIcons } from "./providerIcons";
 import "./Faucet.css";
 
 const INVALID =
@@ -38,6 +39,7 @@ const PROBLEMS = {
   age: "We could not verify that this account is old enough. Try another account.",
   denied: "Sign-in was cancelled. Choose a provider to try again.",
   auth: "Sign-in failed. Try again or choose another provider.",
+  provider: "We couldn't verify the provider's response. Try again or choose another provider.",
   expired: "Sign-in expired. Choose a provider to try again.",
   signed_out: "Your session expired. Sign in again to continue.",
   origin: "Open the public HTTPS address of this faucet to sign in.",
@@ -435,6 +437,15 @@ export default function FaucetPage() {
                                   disabled={!!busy()}
                                   onClick={() => void run(p)}
                                 >
+                                  <svg
+                                    width="16"
+                                    height="16"
+                                    viewBox="0 0 16 16"
+                                    fill="currentColor"
+                                    aria-hidden="true"
+                                  >
+                                    <path d={providerIcons[p]} />
+                                  </svg>
                                   Sign in with {PROVIDERS[p]}
                                 </button>
                               )}

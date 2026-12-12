@@ -4,7 +4,7 @@ use super::*;
 use axum::Router;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE};
+use hyper::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use hyper::{Method, StatusCode, Uri};
 use ring::digest::{SHA256, digest};
 use std::sync::Arc;
@@ -13,8 +13,10 @@ use tokio::task::JoinHandle;
 
 const ORIGIN_URL: &str = "https://faucet.example";
 const VERSION: &str = "epoch";
-const TOKEN: &str = r#"{"access_token":"mock-token","token_type":"bearer"}"#;
-const GITHUB_USER: &str = r#"{"id":123456789012345678,"created_at":"2010-01-01T00:00:00Z"}"#;
+const TOKEN: &str = r#"{"access_token":"mock-token","scope":"","token_type":"bearer"}"#;
+const GITHUB_ISS: &str = "iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth";
+const GITHUB_USER: &str =
+    r#"{"login":"example","id":123456789012345678,"created_at":"2010-01-01T00:00:00Z"}"#;
 
 fn config() -> WebConfig {
     let client = || {
@@ -218,7 +220,7 @@ async fn login_is_browser_provider_and_policy_bound_then_consumed_on_denial() {
     let auth = auth();
     let (h, state) = begin(&auth, "github");
     let (other, _) = begin(&auth, "github");
-    let query = format!("{state}&error=access_denied");
+    let query = format!("{state}&{GITHUB_ISS}&error=access_denied");
     for (name, headers, version) in [
         ("discord", &h, VERSION),
         ("github", &other, VERSION),
@@ -248,24 +250,52 @@ async fn login_is_browser_provider_and_policy_bound_then_consumed_on_denial() {
 
 #[tokio::test]
 async fn issuer_and_ambiguous_responses_are_rejected_before_exchange() {
-    let auth = auth();
+    let mock = mock(StatusCode::OK, TOKEN, GITHUB_USER).await;
+    let auth = &mock.auth;
     for (provider, suffix) in [
         ("discord", "code=abc"),
         ("discord", "iss=https://github.com&code=abc"),
         ("x", "iss=https://discord.com&code=abc"),
-        ("github", "code=abc&state=another"),
-        ("github", "code=abc&%63ode=another"),
-        ("github", "code=abc&error=access_denied"),
-        ("github", "code=%0D%0A"),
-        ("github", "code="),
+        ("github", "code=abc"),
+        ("github", "code=abc&iss=https://github.com"),
+        ("github", "code=abc&iss=https://github.com/login/oauth/"),
+        ("github", "error=access_denied"),
+        ("github", "iss=https://discord.com&error=access_denied"),
+        ("github", &format!("{GITHUB_ISS}&{GITHUB_ISS}&code=abc")),
+        ("github", &format!("{GITHUB_ISS}&code=abc&%63ode=another")),
+        (
+            "github",
+            &format!("{GITHUB_ISS}&code=abc&error=access_denied"),
+        ),
+        (
+            "github",
+            &format!("{GITHUB_ISS}&error=access_denied&error=other"),
+        ),
+        (
+            "github",
+            &format!("{GITHUB_ISS}&error=redirect_uri_mismatch"),
+        ),
+        ("github", &format!("{GITHUB_ISS}&code=%0D%0A")),
+        ("github", &format!("{GITHUB_ISS}&code=")),
     ] {
-        let (h, state) = begin(&auth, provider);
+        let (h, state) = begin(auth, provider);
         let query = format!("{state}&{suffix}");
+        assert_eq!(
+            auth.callback(provider, &h, &query, VERSION).await,
+            Err(AuthError::Provider)
+        );
         assert_eq!(
             auth.callback(provider, &h, &query, VERSION).await,
             Err(AuthError::Invalid)
         );
     }
+    let (h, state) = begin(auth, "github");
+    let query = format!("{state}&%73tate=another&{GITHUB_ISS}&code=abc");
+    assert_eq!(
+        auth.callback("github", &h, &query, VERSION).await,
+        Err(AuthError::Invalid)
+    );
+    assert!(mock.calls.lock().unwrap().is_empty());
     assert!(Callback::parse(&"a".repeat(4097)).is_err());
 }
 
@@ -363,12 +393,12 @@ async fn successful_login_with_each_provider_uses_pkce_and_keeps_only_an_account
         assert_eq!(fields.get("code_challenge_method").unwrap(), "S256");
         let state = fields.get("state").unwrap();
         assert!(!login.cookie.contains(state));
-        let iss = if name == "discord" {
-            "&iss=https%3A%2F%2Fdiscord.com"
-        } else {
-            ""
+        let iss = match name {
+            "github" => GITHUB_ISS,
+            "discord" => "iss=https%3A%2F%2Fdiscord.com",
+            _ => "",
         };
-        let query = format!("state={state}&code=abc%26%2B%3D{iss}");
+        let query = format!("code=abc%26%2B%3D&{iss}&state={state}");
         let h = with_cookie(&login.cookie);
         let set = auth.callback(name, &h, &query, VERSION).await.unwrap();
         assert_eq!(
@@ -398,6 +428,7 @@ async fn successful_login_with_each_provider_uses_pkce_and_keeps_only_an_account
         let exchange = calls.first().unwrap();
         assert_eq!(exchange.uri, token_path);
         assert_eq!(exchange.headers.get(HOST).unwrap(), host);
+        assert_eq!(exchange.headers.get(ACCEPT).unwrap(), "application/json");
         assert_eq!(
             exchange.headers.get(CONTENT_TYPE).unwrap(),
             "application/x-www-form-urlencoded"
@@ -438,21 +469,35 @@ async fn successful_login_with_each_provider_uses_pkce_and_keeps_only_an_account
 
 #[tokio::test]
 async fn exchange_failure_consumes_state_and_never_uses_an_invalid_token() {
-    for (status, body) in [
-        (StatusCode::FOUND, TOKEN),
-        (StatusCode::OK, r#"{"error":"invalid_grant"}"#),
+    for (status, body, expected) in [
+        (StatusCode::FOUND, TOKEN, AuthError::Unavailable),
+        (
+            StatusCode::OK,
+            r#"{"error":"bad_verification_code","error_description":"unused"}"#,
+            AuthError::Provider,
+        ),
+        (
+            StatusCode::OK,
+            r#"{"error":"invalid_grant","access_token":"mock","token_type":"bearer"}"#,
+            AuthError::Provider,
+        ),
         (
             StatusCode::OK,
             r#"{"access_token":"mock","token_type":"other"}"#,
+            AuthError::Unavailable,
         ),
-        (StatusCode::OK, &format!("{TOKEN}{}", " ".repeat(65_536))),
+        (
+            StatusCode::OK,
+            &format!("{TOKEN}{}", " ".repeat(65_536)),
+            AuthError::Unavailable,
+        ),
     ] {
         let mock = mock(status, body, GITHUB_USER).await;
         let (h, state) = begin(&mock.auth, "github");
-        let query = format!("{state}&code=abc");
+        let query = format!("{state}&{GITHUB_ISS}&code=abc");
         assert_eq!(
             mock.auth.callback("github", &h, &query, VERSION).await,
-            Err(AuthError::Unavailable)
+            Err(expected)
         );
         assert_eq!(
             mock.auth.callback("github", &h, &query, VERSION).await,

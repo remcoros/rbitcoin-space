@@ -15,8 +15,12 @@ test("the public faucet shows its rules, returns and sign-in choices, even after
   await expect(tab).toHaveAttribute("aria-current", "true");
   await expect(page.getByText("1 000 000 sats")).toBeVisible();
   await expect(page.getByText("234 567 890 sats")).toBeVisible();
-  await expect(page.getByText(/at least 6 calendar months/)).toBeVisible();
+  await expect(page.getByText("One claim per account (6+ months old).")).toBeVisible();
   await expect(page.getByRole("button", { name: /Sign in with/ })).toHaveCount(3);
+  for (const name of ["GitHub", "Discord", "X"]) {
+    const button = page.getByRole("button", { name: `Sign in with ${name}`, exact: true });
+    await expect(button.locator('svg[aria-hidden="true"]')).toBeVisible();
+  }
   await expect(page.getByRole("button", { name: "Copy return address" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Your receipts" })).toHaveCount(0);
   await expect(page.getByRole("contentinfo")).toContainText("rbitcoin.space");
@@ -24,6 +28,15 @@ test("the public faucet shows its rules, returns and sign-in choices, even after
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(page.getByText("Closed", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy return address" })).toHaveCount(0);
+});
+
+test("a rejected provider response is distinct from an expired sign-in", async ({ page }) => {
+  await withFaucet(page);
+  await page.goto(`${FAUCET}?error=provider`);
+  await expect(page.getByRole("alert")).toContainText("couldn't verify the provider's response");
+  await expect(page).toHaveURL(FAUCET);
+  await page.goto(`${FAUCET}?error=expired`);
+  await expect(page.getByRole("alert")).toContainText("Sign-in expired");
 });
 
 for (const colorScheme of ["light", "dark"] as const) {

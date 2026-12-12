@@ -4,14 +4,18 @@ use super::*;
 use crate::{App, Config};
 use axum::body::{Body, to_bytes};
 use axum::http::Request as HttpRequest;
-use axum::http::header::{ACCESS_CONTROL_ALLOW_ORIGIN, COOKIE, HOST, LOCATION, REFERRER_POLICY};
+use axum::http::header::{
+    ACCEPT, ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, COOKIE, HOST, LOCATION, REFERRER_POLICY,
+};
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::net::{TcpListener, UnixListener};
 use tower::ServiceExt;
 
 const ORIGIN_URL: &str = "https://faucet.example";
 const STATUS: &str = "/testnet5/app/faucet";
 const ACCOUNT: &str = "1e93d26fac686841becfe96acf306668e94f0b839c5fcbe3bab156fcc0a5e2f4";
+const GITHUB_ISS: &str = "iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth";
 
 fn request(uri: &str) -> axum::http::request::Builder {
     HttpRequest::builder()
@@ -51,6 +55,30 @@ fn cookie_pair(headers: &HeaderMap) -> &str {
     let cookie = headers[SET_COOKIE].to_str().unwrap();
     assert!(cookie.contains("Secure") && cookie.contains("HttpOnly") && !cookie.contains("Domain"));
     cookie.split(';').next().unwrap()
+}
+
+async fn github_callback(
+    app: &Router,
+    login: axum::http::request::Builder,
+) -> impl Fn(&str, &str) -> axum::http::request::Builder {
+    let (headers, flow) = send(
+        app,
+        login.header(ORIGIN, ORIGIN_URL),
+        json!({"provider":"github"}),
+        200,
+    )
+    .await;
+    let url = flow["url"].as_str().unwrap();
+    assert!(url.starts_with("https://github.com/login/oauth/authorize?"));
+    let state = url
+        .split('&')
+        .find_map(|part| part.strip_prefix("state="))
+        .unwrap()
+        .to_owned();
+    let cookie = cookie_pair(&headers).to_owned();
+    move |name, query| {
+        request(&format!("/auth/callback/{name}?{query}&state={state}")).header(COOKIE, &cookie)
+    }
 }
 
 fn settings(path: &str) -> Result<Config, String> {
@@ -133,15 +161,25 @@ async fn browser_session_owns_claim_and_receipts() {
     .unwrap();
     let mut config = settings(path.to_str().unwrap()).unwrap();
     assert!(!format!("{config:?}").contains(&"2a".repeat(32)));
+    let exchanges = Arc::new(AtomicUsize::new(0));
+    let counter = exchanges.clone();
     let mock = Router::new()
         .route(
             "/login/oauth/access_token",
-            post(|| async { Json(json!({"access_token":"mock","token_type":"bearer"})) }),
+            post(move |headers: HeaderMap, form: String| async move {
+                counter.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(headers[HOST], "github.com");
+                assert_eq!(headers[ACCEPT], "application/json");
+                assert!(form.split('&').any(|kv| kv == "code=local"));
+                Json(json!({"access_token":"mock","scope":"","token_type":"bearer"}))
+            }),
         )
         .route(
             "/user",
-            get(|| async {
-                Json(json!({"id":123456789012345678_u64,"created_at":"2010-01-01T00:00:00Z"}))
+            get(|headers: HeaderMap| async move {
+                assert_eq!(headers[HOST], "api.github.com");
+                assert_eq!(headers[AUTHORIZATION], "Bearer mock");
+                Json(json!({"id":123456789012345678_u64,"login":"example","created_at":"2010-01-01T00:00:00Z"}))
             }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -199,36 +237,36 @@ async fn browser_session_owns_claim_and_receipts() {
         403,
     )
     .await;
-    let (login_headers, login) = send(
-        &app,
-        login().header(ORIGIN, ORIGIN_URL),
-        json!({"provider":"github"}),
-        200,
-    )
-    .await;
-    let state = login["url"]
-        .as_str()
-        .unwrap()
-        .split("state=")
-        .nth(1)
-        .unwrap()
-        .split('&')
-        .next()
-        .unwrap();
-    let callback = |name: &str| {
-        request(&format!("/auth/callback/{name}?code=local&state={state}"))
-            .header(COOKIE, cookie_pair(&login_headers))
-    };
-    send(&app, callback("%67ithub"), Value::Null, 400).await;
-    let (session, _) = send(&app, callback("github"), Value::Null, 303).await;
+    let valid = format!("code=local&{GITHUB_ISS}");
+    for (query, expected) in [
+        ("code=local", "provider"),
+        ("code=local&iss=https%3A%2F%2Fgithub.com", "provider"),
+        (&format!("{valid}&%69ss=https://github.com"), "provider"),
+        (&format!("{valid}&code=duplicate"), "provider"),
+        (&format!("error=access_denied&{GITHUB_ISS}"), "denied"),
+        (
+            &format!("error=redirect_uri_mismatch&error_description=private&{GITHUB_ISS}"),
+            "provider",
+        ),
+    ] {
+        let callback = github_callback(&app, login()).await;
+        let (failure, _) = send(&app, callback("github", query), Value::Null, 303).await;
+        assert_eq!(failure[LOCATION], format!("{PAGE}?error={expected}"));
+        assert!(!failure.contains_key(SET_COOKIE));
+        let (replay, _) = send(&app, callback("github", &valid), Value::Null, 303).await;
+        assert_eq!(replay[LOCATION], format!("{PAGE}?error=expired"));
+        assert!(!replay.contains_key(SET_COOKIE));
+    }
+    assert_eq!(exchanges.load(Ordering::Relaxed), 0);
+    let callback = github_callback(&app, login()).await;
+    send(&app, callback("%67ithub", &valid), Value::Null, 400).await;
+    let (session, _) = send(&app, callback("github", &valid), Value::Null, 303).await;
     assert_eq!(session[LOCATION], PAGE);
     assert_eq!(session[CACHE_CONTROL], "private, no-store");
-    assert!(
-        !send(&app, callback("github"), Value::Null, 303)
-            .await
-            .0
-            .contains_key(SET_COOKIE)
-    );
+    let (replay, _) = send(&app, callback("github", &valid), Value::Null, 303).await;
+    assert_eq!(replay[LOCATION], format!("{PAGE}?error=expired"));
+    assert!(!replay.contains_key(SET_COOKIE));
+    assert_eq!(exchanges.load(Ordering::Relaxed), 1);
     let me = || request(STATUS).header(COOKIE, cookie_pair(&session));
     let (_, view) = send(&app, me(), Value::Null, 200).await;
     assert_eq!(view["provider"], "github");

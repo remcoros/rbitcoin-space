@@ -33,7 +33,7 @@ impl Provider {
 
     fn issuer(self) -> &'static str {
         match self {
-            Self::Github => "https://github.com",
+            Self::Github => "https://github.com/login/oauth",
             Self::Discord => "https://discord.com",
             Self::X => "https://x.com",
         }
@@ -51,7 +51,7 @@ impl Provider {
         verifier: &str,
     ) -> String {
         let (path, scope) = match self {
-            Self::Github => ("/login/oauth/authorize", None),
+            Self::Github => ("/authorize", None),
             Self::Discord => ("/oauth2/authorize", Some("identify")),
             Self::X => ("/i/oauth2/authorize", Some("users.read tweet.read")),
         };
@@ -82,10 +82,12 @@ impl Provider {
         verifier: &str,
         code: &str,
     ) -> Result<String, AuthError> {
-        #[derive(Deserialize)]
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
         struct Token {
             access_token: String,
             token_type: String,
+            error: Option<String>,
         }
 
         let (host, path) = match self {
@@ -112,6 +114,10 @@ impl Provider {
         };
         let bytes = http.json(host, req, body).await?;
         let token: Token = serde_json::from_slice(&bytes).map_err(|_| Unavailable)?;
+        // GitHub can return an OAuth error in a successful HTTP response.
+        if token.error.is_some() {
+            return Err(AuthError::Provider);
+        }
         if !token.token_type.eq_ignore_ascii_case("bearer")
             || token.access_token.is_empty()
             || token.access_token.len() > 4096
@@ -213,6 +219,7 @@ pub(crate) struct Callback {
     issuer: Option<String>,
     code: Option<String>,
     error: Option<String>,
+    ambiguous: bool,
 }
 
 impl Callback {
@@ -231,7 +238,11 @@ impl Callback {
                 _ => continue,
             };
             if field.replace(value.into_owned()).is_some() {
-                return Err(Invalid);
+                if key == "state" {
+                    return Err(Invalid);
+                }
+                // Consume a valid browser-bound state before reporting a malformed response.
+                out.ambiguous = true;
             }
         }
         out.state = state.ok_or(Invalid)?;
@@ -239,13 +250,14 @@ impl Callback {
     }
 
     pub(crate) fn code(self, provider: Provider) -> Result<String, AuthError> {
-        // Discord always returns RFC 9207 iss. The others use distinct, state-bound redirect URIs.
-        if self
-            .issuer
-            .as_deref()
-            .map_or(provider == Provider::Discord, |s| s != provider.issuer())
+        // GitHub and Discord advertise RFC 9207. Validate the issuer even on denials.
+        if self.ambiguous
+            || self
+                .issuer
+                .as_deref()
+                .map_or(provider != Provider::X, |s| s != provider.issuer())
         {
-            return Err(Invalid);
+            return Err(AuthError::Provider);
         }
         match (self.error, self.code) {
             (Some(err), None) if err == "access_denied" => Err(Cancelled),
@@ -256,7 +268,7 @@ impl Callback {
             {
                 Ok(code)
             }
-            _ => Err(Invalid),
+            _ => Err(AuthError::Provider),
         }
     }
 }

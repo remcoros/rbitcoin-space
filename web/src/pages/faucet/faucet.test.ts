@@ -57,13 +57,10 @@ describe("Testnet5 faucet", () => {
   });
 
   it("uses the current rules in both singular and plural", () => {
-    expect(rules(0, 0)).toBe("Each provider account can claim once.");
-    expect(rules(1, 1)).toContain(
-      "once a day. Your account must be at least 1 calendar month old.",
-    );
-    expect(rules(7, 6)).toContain(
-      "every 7 days. Your account must be at least 6 calendar months old.",
-    );
+    expect(rules(0, 0)).toBe("One claim per account.");
+    expect(rules(0, 6)).toBe("One claim per account (6+ months old).");
+    expect(rules(1, 1)).toBe("One claim daily per account (1+ month old).");
+    expect(rules(7, 6)).toBe("One claim every 7 days per account (6+ months old).");
   });
 
   it("rejects unknown providers, unsigned receipt histories and malformed answers", () => {
