@@ -5,15 +5,16 @@ import { QrButton } from "../../components/qr/QrButton";
 import { SectionHeader } from "../../components/SectionHeader";
 import { ErrorState, Loading } from "../../components/States";
 import { TimeUtc } from "../../components/Time";
-import { loadConfig } from "../../lib/config";
+import { loadConfig, readConfig } from "../../lib/config";
 import { formatBtc, formatSats } from "../../lib/format";
 import { paths } from "../../lib/network";
 import { usePageTitle } from "../../lib/page";
 import NotFoundPage from "../not-found/NotFoundPage";
 import {
   AVAILABILITY,
+  availableFor,
   canClaim,
-  claimId,
+  fitsPayout,
   type Faucet,
   isFaucet,
   isReceipt,
@@ -27,13 +28,15 @@ import {
   signInUrl,
   STAGES,
 } from "./faucet";
+import { checkPayment, payment, type Pending, readPending, savePending } from "./pending";
 import { providerIcons } from "./providerIcons";
 import "./Faucet.css";
 
 const INVALID =
   "Check your receive address. Paste a native SegWit or Taproot address from your own Testnet5 wallet.";
-const UNCERTAIN =
-  "We could not verify the payment. Check your wallet and refresh your receipts before making another request.";
+const ORIGINAL = "Paste the same address you used for the original request.";
+const CHECKING =
+  "Checking payment. Check your wallet and refresh your receipts before requesting more coins.";
 
 const PROBLEMS = {
   age: "We could not verify that this account is old enough. Try another account.",
@@ -44,6 +47,7 @@ const PROBLEMS = {
   signed_out: "Your session expired. Sign in again to continue.",
   origin: "Open the public HTTPS address of this faucet to sign in.",
   invalid_address: INVALID,
+  invalid: "The faucet rejected this request. Refresh before trying again.",
   stale: "The payout rules changed. Review the current amount before requesting it again.",
   ineligible: "This account cannot claim again yet. Check your receipts below.",
 };
@@ -52,20 +56,24 @@ function problem(code: string): string | undefined {
   return Object.hasOwn(PROBLEMS, code) ? PROBLEMS[code as keyof typeof PROBLEMS] : undefined;
 }
 
-function State(props: { label: string; tone: "positive" | "caution" | "negative" }) {
+const ICONS = {
+  positive: "M5 8l2 2 4-4",
+  negative: "M8 4.5v4M8 11v.5",
+  caution: "M8 4.5V8l2 1.5",
+};
+const TONES: Record<Receipt["state"], keyof typeof ICONS> = {
+  unresolved: "negative",
+  confirmed: "positive",
+  pending: "caution",
+  submitted: "caution",
+};
+
+function State(props: { label: string; tone: keyof typeof ICONS }) {
   return (
     <span class="faucet__state" data-tone={props.tone}>
       <svg viewBox="0 0 16 16" aria-hidden="true">
         <circle cx="8" cy="8" r="6.5" />
-        <path
-          d={
-            props.tone === "positive"
-              ? "M5 8l2 2 4-4"
-              : props.tone === "negative"
-                ? "M8 4.5v4M8 11v.5"
-                : "M8 4.5V8l2 1.5"
-          }
-        />
+        <path d={ICONS[props.tone]} />
       </svg>
       {props.label}
     </span>
@@ -76,6 +84,14 @@ function Receipts(props: { items: Receipt[]; unavailable: boolean }) {
   return (
     <section class="faucet__history" aria-labelledby="receipts">
       <SectionHeader title="Your receipts" id="receipts" />
+      <Show when={props.items.some((r) => r.state === "submitted")}>
+        <p>
+          Acceptance by the faucet’s node does not guarantee other nodes have seen the transaction.
+        </p>
+      </Show>
+      <Show when={props.unavailable && props.items.length > 0}>
+        <p>These are the last known receipts. Refresh to check their current status.</p>
+      </Show>
       <Show
         when={props.items.length > 0}
         fallback={
@@ -91,16 +107,7 @@ function Receipts(props: { items: Receipt[]; unavailable: boolean }) {
             {(r) => (
               <li>
                 <div class="faucet__line">
-                  <State
-                    label={STAGES[r.state]}
-                    tone={
-                      r.state === "unresolved"
-                        ? "negative"
-                        : r.state === "confirmed"
-                          ? "positive"
-                          : "caution"
-                    }
-                  />
+                  <State label={STAGES[r.state]} tone={TONES[r.state]} />
                   <strong>
                     <Sats sats={r.amount} />
                   </strong>
@@ -112,10 +119,7 @@ function Receipts(props: { items: Receipt[]; unavailable: boolean }) {
                   </Show>
                 </div>
                 <Show when={r.state === "unresolved"}>
-                  <p>
-                    Check your wallet. The operator needs to review this payment before you can
-                    claim again.
-                  </p>
+                  <p>Check your wallet and refresh later. This payment is still unresolved.</p>
                 </Show>
                 <Show when={r.state === "pending"}>
                   <p>Refresh to check for the transaction. You do not need to request it again.</p>
@@ -131,11 +135,10 @@ function Receipts(props: { items: Receipt[]; unavailable: boolean }) {
 
 type Action = "claim" | "logout" | "refresh" | Provider;
 
-function failure(action: Action, code: string) {
-  if (action === "logout") return "Could not sign out. Refresh and try again.";
-  if (action !== "claim") return PROBLEMS.auth;
-  if (code === "unavailable" || !Object.hasOwn(AVAILABILITY, code)) return UNCERTAIN;
-  return AVAILABILITY[code as keyof typeof AVAILABILITY][1];
+function refusal(code: string): string | undefined {
+  if (code === "unavailable") return undefined;
+  if (Object.hasOwn(AVAILABILITY, code)) return AVAILABILITY[code as keyof typeof AVAILABILITY][1];
+  return problem(code);
 }
 
 export default function FaucetPage() {
@@ -145,111 +148,233 @@ export default function FaucetPage() {
   const [notice, setNotice] = createSignal<string>();
   const [address, setAddress] = createSignal("");
   const [busy, setBusy] = createSignal<Action | undefined>("refresh");
+  const [announcement, setAnnouncement] = createSignal("");
+  const [checking, setChecking] = createSignal(false);
+  const [retry, setRetry] = createSignal(false);
+  const [hidden, setHidden] = createSignal(false);
+  const [stored, setStored] = createSignal(true);
+  const [redirecting, setRedirecting] = createSignal(false);
+  let outstanding = readPending();
   let active: AbortController | undefined;
-  let uncertain: string | undefined;
+  let channel: BroadcastChannel | undefined;
   let left = false;
+  let expires: ReturnType<typeof setTimeout> | undefined;
+  let acknowledged: Receipt | undefined;
 
-  // Serialize explicit actions with reads so an older session cannot replace a newer one.
-  async function run(action: Action = "refresh") {
-    if (left || active) return;
-    const controller = new AbortController();
-    active = controller;
-    const timeout = setTimeout(() => controller.abort(), 30_000);
-    setBusy(action);
-    const current = data();
-    if (action !== "refresh") uncertain = undefined;
-    if (current && !uncertain) setNotice(undefined);
-    let receipt: Receipt | undefined;
-    let id: string | undefined;
+  function remember(item?: Pending) {
+    outstanding = item;
+    setStored(savePending(item));
+    setChecking(!!item);
+    setRetry(false);
+  }
+
+  function record(receipt: Receipt) {
+    remember();
+    acknowledged = receipt;
+    setAddress("");
+    setAnnouncement(`Payment recorded. ${STAGES[receipt.state]}. See your receipts.`);
+  }
+
+  function clearPrivate() {
+    clearTimeout(expires);
+    remember();
+    acknowledged = undefined;
+    setAnnouncement("");
+    setData(undefined);
+    setAddress("");
+  }
+
+  function expire() {
+    active?.abort();
+    active = undefined;
+    clearPrivate();
+    setNotice(PROBLEMS.signed_out);
+    setBusy(undefined);
+    setHidden(false);
+  }
+
+  async function send(signal: AbortSignal, f: Faucet, csrf: string) {
+    if (!canClaim(f) || (outstanding && !retry())) return false;
+    const destination = receiveAddress(address());
+    if (!destination || destination === f.status.return_address) {
+      setNotice(INVALID);
+      return false;
+    }
+    if (!fitsPayout(destination, f.status.payable_lengths)) {
+      setNotice(availableFor(f.status.payable_lengths));
+      return false;
+    }
+    const original = outstanding;
+    const item = await payment(csrf, destination, original);
+    if (signal.aborted) return false;
+    if (!item) {
+      setNotice(ORIGINAL);
+      return false;
+    }
+    // A navigation or a lost response must not turn a retry into a second payment.
+    remember(item);
+    setAnnouncement("");
     try {
-      if (action !== "refresh") {
-        if (!current?.secure || !current.csrf) return;
-        const { csrf, version } = current;
-        if (action === "claim") {
-          if (!canClaim(current)) return;
-          const destination = receiveAddress(address());
-          if (!destination || destination === current.status.return_address) {
-            setNotice(INVALID);
-            return;
-          }
-          id = claimId();
-          const reply = await request(controller.signal, {
-            path: "claim",
-            csrf,
-            body: { id, address: destination, version },
-          });
-          if (
-            typeof reply !== "object" ||
-            !reply ||
-            !("receipt" in reply) ||
-            !isReceipt(reply.receipt) ||
-            reply.receipt.id !== id ||
-            reply.receipt.amount !== current.status.payout
-          )
-            throw new Error("Missing receipt");
-          receipt = reply.receipt;
-          setAddress("");
-        } else if (action === "logout") {
-          await request(controller.signal, { path: "logout", csrf, body: {} });
-          setAddress("");
-          setData(undefined);
-        } else {
-          const url = signInUrl(
-            await request(controller.signal, {
-              path: "login",
-              csrf,
-              body: { provider: action },
-            }),
-            action,
-          );
-          if (!url) throw new Error("Unexpected provider");
-          if (!left) window.location.assign(url);
-          return;
-        }
-      }
+      const reply = await request(signal, {
+        path: "claim",
+        csrf,
+        body: { id: item.id, address: destination, version: f.version },
+      });
+      if (signal.aborted) return true;
+      if (
+        typeof reply !== "object" ||
+        !reply ||
+        !("receipt" in reply) ||
+        !isReceipt(reply.receipt) ||
+        reply.receipt.id !== item.id ||
+        reply.receipt.amount !== f.status.payout
+      )
+        throw new Error("Missing receipt");
+      record(reply.receipt);
     } catch (error) {
-      const code = error instanceof RefusalError ? error.message : "";
-      const message = problem(code) ?? failure(action, code);
-      setNotice(message);
-      if (message === UNCERTAIN) {
-        uncertain = id;
+      if (outstanding !== item) return false;
+      const message = error instanceof RefusalError ? refusal(error.message) : undefined;
+      if (message) {
+        if (error instanceof RefusalError && error.message === "signed_out") {
+          expire();
+          return false;
+        }
+        remember();
+        setNotice(message);
+      } else {
         setAddress("");
       }
-    } finally {
-      clearTimeout(timeout);
-      active = undefined;
-      setBusy(undefined);
     }
-    if (left) return;
-    active = new AbortController();
-    const readTimeout = setTimeout(() => active?.abort(), 20_000);
-    setBusy("refresh");
+    return true;
+  }
+
+  async function act(signal: AbortSignal, action: Exclude<Action, "refresh">, f: Faucet) {
+    if (!f.secure || !f.csrf) return false;
+    const csrf = f.csrf;
+    if (action === "claim") return send(signal, f, csrf);
+    if (action === "logout") {
+      await request(signal, { path: "logout", csrf, body: {} });
+      if (!signal.aborted) {
+        clearPrivate();
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is origin-scoped.
+        channel?.postMessage("logout");
+      }
+      return true;
+    }
+    const reply = await request(signal, { path: "login", csrf, body: { provider: action } });
+    if (signal.aborted) return false;
+    const url = signInUrl(reply, action);
+    if (!url) throw new Error("Unexpected provider");
+    window.location.assign(url);
+    // Keep all provider buttons locked while the next document loads.
+    setRedirecting(true);
+    return false;
+  }
+
+  function preserveReceipts(next: Faucet, previous?: Faucet) {
+    if (previous && next.status.state === "unavailable" && next.status.receipts.length === 0) {
+      next.status.receipts = previous.status.receipts;
+    }
+    // A window can regain focus in the middle of a keyboard walk. Preserve the controls
+    // of unchanged receipts across the focus check, including the reader's place in the list.
+    if (
+      previous &&
+      JSON.stringify(next.status.receipts) === JSON.stringify(previous.status.receipts)
+    )
+      next.status.receipts = previous.status.receipts;
+    if (!acknowledged) return;
+    const id = acknowledged.id;
+    if (next.status.receipts.some((r) => r.id === id)) {
+      if (next.status.state !== "unavailable") acknowledged = undefined;
+    } else next.status.receipts = [acknowledged, ...next.status.receipts];
+  }
+
+  async function refresh(controller: AbortController, current?: Faucet) {
+    const start = Date.now();
+    const next = await request(controller.signal);
+    if (active !== controller) return;
+    if (!isFaucet(next)) throw new Error("Missing status");
+    const same = next.provider === current?.provider && next.csrf === current?.csrf;
+    if (!same && (current || acknowledged)) clearPrivate();
+    clearTimeout(expires);
+    if (next.session_remaining !== null) {
+      const remaining = next.session_remaining * 1000 - (Date.now() - start);
+      if (remaining <= 0) {
+        expire();
+        return;
+      }
+      expires = setTimeout(expire, remaining);
+    }
+    if (outstanding) {
+      const result = await checkPayment(controller.signal, next, outstanding);
+      if (active !== controller) return;
+      if (result === "other_session") remember();
+      else if (typeof result === "object") record(result);
+      else {
+        setChecking(true);
+        setRetry(result === "missing");
+      }
+    }
+    preserveReceipts(next, same ? current : undefined);
+    setData(next);
+    setHidden(false);
+  }
+
+  // Explicit actions and reads are serialized. Expiry and logout invalidate in-flight replies.
+  async function run(action: Action = "refresh", initial = false) {
+    if (left || active || redirecting()) return;
+    const current = data();
+    let controller = new AbortController();
+    active = controller;
+    setBusy(action);
+    if (!initial) setNotice(undefined);
+    let timeout = setTimeout(() => controller.abort(), 30_000);
     try {
-      const next = await request(active.signal);
-      if (!isFaucet(next)) throw new Error("Missing status");
-      const sameSession = next.provider === current?.provider && next.csrf === current?.csrf;
-      if (!sameSession) setAddress("");
-      if (
-        uncertain &&
-        (next.status.receipts.some((r) => r.id === uncertain) || (current && !sameSession))
-      ) {
-        uncertain = undefined;
-        setNotice(undefined);
+      if (enabled() === undefined) {
+        const config = await (initial ? loadConfig() : readConfig());
+        if (!config || active !== controller) return;
+        setEnabled(config.faucet ?? false);
+        if (!config.faucet) return;
       }
-      // A committed payment may have outlived the signer. Never carry it to another session.
-      if (
-        receipt &&
-        sameSession &&
-        next.status.state === "unavailable" &&
-        next.status.receipts.length === 0
-      ) {
-        next.status.receipts = [receipt];
+      if (action !== "refresh") {
+        try {
+          if (!current || !(await act(controller.signal, action, current))) return;
+        } catch (error) {
+          if (active !== controller) return;
+          const code = error instanceof RefusalError ? error.message : "";
+          if (action === "claim") {
+            setNotice("Could not prepare your request. Refresh this page and try again.");
+            return;
+          }
+          const fallback =
+            action === "logout" ? "Could not sign out. Refresh and try again." : PROBLEMS.auth;
+          if (code === "signed_out") {
+            expire();
+            return;
+          }
+          setNotice(problem(code) ?? fallback);
+        }
       }
-      setData(next);
-    } catch {
-      // Keep a receipt returned by the POST if the following status check failed.
-      if (current && receipt) {
-        setData({
+      if (active !== controller) return;
+      clearTimeout(timeout);
+      controller = new AbortController();
+      active = controller;
+      timeout = setTimeout(() => controller.abort(), 20_000);
+      setBusy("refresh");
+      await refresh(controller, current);
+    } catch (error) {
+      if (active !== controller) return;
+      if (error instanceof RefusalError && error.message === "signed_out") {
+        expire();
+        return;
+      }
+      setRetry(false);
+      if (
+        current &&
+        action !== "logout" &&
+        (acknowledged || current.status.receipts.length > 0 || outstanding)
+      ) {
+        const offline: Faucet = {
           ...current,
           status: {
             ...current.status,
@@ -257,17 +382,22 @@ export default function FaucetPage() {
             eligible: false,
             balance: null,
             return_address: null,
-            receipts: [receipt, ...current.status.receipts],
           },
-        });
+        };
+        preserveReceipts(offline, current);
+        setData(offline);
       } else {
         setData(undefined);
         setAddress("");
+        acknowledged = undefined;
+        setAnnouncement("");
       }
     } finally {
-      clearTimeout(readTimeout);
-      active = undefined;
-      setBusy(undefined);
+      clearTimeout(timeout);
+      if (active === controller) {
+        active = undefined;
+        if (!redirecting()) setBusy(undefined);
+      }
     }
   }
 
@@ -277,25 +407,42 @@ export default function FaucetPage() {
       setNotice(problem(error));
       history.replaceState(history.state, "", location.pathname);
     }
-    void loadConfig().then((c) => {
-      if (left) return;
-      setEnabled(c?.faucet ?? false);
-      if (c?.faucet) void run();
-    });
+    void run("refresh", true);
     const restore = (event: PageTransitionEvent) => {
       if (event.persisted) window.location.reload();
     };
+    const revalidate = () => {
+      if (!data()?.provider || document.hidden || active) return;
+      setHidden(true);
+      void run();
+    };
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("faucet-session");
+      channel.addEventListener("message", (event) => {
+        if (event.data === "logout" && (data()?.provider || active)) expire();
+      });
+    }
     window.addEventListener("pageshow", restore);
+    window.addEventListener("focus", revalidate);
+    document.addEventListener("visibilitychange", revalidate);
     return () => {
       left = true;
       active?.abort();
+      active = undefined;
+      clearTimeout(expires);
+      channel?.close();
       window.removeEventListener("pageshow", restore);
+      window.removeEventListener("focus", revalidate);
+      document.removeEventListener("visibilitychange", revalidate);
     };
   });
 
   return (
     <Show when={enabled() !== false} fallback={<NotFoundPage />}>
       <div class="wrap faucet">
+        <p class="visually-hidden" role="status">
+          {hidden() ? "" : announcement()}
+        </p>
         <div class="faucet__line">
           <h1>Testnet5 faucet</h1>
           <button type="button" class="btn" disabled={!!busy()} onClick={() => void run()}>
@@ -307,7 +454,7 @@ export default function FaucetPage() {
           fallback={
             <Show when={!busy()} fallback={<Loading label="Checking the faucet" />}>
               <ErrorState
-                title="Faucet unavailable"
+                title={notice() === PROBLEMS.signed_out ? "Session ended" : "Faucet unavailable"}
                 message={
                   notice() ??
                   "We could not check the balance or your receipts. Try again later. You can still browse the explorer."
@@ -320,6 +467,17 @@ export default function FaucetPage() {
           {(f) => {
             const status = () => f().status;
             const state = () => status().state;
+            const requestLabel = () => {
+              if (busy() === "claim") return "Requesting…";
+              const verb = retry() ? "Retry" : "Request";
+              return `${verb} ${formatSats(status().payout)} sats`;
+            };
+            const sizeError = () => {
+              const dest = receiveAddress(address());
+              if (dest && !fitsPayout(dest, status().payable_lengths))
+                return availableFor(status().payable_lengths);
+              return undefined;
+            };
             return (
               <>
                 <div class="panel faucet__overview">
@@ -352,10 +510,22 @@ export default function FaucetPage() {
                       label={AVAILABILITY[state()][0]}
                       tone={state() === "ready" ? "positive" : "caution"}
                     />
-                    <p>{AVAILABILITY[state()][1]}</p>
+                    <p>
+                      {AVAILABILITY[state()][1]}
+                      <Show when={state() === "ready" && availableFor(status().payable_lengths)}>
+                        {(limits) => <> {limits()}</>}
+                      </Show>
+                    </p>
                   </div>
                 </div>
-                <div class="faucet__columns">
+                <Show when={hidden() && !busy()}>
+                  <ErrorState
+                    title="Could not check your session"
+                    message="Refresh to check your receipts."
+                    retry={() => void run()}
+                  />
+                </Show>
+                <div class="faucet__columns" hidden={hidden()}>
                   <div class="faucet__stack">
                     <section aria-labelledby="claim" class="faucet__claim">
                       <SectionHeader id="claim" title="Request test coins">
@@ -379,10 +549,28 @@ export default function FaucetPage() {
                           {(who) => (
                             <>
                               <p class="muted">Signed in with {PROVIDERS[who()]}.</p>
+                              <Show when={checking() && busy() !== "claim"}>
+                                <p role="status" class="faucet__notice">
+                                  {CHECKING}
+                                  <Show when={!stored()}>
+                                    {" "}
+                                    Keep this tab open. Browser storage is unavailable.
+                                  </Show>
+                                  <Show when={retry() && canClaim(f())}>
+                                    {" "}
+                                    No receipt yet. You can retry the same request using the
+                                    original address.
+                                  </Show>
+                                </p>
+                              </Show>
                               <Show
-                                when={canClaim(f())}
+                                when={
+                                  canClaim(f()) && (!checking() || retry() || busy() === "claim")
+                                }
                                 fallback={
-                                  <Show when={state() === "ready" && !status().eligible}>
+                                  <Show
+                                    when={!checking() && state() === "ready" && !status().eligible}
+                                  >
                                     <p>
                                       This account has already claimed. Check your receipts below.
                                     </p>
@@ -405,29 +593,49 @@ export default function FaucetPage() {
                                   spellcheck="false"
                                   maxlength={90}
                                   aria-describedby="wallet-help"
-                                  aria-invalid={notice() === INVALID ? "true" : "false"}
+                                  aria-invalid={
+                                    sizeError() || notice() === INVALID || notice() === ORIGINAL
+                                      ? "true"
+                                      : "false"
+                                  }
                                   value={address()}
                                   disabled={!!busy()}
                                   onInput={(e) => {
-                                    if (notice() === INVALID) setNotice(undefined);
+                                    setNotice(undefined);
                                     setAddress(e.currentTarget.value);
                                   }}
                                 />
                                 <button
                                   type="button"
                                   class="btn btn--accent"
-                                  disabled={!!busy() || !address().trim()}
+                                  disabled={
+                                    !!busy() ||
+                                    !!sizeError() ||
+                                    !address().trim() ||
+                                    (checking() && !retry())
+                                  }
                                   onClick={() => void run("claim")}
                                 >
-                                  {busy() === "claim"
-                                    ? "Requesting…"
-                                    : `Request ${formatSats(status().payout)} sats`}
+                                  {requestLabel()}
                                 </button>
                               </Show>
                             </>
                           )}
                         </Match>
                         <Match when={f().providers.length > 0}>
+                          <Show when={redirecting()}>
+                            <p role="status">
+                              Opening sign-in… If you cancelled,{" "}
+                              <button
+                                class="btn"
+                                type="button"
+                                onClick={() => window.location.reload()}
+                              >
+                                reload the faucet
+                              </button>{" "}
+                              to try again.
+                            </p>
+                          </Show>
                           <div class="faucet__providers">
                             <For each={f().providers}>
                               {(p) => (
@@ -456,10 +664,12 @@ export default function FaucetPage() {
                           <p>Sign-in is unavailable. Try again later.</p>
                         </Match>
                       </Switch>
-                      <Show when={notice()}>
-                        <p role="alert" class="faucet__notice">
-                          {notice()}
-                        </p>
+                      <Show when={notice() ?? (canClaim(f()) && sizeError())}>
+                        {(warning) => (
+                          <p role="alert" class="faucet__notice">
+                            {warning()}
+                          </p>
+                        )}
                       </Show>
                       <p class="muted" id="wallet-help">
                         Select <strong>Testnet5</strong> in your wallet, then choose Receive and

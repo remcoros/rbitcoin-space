@@ -16,6 +16,7 @@ export function visitor(provider: Faucet["provider"] = null): Faucet {
   return {
     status: {
       state: "ready",
+      payable_lengths: [22, 34],
       payout: 1_000_000,
       balance: 234_567_890,
       return_address: "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
@@ -29,12 +30,13 @@ export function visitor(provider: Faucet["provider"] = null): Faucet {
     version: "first",
     min_age_months: 6,
     csrf: "test-csrf",
+    session_remaining: provider ? 1800 : null,
   };
 }
 
 /** The normal regtest server has no faucet. Reuse its real app shell and stub just these routes. */
 export async function withFaucet(page: Page, view = visitor()) {
-  await page.route(/\/testnet5\/faucet(?:\?.*)?$/, async (route) => {
+  await page.route(/\/testnet5\/faucet\/?(?:\?.*)?$/, async (route) => {
     const url = new URL("/regtest/", route.request().url()).href;
     await route.fulfill({ response: await route.fetch({ url }) });
   });

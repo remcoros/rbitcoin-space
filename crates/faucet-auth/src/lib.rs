@@ -32,6 +32,8 @@ const SESSION_COOKIE: &str = "__Host-faucet";
 const LOGIN_TTL: Duration = Duration::from_secs(300);
 const SESSION_TTL: Duration = Duration::from_secs(1800);
 const MAX_LOGINS: usize = 1024;
+const MAX_CLIENT_LOGINS: usize = 32;
+const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_SESSIONS: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +57,7 @@ pub struct Session {
     pub account: String,
     pub provider: String,
     pub csrf: String,
+    pub expires: Instant,
 }
 
 impl Session {
@@ -64,6 +67,7 @@ impl Session {
 }
 
 struct Pending {
+    client: IpAddr,
     expires: Instant,
     provider: Provider,
     state: String,
@@ -73,7 +77,22 @@ struct Pending {
 #[derive(Default)]
 struct Store {
     pending: HashMap<String, Pending>,
-    sessions: HashMap<String, (Instant, Session)>,
+    // Keep the initiating login handle private so logout can revoke a cookie still in transit.
+    sessions: HashMap<String, (String, Session)>,
+}
+
+// A provider error, timeout or dropped handler must release the consumed browser's slot.
+struct Exchange<'a> {
+    store: &'a Mutex<Store>,
+    handle: &'a str,
+}
+
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut store) = self.store.lock() {
+            store.pending.remove(self.handle);
+        }
+    }
 }
 
 pub struct Auth {
@@ -95,40 +114,48 @@ impl Auth {
     }
 
     pub fn new(config: WebConfig, identity_key: [u8; 32]) -> Result<Self, AuthError> {
-        let origin = config.origin.ok_or(AuthError::Disabled)?;
-        let proxy = config
-            .proxy
-            .ok_or(AuthError::Disabled)?
+        // Clearing the ingress disables login, but all saved providers must
+        // still be usable when the operator sets the public origin again.
+        let mut clients = Vec::new();
+        for (provider, client) in [
+            (Provider::Github, config.github),
+            (Provider::Discord, config.discord),
+            (Provider::X, config.x),
+        ] {
+            let Some(client) = client else { continue };
+            let valid = |s: &str| {
+                !s.is_empty() && s.len() <= 512 && s.bytes().all(|b| b.is_ascii_graphic())
+            };
+            if !valid(&client.client_id)
+                || client.client_id.contains(':')
+                || !valid(&client.client_secret)
+            {
+                return Err(AuthError::Invalid);
+            }
+            clients.push((provider, client));
+        }
+
+        let (origin, proxy) = match (config.origin, config.proxy) {
+            (None, None) => return Err(AuthError::Disabled),
+            (Some(origin), Some(proxy)) => (origin, proxy),
+            _ => return Err(AuthError::Invalid),
+        };
+        let proxy = proxy
             .parse::<IpAddr>()
-            .map_err(|_| AuthError::Invalid)?;
+            .map_err(|_| AuthError::Invalid)?
+            .to_canonical();
         if !valid_origin(&origin)
             || proxy.is_unspecified()
+            || proxy.is_multicast()
+            || matches!(proxy, IpAddr::V4(ip) if ip.is_broadcast())
             || identity_key == [0; 32]
             || config.version.is_empty()
         {
             return Err(AuthError::Invalid);
         }
-        let clients = [
-            (Provider::Github, config.github),
-            (Provider::Discord, config.discord),
-            (Provider::X, config.x),
-        ]
-        .into_iter()
-        .filter_map(|(provider, client)| {
-            let client = client?;
-            let valid = |s: &str| {
-                !s.is_empty() && s.len() <= 512 && s.bytes().all(|b| b.is_ascii_graphic())
-            };
-            (valid(&client.client_id)
-                && !client.client_id.contains(':')
-                && valid(&client.client_secret))
-            .then_some((provider, client))
-        })
-        .collect();
-
         Ok(Self {
             origin,
-            proxy: proxy.to_canonical(),
+            proxy,
             version: config.version,
             months: config.min_age_months,
             clients,
@@ -163,11 +190,13 @@ impl Auth {
         single(headers, ORIGIN.as_str()) == Some(self.origin.as_str())
     }
 
+    /// Use the server rate limiter's trusted client key (IPv4 address or IPv6 /64).
     pub fn begin(
         &self,
         name: &str,
         headers: &HeaderMap,
         version: &str,
+        client_key: IpAddr,
     ) -> Result<Login, AuthError> {
         if version != self.version || !self.same_origin(headers) {
             return Err(AuthError::Invalid);
@@ -183,13 +212,21 @@ impl Auth {
         if let Some(old) = cookie(headers, LOGIN_COOKIE) {
             store.pending.remove(old);
         }
-        if store.pending.len() >= MAX_LOGINS {
+        if store.pending.len() >= MAX_LOGINS
+            || store
+                .pending
+                .values()
+                .filter(|p| p.client == client_key)
+                .count()
+                >= MAX_CLIENT_LOGINS
+        {
             return Err(AuthError::Busy);
         }
         let cookie = set_cookie(LOGIN_COOKIE, &handle, LOGIN_TTL);
         store.pending.insert(
             handle,
             Pending {
+                client: client_key,
                 expires: now + LOGIN_TTL,
                 provider,
                 state,
@@ -207,6 +244,7 @@ impl Auth {
         headers: &HeaderMap,
         query: &str,
         version: &str,
+        deadline: Instant,
     ) -> Result<String, AuthError> {
         if version != self.version {
             return Err(AuthError::Invalid);
@@ -214,7 +252,7 @@ impl Auth {
         let (provider, client) = self.client(name)?;
         let handle = cookie(headers, LOGIN_COOKIE).ok_or(AuthError::Invalid)?;
         let callback = Callback::parse(query)?;
-        let verifier = {
+        let (verifier, expires) = {
             let mut store = self.store.lock().map_err(|_| AuthError::Unavailable)?;
             let pending = store.pending.get_mut(handle).ok_or(AuthError::Invalid)?;
             if pending.expires <= Instant::now()
@@ -224,36 +262,54 @@ impl Auth {
                 return Err(AuthError::Invalid);
             }
             // Consume before any network call. Keep the handle so logout can cancel in-flight work.
-            pending.verifier.take().ok_or(AuthError::Invalid)?
+            (
+                pending.verifier.take().ok_or(AuthError::Invalid)?,
+                pending.expires,
+            )
         };
 
+        let _exchange = Exchange {
+            store: &self.store,
+            handle,
+        };
         let code = callback.code(provider)?;
-        let id = provider
-            .identify(
+        // Token and profile share a budget that leaves room for the router's redirect.
+        let now = Instant::now();
+        let deadline = deadline.min(now + EXCHANGE_TIMEOUT).min(expires);
+        if deadline <= now {
+            return Err(AuthError::Unavailable);
+        }
+        let id = tokio::time::timeout_at(
+            deadline,
+            provider.identify(
                 &self.http,
                 client,
                 &self.origin,
                 &verifier,
                 &code,
                 self.months,
-            )
-            .await?;
+            ),
+        )
+        .await
+        .map_err(|_| AuthError::Unavailable)??;
         let session = Session {
             account: account_code(&self.key, provider, id),
             provider: name.to_owned(),
             csrf: generate_csrf()?,
+            expires: Instant::now() + SESSION_TTL,
         };
         let token = random_token()?;
         let mut store = self.store.lock().map_err(|_| AuthError::Unavailable)?;
         let now = Instant::now();
-        if store
-            .pending
-            .remove(handle)
-            .is_none_or(|p| p.expires <= now)
-        {
+        if !store.pending.contains_key(handle) || now >= expires {
             return Err(AuthError::Invalid);
         }
-        store.sessions.retain(|_, (expires, _)| *expires > now);
+        if now >= deadline {
+            return Err(AuthError::Unavailable);
+        }
+        store
+            .sessions
+            .retain(|_, (_, session)| session.expires > now);
         if let Some(old) = cookie(headers, SESSION_COOKIE) {
             store.sessions.remove(old);
         }
@@ -261,7 +317,7 @@ impl Auth {
             return Err(AuthError::Busy);
         }
         let cookie = set_cookie(SESSION_COOKIE, &token, SESSION_TTL);
-        store.sessions.insert(token, (now + SESSION_TTL, session));
+        store.sessions.insert(token, (handle.to_owned(), session));
         Ok(cookie)
     }
 
@@ -271,14 +327,15 @@ impl Auth {
         }
         let token = cookie(headers, SESSION_COOKIE)?;
         let store = self.store.lock().ok()?;
-        let (expires, session) = store.sessions.get(token)?;
-        (*expires > Instant::now()).then(|| session.clone())
+        let (_, session) = store.sessions.get(token)?;
+        (session.expires > Instant::now()).then(|| session.clone())
     }
 
     pub fn logout(&self, headers: &HeaderMap) -> String {
         if let Ok(mut store) = self.store.lock() {
             if let Some(handle) = cookie(headers, LOGIN_COOKIE) {
                 store.pending.remove(handle);
+                store.sessions.retain(|_, (login, _)| login != handle);
             }
             if let Some(token) = cookie(headers, SESSION_COOKIE) {
                 store.sessions.remove(token);

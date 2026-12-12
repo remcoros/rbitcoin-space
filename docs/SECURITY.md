@@ -17,7 +17,7 @@ The server sits between the public internet and a Bitcoin node. A client must ne
 
 ## Testnet5 faucet variant
 
-The explorer's existing node client remains read-only. In [faucet mode](FAUCET.md) both public broadcast routes are disabled. The separate signer owns its own RPC client and wallet. Only it can submit its locally signed and journaled payments. It accepts a constrained private request and independently enforces payout and fee limits. A compromised web server could forge account references. Keep its credentials and the signer's wallet in separate mounts, and treat all backups as secrets. The browser sign-in and claim routes have no cross-origin access. The rules below govern the general explorer.
+The explorer's existing node client remains read-only. In [faucet mode](FAUCET.md) both public broadcast routes are disabled. In StartOS the explorer receives a temporary credential for a loopback reader that allows only the explorer’s RPC methods. The separate signer owns its own RPC client and wallet. Only it can submit its locally signed and journaled payments. It accepts a constrained private request and independently enforces payout and fee limits. A compromised web server could forge account references. Keep its credentials and the signer's wallet in separate mounts, and treat all backups as secrets. The browser sign-in and claim routes have no cross-origin access. The rules below govern the general explorer.
 
 ## Rules
 

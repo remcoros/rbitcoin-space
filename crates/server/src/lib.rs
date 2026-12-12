@@ -429,6 +429,7 @@ impl App {
             &config.site_name,
             &config.base_path,
             enabled_networks.clone(),
+            config.faucet.is_some(),
         ));
         let contexts = enabled_networks.clone();
         // Server-wide, like `/app/config`: a pasted string names its own network (`decode`).

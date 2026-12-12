@@ -1,6 +1,5 @@
 //! Single-use HTTPS connections to fixed provider endpoints. No redirects, retries or logs.
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full, Limited};
@@ -51,24 +50,20 @@ impl Http {
             .header(ACCEPT, "application/json")
             .body(Full::new(Bytes::from(body)))
             .map_err(|_| Unavailable)?;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            #[cfg(any(test, feature = "test-provider"))]
-            if let Some(mock) = self.mock {
-                return send(
-                    TcpStream::connect(mock).await.map_err(|_| Unavailable)?,
-                    request,
-                )
-                .await;
-            }
-            let name = ServerName::try_from(host).map_err(|_| Unavailable)?;
-            let tcp = TcpStream::connect((host, 443))
-                .await
-                .map_err(|_| Unavailable)?;
-            let tls = self.tls.connect(name, tcp).await.map_err(|_| Unavailable)?;
-            send(tls, request).await
-        })
-        .await
-        .map_err(|_| Unavailable)?
+        #[cfg(any(test, feature = "test-provider"))]
+        if let Some(mock) = self.mock {
+            return send(
+                TcpStream::connect(mock).await.map_err(|_| Unavailable)?,
+                request,
+            )
+            .await;
+        }
+        let name = ServerName::try_from(host).map_err(|_| Unavailable)?;
+        let tcp = TcpStream::connect((host, 443))
+            .await
+            .map_err(|_| Unavailable)?;
+        let tls = self.tls.connect(name, tcp).await.map_err(|_| Unavailable)?;
+        send(tls, request).await
     }
 }
 

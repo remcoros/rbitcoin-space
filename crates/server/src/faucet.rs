@@ -3,12 +3,13 @@
 
 use std::{fmt, net::SocketAddr, sync::Arc, time::Duration};
 
+use crate::limits::Client;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, State, rejection::JsonRejection};
 use axum::http::header::{CACHE_CONTROL, ORIGIN, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use bitcoin::hex::FromHex;
 use faucet_auth::{Auth, AuthError, Session, cookie, generate_csrf};
 use faucet_protocol::{Reply, Request, Status, WebConfig};
@@ -30,6 +31,7 @@ pub struct Faucet {
     socket: String,
     offline: Status,
     slots: Semaphore,
+    reads: Semaphore,
 }
 
 impl fmt::Debug for Faucet {
@@ -50,10 +52,21 @@ impl Faucet {
         {
             return Err("Invalid faucet socket or policy version".into());
         }
+        if !(1_000..=100_000_000).contains(&config.payout)
+            || config.repeat_days > 36_500
+            || config.min_age_months > 1_200
+        {
+            return Err("Invalid faucet payout or account policy".into());
+        }
+        if config.origin.is_some() != config.proxy.is_some() {
+            return Err("Configure both faucet origin and proxy, or neither".into());
+        }
         let version = config.version.clone();
         let socket = config.socket.clone();
         let min_age_months = config.min_age_months;
         let offline = Status {
+            version: version.clone(),
+            payable_lengths: Vec::new(),
             state: "unavailable".into(),
             payout: config.payout,
             balance: None,
@@ -62,10 +75,17 @@ impl Faucet {
             eligible: false,
             receipts: Vec::new(),
         };
-        // Never invent an identity key. Missing credentials leave public reads available.
-        let auth = <[u8; 32]>::from_hex(&config.identity_key)
+        // A deliberately unconfigured origin is a supported read-only mode.
+        // Never treat bad credentials as a successful, anonymous installation.
+        let key = <[u8; 32]>::from_hex(&config.identity_key)
             .ok()
-            .and_then(|key| Auth::new(config, key).ok());
+            .filter(|v| *v != [0; 32])
+            .ok_or("Invalid faucet identity key")?;
+        let auth = match Auth::new(config, key) {
+            Ok(auth) => Some(auth),
+            Err(AuthError::Disabled) => None,
+            Err(_) => return Err("Invalid faucet sign-in settings".into()),
+        };
         Ok(Self {
             auth,
             version,
@@ -73,6 +93,7 @@ impl Faucet {
             socket,
             offline,
             slots: Semaphore::new(16),
+            reads: Semaphore::new(6),
         })
     }
 
@@ -111,6 +132,13 @@ impl Faucet {
     }
 
     async fn request(&self, request: Request) -> Result<Reply, Problem> {
+        // Leave signer connections for actual claims even when balance
+        // checks are slow. No permit means nothing has been sent yet.
+        let _read = if matches!(request, Request::Claim { .. }) {
+            None
+        } else {
+            Some(self.reads.try_acquire().map_err(|_| Problem("busy"))?)
+        };
         let _slot = self.slots.try_acquire().map_err(|_| Problem("busy"))?;
         let reply = tokio::time::timeout(Duration::from_secs(8), exchange(&self.socket, request))
             .await
@@ -120,7 +148,7 @@ impl Faucet {
         if let Some(reason) = reply.problem.as_deref() {
             let code = [
                 "invalid_address",
-                "busy",
+                "fee",
                 "stale",
                 "ineligible",
                 "paused",
@@ -177,6 +205,7 @@ pub(crate) fn routes(faucet: Arc<Faucet>) -> Router {
         .route("/testnet5/app/faucet/login", post(login))
         .route("/testnet5/app/faucet/logout", post(logout))
         .route("/testnet5/app/faucet/claim", post(claim))
+        .route("/testnet5/app/faucet/receipt", post(receipt))
         .route("/auth/callback/{provider}", get(callback))
         .layer(DefaultBodyLimit::max(1024))
         .layer(SetResponseHeaderLayer::overriding(
@@ -207,8 +236,17 @@ async fn status(
         .and_then(|r| r.status)
         // During settings changes never quote one instance's amount under
         // another's version. Offline browsers can still end a session.
-        .filter(|s| s.payout == f.offline.payout && s.repeat_days == f.offline.repeat_days)
+        .filter(|s| {
+            s.version == f.version
+                && s.payout == f.offline.payout
+                && s.repeat_days == f.offline.repeat_days
+        })
         .unwrap_or_else(|| f.offline.clone());
+    // Logout or expiry may have invalidated the session during the signer call.
+    let session = session.filter(|s| {
+        auth.and_then(|a| a.session(&headers, &f.version))
+            .is_some_and(|active| active.check_csrf(&s.csrf))
+    });
     if session.is_none() {
         status.receipts.clear();
     }
@@ -231,6 +269,7 @@ async fn status(
     let mut response = Json(json!({
         "status":status,
         "providers":auth.map(Auth::providers).unwrap_or_default(),
+        "session_remaining":session.as_ref().map(|s| s.expires.saturating_duration_since(tokio::time::Instant::now()).as_secs().max(1)),
         "provider":session.map(|s| s.provider),
         "version":f.version,
         "secure":auth.is_some(),
@@ -257,12 +296,21 @@ async fn login(
     State(f): State<Arc<Faucet>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
+    client: Option<Extension<Client>>,
     payload: Payload<Login>,
 ) -> Action {
     let (auth, _) = f.authorize(peer, &headers)?;
     let Json(input) = payload.map_err(|_| Problem("invalid"))?;
     let flow = auth
-        .begin(&input.provider, &headers, &f.version)
+        .begin(
+            &input.provider,
+            &headers,
+            &f.version,
+            client.map_or_else(
+                || crate::limits::client_key(peer.ip()),
+                |c| crate::limits::client_key(c.addr),
+            ),
+        )
         .map_err(|e| match e {
             AuthError::Busy => Problem("busy"),
             AuthError::Unavailable => Problem("unavailable"),
@@ -276,6 +324,7 @@ async fn callback(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Path(provider): Path<String>,
+    client: Option<Extension<Client>>,
     method: Method,
     uri: Uri,
 ) -> Action {
@@ -283,12 +332,17 @@ async fn callback(
     if method != Method::GET || uri.path() != format!("/auth/callback/{provider}") {
         return Err(Problem("invalid"));
     }
+    let deadline = client.map_or_else(
+        || tokio::time::Instant::now() + Duration::from_secs(8),
+        |c| c.deadline - Duration::from_millis(100),
+    );
     match auth
         .callback(
             &provider,
             &headers,
             uri.query().unwrap_or_default(),
             &f.version,
+            deadline,
         )
         .await
     {
@@ -337,12 +391,7 @@ async fn claim(
     if input.version != f.version {
         return Err(Problem("stale"));
     }
-    if input.id.len() != 32
-        || !input
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    {
+    if !valid_id(&input.id) {
         return Err(Problem("invalid"));
     }
     if !input.address.to_ascii_lowercase().starts_with("tb1")
@@ -361,7 +410,54 @@ async fn claim(
         .await?
         .receipt
         .ok_or(Problem("unavailable"))?;
+    f.authorize(peer, &headers)?
+        .1
+        .ok_or(Problem("signed_out"))?;
     Ok(Json(json!({"receipt":receipt})).into_response())
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lookup {
+    id: String,
+}
+
+// The ID stays in the POST body, out of URLs and caches. This operation
+// can only read the authenticated account's journal, even while paused.
+async fn receipt(
+    State(f): State<Arc<Faucet>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    payload: Payload<Lookup>,
+) -> Action {
+    let session = f
+        .authorize(peer, &headers)?
+        .1
+        .ok_or(Problem("signed_out"))?;
+    let Json(input) = payload.map_err(|_| Problem("invalid"))?;
+    if !valid_id(&input.id) {
+        return Err(Problem("invalid"));
+    }
+    let reply = f
+        .request(Request::Receipt {
+            account: session.account,
+            id: input.id.clone(),
+        })
+        .await?;
+    f.authorize(peer, &headers)?
+        .1
+        .ok_or(Problem("signed_out"))?;
+    if reply.receipt.as_ref().is_some_and(|r| r.id != input.id) {
+        return Err(Problem("unavailable"));
+    }
+    Ok(Json(json!({"receipt":reply.receipt})).into_response())
 }
 
 #[cfg(test)]

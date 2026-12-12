@@ -6,6 +6,7 @@ mod daemon;
 mod funding;
 mod journal;
 mod node;
+mod reader;
 mod recovery;
 mod wallet;
 
@@ -68,7 +69,8 @@ impl Error {
         match self {
             Self::Node | Self::Identity | Self::Policy | Self::Storage => "unavailable",
             Self::Funds => "unfunded",
-            Self::Fee | Self::Rejected | Self::Waiting => "waiting",
+            Self::Fee => "fee",
+            Self::Rejected | Self::Waiting => "waiting",
             Self::Destination => "invalid_address",
             Self::Ineligible => "ineligible",
             Self::Limit => "limit",
@@ -143,6 +145,8 @@ fn open(dir: &Path, create: bool, regtest: bool) -> Result<(File, Wallet, Journa
 struct Snapshot {
     balance: Option<u64>,
     can_pay: Result<()>,
+    payable: [bool; 2],
+    history_gap: bool,
 }
 
 struct Signer<N> {
@@ -152,6 +156,8 @@ struct Signer<N> {
     db: Journal,
     preview: Option<admin::Approval>,
     cached: Option<(u64, Snapshot)>,
+    repeat_scan: Option<recovery::RepeatScan>,
+    funding_cursor: funding::Cursor,
     clock: fn() -> Result<u64>,
 }
 
@@ -164,6 +170,8 @@ impl<N: Chain> Signer<N> {
             db,
             preview: None,
             cached: None,
+            repeat_scan: None,
+            funding_cursor: funding::Cursor::default(),
             clock: daemon::now,
         }
     }
@@ -174,19 +182,30 @@ impl<N: Chain> Signer<N> {
         {
             return s;
         }
+        let cursor = self.funding_cursor.get();
         let snapshot = match self.funding().await {
-            Ok(f) => Snapshot {
-                balance: Some(f.balance),
-                can_pay: f
-                    .select(self.cfg.payout, 34)
-                    .or_else(|_| f.select(self.cfg.payout, 22))
-                    .map(|_| ()),
-            },
+            Ok(f) => {
+                let segwit = f.select(self.cfg.payout, 22).map(|_| ());
+                let taproot = f.select(self.cfg.payout, 34).map(|_| ());
+                Snapshot {
+                    balance: Some(f.balance),
+                    payable: [segwit.is_ok(), taproot.is_ok()],
+                    history_gap: f.history_gap,
+                    can_pay: taproot.or(segwit),
+                }
+            }
             Err(e) => Snapshot {
                 balance: None,
+                payable: [false, false],
+                history_gap: false,
                 can_pay: Err(e),
             },
         };
+        // A successful quote must leave these candidates available to a
+        // following claim. Unusable pages advance to avoid starving later coins.
+        if snapshot.can_pay.is_ok() {
+            self.funding_cursor.set(cursor);
+        }
         self.cached = Some((now, snapshot));
         snapshot
     }
@@ -208,6 +227,12 @@ impl<N: Chain> Signer<N> {
                 Ok(())
             });
         Ok(faucet_protocol::Status {
+            version: cfg.version.clone(),
+            payable_lengths: [22, 34]
+                .into_iter()
+                .zip(snapshot.payable)
+                .filter_map(|(len, ok)| (ready.is_ok() && ok).then_some(len))
+                .collect(),
             state: ready.map_or_else(Error::code, |_| "ready").to_owned(),
             payout: cfg.payout,
             balance: snapshot.balance,
@@ -247,15 +272,8 @@ impl<N: Chain> Signer<N> {
             return Err(Error::Ineligible);
         }
         let funding = self.funding().await?;
-        for old in self.db.before_claim(cfg, account, now, used)? {
-            let state = self.node.status(old).await?;
-            self.db
-                .observe(old, state, now.max((self.clock)()?), None)?;
-            if state == Status::Missing {
-                self.cached = None;
-                return Err(Error::Waiting);
-            }
-        }
+        self.recheck_before_claim(account, now, used).await?;
+        let cfg = &self.cfg;
         let (inputs, reserves) = funding.select(cfg.payout, script.len())?;
         let signed = self.wallet.build(
             &inputs,
@@ -276,6 +294,16 @@ impl<N: Chain> Signer<N> {
         match request {
             Request::Status { account } => {
                 reply.status = Some(self.status(account.as_deref(), now).await?)
+            }
+            Request::Receipt { account, id } => {
+                if !hex(&account, 64) || !hex(&id, 32) {
+                    return Err(Error::Ineligible);
+                }
+                reply.receipt = match self.db.find(&account, &id) {
+                    // A request belonging to another account is indistinguishable from an unknown ID.
+                    Err(Error::Ineligible) => None,
+                    result => result?,
+                };
             }
             Request::Claim {
                 account,

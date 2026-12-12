@@ -16,13 +16,16 @@ bitcoin.workspace = true
 bytes.workspace = true
 faucet-protocol.workspace = true
 http-body-util.workspace = true
-hyper.workspace = true
+hyper = { workspace = true, features = ["server"] }
 hyper-util.workspace = true
 node.workspace = true
 rusqlite = { workspace = true, features = ["fallible_uint"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 tokio = { workspace = true, features = ["sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

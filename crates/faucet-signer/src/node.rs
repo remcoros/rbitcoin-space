@@ -3,7 +3,7 @@
 
 use std::{
     cell::Cell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -72,11 +72,12 @@ pub struct Node {
     esplora: Esplora,
     genesis: BlockHash,
     name: &'static str,
-    require_all: bool,
+    recovery: bool,
+    retired: bool,
     deposits_limited: Cell<bool>,
 }
 
-fn endpoint(url: &str) -> Result<Uri> {
+pub(super) fn endpoint(url: &str) -> Result<Uri> {
     let uri: Uri = url.parse().map_err(|_| Error::Node)?;
     if uri.scheme_str() != Some("http")
         || uri.host().is_none()
@@ -91,7 +92,7 @@ fn endpoint(url: &str) -> Result<Uri> {
 }
 
 /// Read on every request. StartOS replaces this file when the provider restarts.
-fn authorization(path: &Path) -> Result<HeaderValue> {
+pub(super) fn authorization(path: &Path) -> Result<HeaderValue> {
     let mut credentials = String::new();
     File::open(path)
         .and_then(|f| f.take(4097).read_to_string(&mut credentials))
@@ -213,7 +214,8 @@ impl Node {
         Ok(Self {
             name,
             genesis,
-            require_all: config.retired || config.recovery,
+            recovery: config.recovery,
+            retired: config.retired,
             deposits_limited: Cell::new(false),
             rpc: endpoint(&config.rpc)?,
             cookie: PathBuf::from(&config.cookie),
@@ -338,7 +340,7 @@ impl Node {
                     Some(coin)
                         if coin.value == expected.value
                             && coin.change == expected.change
-                            && (coin.confirmed || coin.change) =>
+                            && (coin.confirmed || (coin.change && !expected.confirmed)) =>
                     {
                         coins.push(coin)
                     }
@@ -363,7 +365,8 @@ impl Chain for Node {
     }
 
     async fn funds(&self, wallet: &Wallet, change: &[Coin]) -> Result<(Vec<Coin>, u64)> {
-        let max_change = if self.require_all {
+        let require_all = self.retired || self.recovery;
+        let max_change = if require_all {
             MAX_RETIRED_CHANGE
         } else {
             MAX_INPUTS
@@ -371,58 +374,82 @@ impl Chain for Node {
         if change.len() > max_change {
             return Err(Error::Storage);
         }
-        let script = ScriptRef::ScriptHash(ScriptHash::from_script(&wallet.script()));
-        let (tip, deposits) = match self.esplora.script_utxo(script, None).await {
-            Ok(deposits) => {
-                let tip = self.tip().await?;
-                if deposits.tip != Some(tip) {
-                    return Err(Error::Node);
-                }
-                self.deposits_limited.set(false);
-                (tip, deposits.value)
-            }
-            // rbitcoin 0.10.2 caps even paged history by script creation count. Only
-            // independently verified journal change remains usable after a size refusal.
-            Err(esplora::Error::TooLarge | esplora::Error::ResponseTooBig) => {
-                self.deposits_limited.set(true);
-                if self.require_all || change.is_empty() {
-                    return Err(Error::Node);
-                }
-                (self.guard().await?, vec![])
-            }
-            Err(_) => return Err(Error::Node),
-        };
-        let mut excluded = 0u64;
-        let mut candidates = Vec::new();
-        let mut seen = HashSet::new();
-        for utxo in deposits {
-            let coin = Coin {
-                outpoint: OutPoint::new(utxo.txid, utxo.vout),
-                value: utxo.value,
-                confirmed: utxo.status.confirmed,
-                change: false,
-            };
-            if !seen.insert(coin.outpoint) || coin.value > Amount::MAX_MONEY.to_sat() {
-                return Err(Error::Node);
-            }
-            if coin.confirmed && coin.value >= MIN_COIN {
-                candidates.push(coin);
-            } else {
-                excluded = excluded.checked_add(coin.value).ok_or(Error::Node)?;
-            }
-        }
-        // A flood of small returns must never displace recorded change or fan out to unbounded RPCs.
-        candidates.sort_unstable_by_key(|coin| (std::cmp::Reverse(coin.value), coin.outpoint));
-        for coin in candidates.iter().skip(MAX_INPUTS) {
-            excluded = excluded.checked_add(coin.value).ok_or(Error::Node)?;
-        }
-        candidates.truncate(MAX_INPUTS);
+        let mut recorded = HashMap::new();
         for coin in change {
-            if !coin.change || !seen.insert(coin.outpoint) {
+            if !coin.change || recorded.insert(coin.outpoint, coin.value).is_some() {
                 return Err(Error::Storage);
             }
-            candidates.push(*coin);
         }
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        let mut excluded = 0u64;
+        let mut scan_tip = esplora::TipCheck::default();
+        self.deposits_limited.set(false);
+        for (internal, script) in [(false, wallet.script()), (true, wallet.change_script())] {
+            let hash = ScriptRef::ScriptHash(ScriptHash::from_script(&script));
+            let page = match self.esplora.script_utxo(hash, None).await {
+                Ok(page) if page.tip.is_some() => scan_tip.take(page).map_err(|_| Error::Node)?,
+                Ok(_) => return Err(Error::Node),
+                // rbitcoin caps history by script creation count. Recovery must see both scripts.
+                Err(esplora::Error::TooLarge | esplora::Error::ResponseTooBig) => {
+                    self.deposits_limited.set(true);
+                    if require_all {
+                        return Err(Error::Node);
+                    }
+                    // If the public scan fails, preserve the journal-only fallback.
+                    if !internal {
+                        break;
+                    }
+                    continue;
+                }
+                Err(_) => return Err(Error::Node),
+            };
+            for utxo in page {
+                let coin = Coin {
+                    outpoint: OutPoint::new(utxo.txid, utxo.vout),
+                    value: utxo.value,
+                    confirmed: utxo.status.confirmed,
+                    change: internal,
+                };
+                if !seen.insert(coin.outpoint) || coin.value > Amount::MAX_MONEY.to_sat() {
+                    return Err(Error::Node);
+                }
+                if let Some(&value) = recorded.get(&coin.outpoint) {
+                    if !internal || value != coin.value {
+                        return Err(Error::Storage);
+                    }
+                    continue;
+                }
+                if coin.confirmed && coin.value >= MIN_COIN {
+                    candidates.push(coin);
+                } else {
+                    excluded = excluded.checked_add(coin.value).ok_or(Error::Node)?;
+                }
+            }
+        }
+        let tip = if let Some(scanned) = scan_tip.tip() {
+            if self.tip().await? != scanned {
+                return Err(Error::Node);
+            }
+            scanned
+        } else if self.deposits_limited.get() && !change.is_empty() {
+            self.guard().await?
+        } else {
+            return Err(Error::Node);
+        };
+        // A flood of small returns must never displace recorded change or fan out to unbounded RPCs.
+        candidates.sort_unstable_by_key(|coin| (std::cmp::Reverse(coin.value), coin.outpoint));
+        for coin in candidates.iter().skip(max_change) {
+            // Restore requires a complete inventory. Retired wallets can
+            // still preview bounded sweeps with the excess explicitly excluded.
+            if self.recovery {
+                self.deposits_limited.set(true);
+                return Err(Error::Node);
+            }
+            excluded = excluded.checked_add(coin.value).ok_or(Error::Node)?;
+        }
+        candidates.truncate(max_change);
+        candidates.extend_from_slice(change);
         let funds = self.check_coins(wallet, &candidates, tip, excluded).await?;
         if self.deposits_limited.get() && funds.0.is_empty() {
             return Err(Error::Node);
@@ -662,6 +689,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_verifies_both_scripts_and_requires_confirmation_for_unknown_change() {
+        let wallet = Wallet::test_wallet().unwrap();
+        let socket = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let path = env::temp_dir().join(format!("faucet-rescan-{}", process::id()));
+        File::create_new(&path).unwrap();
+        fs::write(&path, "test:secret").unwrap();
+        let mut node = test_node(&socket, &path);
+        node.recovery = true;
+        let receive = ScriptHash::from_script(&wallet.script()).digest_hex();
+        let internal = wallet.change_script();
+        let change = ScriptHash::from_script(&internal).digest_hex();
+        let coin = Coin {
+            outpoint: OutPoint::new(Txid::all_zeros(), 1),
+            value: 1_000_000,
+            confirmed: true,
+            change: true,
+        };
+        let responder = tokio::spawn(async move {
+            let item = |vout, confirmed| {
+                json!({"txid":coin.outpoint.txid, "vout":vout,
+                "value":coin.value,"status":{"confirmed":confirmed}})
+            };
+            let page = json!([item(1, true), item(2, false)]).to_string();
+            for confirmations in [1, 0, 0] {
+                reply(&socket, &receive, 200, "[]").await;
+                reply(&socket, &change, 200, &page).await;
+                reply_tip(&socket).await;
+                let output = json!([{"id":0,"result":{"bestblock":TESTNET5_GENESIS,
+                    "value":0.01,"confirmations":confirmations,"coinbase":false,
+                    "scriptPubKey":{"hex":internal}}}]);
+                let request = reply(&socket, "gettxout", 200, &output.to_string()).await;
+                assert_eq!(request.matches("gettxout").count(), 1);
+            }
+            reply(&socket, &receive, 200, "[]").await;
+            reply(
+                &socket,
+                &change,
+                503,
+                "scripthash join exceeds --max-sh-creates (10001 creates, cap 10000)",
+            )
+            .await;
+        });
+        assert_eq!(node.funds(&wallet, &[]).await, Ok((vec![coin], coin.value)));
+        // A reorg between the index and gettxout cannot promote an untrusted coin.
+        assert_eq!(node.funds(&wallet, &[]).await, Ok((vec![], 2 * coin.value)));
+        // The journal and index may report the same outpoint. Verify it only once.
+        let known = Coin {
+            confirmed: false,
+            ..coin
+        };
+        assert_eq!(
+            node.funds(&wallet, &[known]).await,
+            Ok((vec![known], coin.value))
+        );
+        assert_eq!(node.funds(&wallet, &[known]).await, Err(Error::Node));
+        assert!(node.deposits_limited());
+        responder.await.unwrap();
+        fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
     async fn only_a_size_refusal_allows_independently_verified_change() {
         let wallet = Wallet::test_wallet().unwrap();
         let coin = Coin {
@@ -693,10 +781,10 @@ mod tests {
         });
         assert_eq!(node.funds(&wallet, &[coin]).await, Err(Error::Node));
         assert!(!node.deposits_limited());
-        node.require_all = true;
+        node.recovery = true;
         assert_eq!(node.funds(&wallet, &[coin]).await, Err(Error::Node));
         assert!(node.deposits_limited());
-        node.require_all = false;
+        node.recovery = false;
         node.deposits_limited.set(false);
         node.esplora = Esplora::with_limits(&node.rpc.to_string(), TIMEOUT, 256).unwrap();
         assert_eq!(node.funds(&wallet, &[coin]).await, Ok((vec![coin], 0)));
@@ -717,6 +805,7 @@ mod tests {
         let responder = tokio::spawn(async move {
             let dust = json!([{"txid":Txid::all_zeros(),"vout":9999,"value":13,"status":{"confirmed":false}}]);
             reply(&socket, "/utxo", 200, &dust.to_string()).await;
+            reply(&socket, "/utxo", 200, "[]").await;
             reply_tip(&socket).await;
             let output = |id, coinbase| {
                 json!({"jsonrpc":"2.0","id":id,"result":{
@@ -745,7 +834,7 @@ mod tests {
             })
             .collect();
         assert_eq!(node.funds(&wallet, &candidates).await, Err(Error::Storage));
-        node.require_all = true;
+        node.retired = true;
         let verified = node.funds(&wallet, &candidates).await.unwrap();
         let point = candidates.first().unwrap().outpoint;
         assert_eq!(verified, (candidates, 13));

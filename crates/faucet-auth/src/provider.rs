@@ -52,9 +52,9 @@ impl Provider {
         verifier: &str,
     ) -> String {
         let (path, scope) = match self {
-            Self::Github => ("/authorize", None),
-            Self::Discord => ("/oauth2/authorize", Some("identify")),
-            Self::X => ("/i/oauth2/authorize", Some("users.read tweet.read")),
+            Self::Github => ("/authorize", ""),
+            Self::Discord => ("/oauth2/authorize", "identify"),
+            Self::X => ("/i/oauth2/authorize", "users.read tweet.read"),
         };
         let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes()));
         let mut query = Serializer::new(String::new());
@@ -64,10 +64,8 @@ impl Provider {
             .append_pair("redirect_uri", &self.redirect(origin))
             .append_pair("state", state)
             .append_pair("code_challenge_method", "S256")
-            .append_pair("code_challenge", &challenge);
-        if let Some(scope) = scope {
-            query.append_pair("scope", scope);
-        }
+            .append_pair("code_challenge", &challenge)
+            .append_pair("scope", scope);
         format!(
             "{}{path}?{}",
             self.issuer(),
@@ -89,6 +87,7 @@ impl Provider {
             access_token: String,
             token_type: String,
             error: Option<String>,
+            scope: Option<String>,
         }
 
         let (host, path) = match self {
@@ -125,6 +124,10 @@ impl Provider {
             || !token.access_token.bytes().all(|b| b.is_ascii_graphic())
         {
             return Err(Unavailable);
+        }
+        // A shared registration can carry previous grants. Verify public-only access before /user.
+        if self == Self::Github && token.scope.as_deref() != Some("") {
+            return Err(AuthError::Provider);
         }
         Ok(token.access_token)
     }

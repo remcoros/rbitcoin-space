@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  availableFor,
   canClaim,
+  fitsPayout,
   claimId,
   type Faucet,
   isFaucet,
@@ -9,6 +11,7 @@ import {
   rules,
   signInUrl,
 } from "./faucet";
+import { checkPayment, payment, readPending, savePending } from "./pending";
 
 const address = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 const receipt = {
@@ -24,9 +27,11 @@ const view: Faucet = {
   secure: true,
   min_age_months: 6,
   csrf: "token",
+  session_remaining: 1800,
   version: "quote",
   status: {
     state: "ready",
+    payable_lengths: [22, 34],
     eligible: true,
     payout: 1_000_000,
     balance: 2_000_000,
@@ -56,19 +61,37 @@ describe("Testnet5 faucet", () => {
     }
   });
 
+  it("checks the output sizes the signer can afford now", () => {
+    const taproot = "tb1pqqqqp399et2xygdj5xreqhjjvcmzhxw4aywxecjdzew6hylgvsesf3hn0c";
+    expect(fitsPayout(address, [22])).toBe(true);
+    expect(fitsPayout(taproot, [22])).toBe(false);
+    expect(fitsPayout(taproot, [34])).toBe(true);
+    expect(fitsPayout(address, [34])).toBe(false);
+    expect(availableFor([22])).toContain("single-key");
+    expect(availableFor([34])).toContain("Taproot");
+    expect(availableFor([34, 22])).toBeUndefined();
+  });
+
   it("uses the current rules in both singular and plural", () => {
-    expect(rules(0, 0)).toBe("One claim per account.");
-    expect(rules(0, 6)).toBe("One claim per account (6+ months old).");
-    expect(rules(1, 1)).toBe("One claim daily per account (1+ month old).");
-    expect(rules(7, 6)).toBe("One claim every 7 days per account (6+ months old).");
+    expect(rules(0, 0)).toBe("Normally one claim per provider account.");
+    expect(rules(0, 6)).toBe("Normally one claim per provider account (6+ months old).");
+    expect(rules(1, 1)).toBe("Normally one claim daily per provider account (1+ month old).");
+    expect(rules(7, 6)).toBe(
+      "Normally one claim every 7 days per provider account (6+ months old).",
+    );
   });
 
   it("rejects unknown providers, unsigned receipt histories and malformed answers", () => {
     expect(isFaucet(view)).toBe(true);
+    expect(isFaucet({ ...view, session_remaining: -1 })).toBe(false);
+    expect(isFaucet({ ...view, session_remaining: null })).toBe(false);
+    expect(canClaim({ ...view, session_remaining: 0 })).toBe(false);
     for (const bad of [{ provider: null }, { providers: ["toString"] }, { provider: "github/" }]) {
       expect(isFaucet({ ...view, ...bad })).toBe(false);
     }
     for (const bad of [
+      { payable_lengths: [] },
+      { payable_lengths: [30] },
       { payout: 0 },
       { payout: 0.1 },
       { balance: -1 },
@@ -102,6 +125,35 @@ describe("Testnet5 faucet", () => {
     for (const blocked of cases) {
       expect(canClaim({ ...view, status: { ...view.status, ...blocked } })).toBe(false);
     }
+  });
+
+  it("restores a pending request only for the same tab session and original address", async () => {
+    const item = await payment("token", address);
+    if (!item) throw new Error("Missing request");
+    try {
+      expect(savePending(item)).toBe(true);
+      expect(readPending()).toStrictEqual(item);
+      await expect(payment("token", address, item)).resolves.toStrictEqual(item);
+      await expect(payment("token", "other", item)).resolves.toBeUndefined();
+      await expect(payment("another session", address, item)).resolves.toBeUndefined();
+      const signal = new AbortController().signal;
+      const previous = {
+        ...view,
+        status: { ...view.status, receipts: [{ ...receipt, id: item.id }] },
+      };
+      await expect(checkPayment(signal, previous, item)).resolves.toStrictEqual(
+        previous.status.receipts[0],
+      );
+      await expect(checkPayment(signal, { ...previous, csrf: "other" }, item)).resolves.toBe(
+        "other_session",
+      );
+      await expect(checkPayment(signal, { ...previous, provider: null }, item)).resolves.toBe(
+        "other_session",
+      );
+    } finally {
+      savePending();
+    }
+    expect(readPending()).toBeUndefined();
   });
 
   it("opens only the selected provider and generates a new request ID", () => {

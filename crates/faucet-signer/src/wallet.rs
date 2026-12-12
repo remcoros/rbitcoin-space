@@ -1,5 +1,4 @@
-//! A single BIP86 wallet with separate keys for public returns and journaled change.
-//! Only the public script needs history lookups, however many payouts we make.
+//! A single BIP86 wallet with separate keys for public returns and change.
 
 use std::{
     fs::{File, OpenOptions},
@@ -192,9 +191,29 @@ impl Wallet {
         Ok(())
     }
 
-    /// The largest supported payout script has the same length as change.
-    pub fn payout_cost(input_count: usize, fees: Fees) -> Result<u64> {
-        Ok(fees.bounds(input_count, [TAPROOT_LEN; 2])?.0)
+    pub fn pair_fee(script_len: usize, fees: Fees) -> Result<u64> {
+        Ok(fees.bounds(2, [script_len])?.0)
+    }
+
+    pub fn usable_reserve(value: u64, payout: u64, fees: Fees) -> bool {
+        value.checked_sub(payout).is_some_and(|available| {
+            [22, TAPROOT_LEN]
+                .into_iter()
+                .all(|len| single_change(1, available, len, fees).is_ok())
+        })
+    }
+
+    pub fn split_count(value: u64, payout: u64, target: u8, fees: Fees) -> Result<Option<u8>> {
+        for count in (2..=target.min(MAX_RESERVES)).rev() {
+            match split_value(1, value, count, fees) {
+                Ok((_, total)) if usable_parts(total, count, payout, fees) => {
+                    return Ok(Some(count));
+                }
+                Err(Error::Fee) if count == 2 => return Err(Error::Fee),
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     pub fn payout_possible(
@@ -324,13 +343,7 @@ impl Wallet {
                 if !(2..=MAX_RESERVES).contains(&count) {
                     return Err(Error::Policy);
                 }
-                let fee = fees
-                    .bounds(inputs.len(), repeat_n(TAPROOT_LEN, usize::from(count)))?
-                    .0;
-                let remainder = total.checked_sub(fee).ok_or(Error::Funds)?;
-                if remainder / u64::from(count) < MIN_COIN {
-                    return Err(Error::Funds);
-                }
+                let (fee, remainder) = split_value(inputs.len(), total, count, fees)?;
                 (fee, count, remainder)
             }
             Target::Sweep(script) => {
@@ -373,6 +386,24 @@ impl Wallet {
     }
 }
 
+fn split_value(inputs: usize, value: u64, count: u8, fees: Fees) -> Result<(u64, u64)> {
+    let fee = fees
+        .bounds(inputs, repeat_n(TAPROOT_LEN, usize::from(count)))?
+        .0;
+    let remainder = value.checked_sub(fee).ok_or(Error::Funds)?;
+    if remainder / u64::from(count) < MIN_COIN {
+        return Err(Error::Funds);
+    }
+    Ok((fee, remainder))
+}
+
+// Rounding can put the larger output just above the no-change fee cap.
+fn usable_parts(total: u64, count: u8, payout: u64, fees: Fees) -> bool {
+    let n = u64::from(count);
+    Wallet::usable_reserve(total / n, payout, fees)
+        && (total.is_multiple_of(n) || Wallet::usable_reserve(total.div_ceil(n), payout, fees))
+}
+
 /// Keep each reserve large enough for a subsequent payment. Drop optional outputs before
 /// declining the payout. Only a sub-floor remainder may go to fees, within both limits.
 fn payout_change(
@@ -386,7 +417,7 @@ fn payout_change(
     if amount < MIN_COIN || reserves > MAX_RESERVES || !matches!(script_len, 22 | TAPROOT_LEN) {
         return Err(Error::Policy);
     }
-    for count in (1..=reserves.max(1)).rev() {
+    for count in (2..=reserves).rev() {
         let lengths = std::iter::once(script_len).chain(repeat_n(TAPROOT_LEN, usize::from(count)));
         let Ok((fee, _)) = fees.bounds(inputs, lengths) else {
             continue;
@@ -394,16 +425,24 @@ fn payout_change(
         let Some(change) = available.checked_sub(fee) else {
             continue;
         };
-        let floor = if count == 1 {
-            MIN_COIN
-        } else {
-            amount
-                .checked_add(Wallet::payout_cost(1, fees)?)
-                .ok_or(Error::Funds)?
-        };
-        if change / u64::from(count) >= floor {
+        if usable_parts(change, count, amount, fees) {
             return Ok((fee, count, change));
         }
+    }
+    single_change(inputs, available, script_len, fees)
+}
+
+fn single_change(
+    inputs: usize,
+    available: u64,
+    script_len: usize,
+    fees: Fees,
+) -> Result<(u64, u8, u64)> {
+    if let Ok((fee, _)) = fees.bounds(inputs, [script_len, TAPROOT_LEN])
+        && let Some(change) = available.checked_sub(fee)
+        && change >= MIN_COIN
+    {
+        return Ok((fee, 1, change));
     }
     let (minimum, maximum) = fees.bounds(inputs, [script_len])?;
     if available < minimum {
@@ -443,6 +482,22 @@ mod tests {
             amount: 1_000_000,
             reserves: 8,
         }
+    }
+
+    #[test]
+    fn rounding_cannot_put_even_one_reserve_above_the_next_fee_cap() {
+        let fees = Fees {
+            rate: 1,
+            max_rate: 10,
+            max_fee: 10_000,
+        };
+        let payout = 1_000_000;
+        assert!(usable_parts(2_001_980, 2, payout, fees));
+        assert!(!usable_parts(2_001_981, 2, payout, fees));
+        assert_eq!(
+            Wallet::split_count(2_001_981 + 154, payout, 8, fees),
+            Ok(None)
+        );
     }
 
     #[test]

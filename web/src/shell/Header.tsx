@@ -3,6 +3,7 @@ import { type Accessor, onSettled } from "solid-js";
 import { Link } from "../components/Link";
 import { SearchField } from "../components/SearchField";
 import { type Network, networkFromPath, paths, stripNetwork } from "../lib/network";
+import { NetworkScope } from "../lib/page";
 import { SITE_NAME } from "../lib/site";
 import { Logo } from "./Logo";
 import { NetworkSwitch } from "./NetworkSwitch";
@@ -18,7 +19,11 @@ const NAV = [
   { href: "/mining", label: "Mining", match: (p: string) => /^\/mining(\/|$)/.test(p) },
   { href: "/lightning", label: "Lightning", match: (p: string) => /^\/lightning(\/|$)/.test(p) },
   { href: "/ark", label: "Ark", match: (p: string) => /^\/ark(\/|$)/.test(p) },
-  { href: paths.faucet(), label: "Faucet", match: (p: string) => p === paths.faucet() },
+  {
+    href: paths.faucet(),
+    label: "Faucet",
+    match: (p: string) => p === paths.faucet() || p === `${paths.faucet()}/`,
+  },
 ];
 
 /**
@@ -50,8 +55,19 @@ export function Header(props: {
   const location = useLocation();
   const isRouting = useIsRouting();
   const page = () => stripNetwork(location.pathname);
-  const nav = () =>
-    tabs(networkFromPath(location.pathname), props.lightning(), props.ark(), props.faucet());
+  // Decoder has no network prefix. The dedicated faucet still serves only Testnet5.
+  const network = () =>
+    props.faucet() && page() === paths.decode() ? "testnet5" : networkFromPath(location.pathname);
+  const nav = () => tabs(network(), props.lightning(), props.ark(), props.faucet());
+  // "true", the current section, not "page": the router marks and unmarks "page" on
+  // links whose address is exactly the page's, and took the mark off when a query
+  // or a child page differed. A value it did not write, it leaves alone.
+  const tab = (item: (typeof NAV)[number]) => (
+    // oxlint-disable-next-line unicorn/prefer-regexp-test -- `match` is our own function, not String#match
+    <Link href={item.href} aria-current={item.match(page()) ? "true" : "false"}>
+      {item.label}
+    </Link>
+  );
   let search: HTMLInputElement | undefined;
   /** The search's text while it has focus: the palette opened from it starts there. */
   const typed = () =>
@@ -124,15 +140,13 @@ export function Header(props: {
           <PaletteKey typed={typed} query={() => search?.value ?? ""} />
         </div>
         <nav class="nav" aria-label="Main" ref={owned((el) => dragScroll(el))}>
-          {nav().map((item) => (
-            // "true", the current section, not "page": the router marks and unmarks "page" on
-            // links whose address is exactly the page's, and took the mark off when a query
-            // or a child page differed. A value it did not write, it leaves alone.
-            // oxlint-disable-next-line unicorn/prefer-regexp-test -- `match` is our own function, not String#match
-            <Link href={item.href} aria-current={item.match(page()) ? "true" : "false"}>
-              {item.label}
-            </Link>
-          ))}
+          {nav().map((item) =>
+            item.href === paths.faucet() ? (
+              <NetworkScope value="testnet5">{tab(item)}</NetworkScope>
+            ) : (
+              tab(item)
+            ),
+          )}
         </nav>
         <ThemeToggle />
       </div>

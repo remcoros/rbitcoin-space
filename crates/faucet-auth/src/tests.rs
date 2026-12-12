@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 
 const ORIGIN_URL: &str = "https://faucet.example";
 const VERSION: &str = "epoch";
+const CLIENT: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const TOKEN: &str = r#"{"access_token":"mock-token","scope":"","token_type":"bearer"}"#;
 const GITHUB_ISS: &str = "iss=https%3A%2F%2Fgithub.com%2Flogin%2Foauth";
 const GITHUB_USER: &str =
@@ -68,8 +69,12 @@ fn params(form: &str) -> HashMap<String, String> {
         .collect()
 }
 
+fn deadline() -> Instant {
+    Instant::now() + EXCHANGE_TIMEOUT
+}
+
 fn begin(auth: &Auth, provider: &str) -> (HeaderMap, String) {
-    let login = auth.begin(provider, &browser(), VERSION).unwrap();
+    let login = auth.begin(provider, &browser(), VERSION, CLIENT).unwrap();
     let fields = params(login.url.split_once('?').unwrap().1);
     let query = format!("state={}", fields.get("state").unwrap());
     (with_cookie(&login.cookie), query)
@@ -118,7 +123,7 @@ fn only_configured_https_origins_with_an_exact_proxy() {
     let mut h = browser();
     h.insert(ORIGIN, "https://faucet.example.invalid".parse().unwrap());
     assert!(!auth.same_origin(&h));
-    assert!(auth.begin("github", &h, VERSION).is_err());
+    assert!(auth.begin("github", &h, VERSION, CLIENT).is_err());
 }
 
 #[test]
@@ -147,17 +152,46 @@ fn incomplete_configuration_cannot_open_an_oauth_flow() {
     let mut cfg = config();
     cfg.github = None;
     cfg.x.as_mut().unwrap().client_secret.clear();
+    assert!(matches!(
+        Auth::new(cfg.clone(), [42; 32]),
+        Err(AuthError::Invalid)
+    ));
+    cfg.x = None;
     let auth = Auth::new(cfg.clone(), [42; 32]).unwrap();
     assert_eq!(auth.providers(), vec!["discord"]);
     for provider in ["github", "x", "unknown"] {
         assert!(matches!(
-            auth.begin(provider, &browser(), VERSION),
+            auth.begin(provider, &browser(), VERSION, CLIENT),
             Err(AuthError::Disabled)
         ));
     }
     assert!(Auth::new(cfg.clone(), [0; 32]).is_err());
+    for ip in [
+        "0.0.0.0",
+        "::",
+        "::ffff:0.0.0.0",
+        "224.0.0.1",
+        "ff02::1",
+        "255.255.255.255",
+    ] {
+        cfg.proxy = Some(ip.to_owned());
+        assert!(matches!(
+            Auth::new(cfg.clone(), [42; 32]),
+            Err(AuthError::Invalid)
+        ));
+    }
     cfg.proxy = None;
-    assert!(Auth::new(cfg, [42; 32]).is_err());
+    assert!(matches!(
+        Auth::new(cfg.clone(), [42; 32]),
+        Err(AuthError::Invalid)
+    ));
+    cfg.origin = None;
+    assert!(matches!(
+        Auth::new(cfg.clone(), [42; 32]),
+        Err(AuthError::Disabled)
+    ));
+    cfg.discord.as_mut().unwrap().client_secret.clear();
+    assert!(matches!(Auth::new(cfg, [42; 32]), Err(AuthError::Invalid)));
 }
 
 #[test]
@@ -227,6 +261,36 @@ fn missing_age_requires_zero_months_and_missing_id_always_fails() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn fresh_browsers_share_a_client_limit_and_denial_releases_capacity() {
+    let auth = auth();
+    let (h, state) = begin(&auth, "github");
+    for _ in 1..MAX_CLIENT_LOGINS {
+        begin(&auth, "discord");
+    }
+    assert!(matches!(
+        auth.begin("x", &browser(), VERSION, CLIENT),
+        Err(AuthError::Busy)
+    ));
+    let other = "192.0.2.2".parse().unwrap();
+    let login = auth.begin("x", &browser(), VERSION, other).unwrap();
+    let query = format!("{state}&{GITHUB_ISS}&error=access_denied");
+    assert_eq!(
+        auth.callback("github", &h, &query, VERSION, deadline())
+            .await,
+        Err(AuthError::Cancelled)
+    );
+    let retry = auth.begin("discord", &browser(), VERSION, CLIENT).unwrap();
+    // Replacing an existing attempt does not require an additional slot.
+    auth.begin("x", &with_cookie(&retry.cookie), VERSION, CLIENT)
+        .unwrap();
+    auth.logout(&with_cookie(&login.cookie));
+    assert_eq!(auth.store.lock().unwrap().pending.len(), MAX_CLIENT_LOGINS);
+    tokio::time::advance(LOGIN_TTL).await;
+    begin(&auth, "github");
+    assert_eq!(auth.store.lock().unwrap().pending.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
 async fn login_is_browser_provider_and_policy_bound_then_consumed_on_denial() {
     let auth = auth();
     let (h, state) = begin(&auth, "github");
@@ -238,23 +302,32 @@ async fn login_is_browser_provider_and_policy_bound_then_consumed_on_denial() {
         ("github", &h, "changed"),
     ] {
         assert_eq!(
-            auth.callback(name, headers, &query, version).await,
+            auth.callback(name, headers, &query, version, deadline())
+                .await,
             Err(AuthError::Invalid)
         );
     }
     assert_eq!(
-        auth.callback("github", &h, &query, VERSION).await,
+        auth.callback("github", &h, &query, VERSION, deadline())
+            .await,
         Err(AuthError::Cancelled)
     );
     assert_eq!(
-        auth.callback("github", &h, &query, VERSION).await,
+        auth.callback("github", &h, &query, VERSION, deadline())
+            .await,
         Err(AuthError::Invalid)
     );
     let (h, state) = begin(&auth, "x");
     tokio::time::advance(LOGIN_TTL).await;
     assert_eq!(
-        auth.callback("x", &h, &format!("{state}&error=access_denied"), VERSION)
-            .await,
+        auth.callback(
+            "x",
+            &h,
+            &format!("{state}&error=access_denied"),
+            VERSION,
+            deadline()
+        )
+        .await,
         Err(AuthError::Invalid)
     );
 }
@@ -292,18 +365,21 @@ async fn issuer_and_ambiguous_responses_are_rejected_before_exchange() {
         let (h, state) = begin(auth, provider);
         let query = format!("{state}&{suffix}");
         assert_eq!(
-            auth.callback(provider, &h, &query, VERSION).await,
+            auth.callback(provider, &h, &query, VERSION, deadline())
+                .await,
             Err(AuthError::Provider)
         );
         assert_eq!(
-            auth.callback(provider, &h, &query, VERSION).await,
+            auth.callback(provider, &h, &query, VERSION, deadline())
+                .await,
             Err(AuthError::Invalid)
         );
     }
     let (h, state) = begin(auth, "github");
     let query = format!("{state}&%73tate=another&{GITHUB_ISS}&code=abc");
     assert_eq!(
-        auth.callback("github", &h, &query, VERSION).await,
+        auth.callback("github", &h, &query, VERSION, deadline())
+            .await,
         Err(AuthError::Invalid)
     );
     assert!(mock.calls.lock().unwrap().is_empty());
@@ -329,6 +405,15 @@ impl Drop for Mock {
 }
 
 async fn mock(status: StatusCode, token: &str, profile: &str) -> Mock {
+    mock_with_latency(status, token, profile, Duration::ZERO).await
+}
+
+async fn mock_with_latency(
+    status: StatusCode,
+    token: &str,
+    profile: &str,
+    latency: Duration,
+) -> Mock {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let log = calls.clone();
     let token = token.to_owned();
@@ -345,7 +430,15 @@ async fn mock(status: StatusCode, token: &str, profile: &str) -> Mock {
                 headers,
                 body: String::from_utf8(body.to_vec()).unwrap(),
             });
-            async move { response }
+            async move {
+                if !latency.is_zero() {
+                    // Keep the clock running during real loopback I/O.
+                    tokio::time::pause();
+                    tokio::time::advance(latency).await;
+                    tokio::time::resume();
+                }
+                response
+            }
         },
     );
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -358,12 +451,69 @@ async fn mock(status: StatusCode, token: &str, profile: &str) -> Mock {
 }
 
 #[tokio::test]
+async fn token_and_profile_share_the_callback_deadline() {
+    let mock = mock_with_latency(StatusCode::OK, TOKEN, GITHUB_USER, Duration::from_secs(3)).await;
+    let (h, state) = begin(&mock.auth, "github");
+    let query = format!("{state}&{GITHUB_ISS}&code=abc");
+    let limit = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        mock.auth
+            .callback("github", &h, &query, VERSION, limit)
+            .await,
+        Err(AuthError::Unavailable)
+    );
+    assert_eq!(mock.calls.lock().unwrap().len(), 2);
+    let store = mock.auth.store.lock().unwrap();
+    assert!(store.pending.is_empty());
+    assert!(store.sessions.is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_frees_the_pending_slot_and_logout_revokes_the_login_at_every_stage() {
+    use std::task::{Context, Waker};
+    let mock = mock(StatusCode::OK, TOKEN, GITHUB_USER).await;
+    let auth = &mock.auth;
+    for logout in [false, true] {
+        let (h, state) = begin(auth, "github");
+        let query = format!("{state}&{GITHUB_ISS}&code=abc");
+        let mut callback = Box::pin(auth.callback("github", &h, &query, VERSION, deadline()));
+        // Poll once before the local provider gets a chance to reply.
+        assert!(
+            callback
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        assert_eq!(auth.store.lock().unwrap().pending.len(), 1);
+        if logout {
+            auth.logout(&h);
+            assert_eq!(callback.await, Err(AuthError::Invalid));
+        } else {
+            drop(callback);
+        }
+        assert!(auth.store.lock().unwrap().pending.is_empty());
+        assert!(auth.store.lock().unwrap().sessions.is_empty());
+    }
+
+    // A logout may reach the server before the callback cookie reaches the browser.
+    let (h, state) = begin(auth, "github");
+    let query = format!("{state}&{GITHUB_ISS}&code=abc");
+    let session = auth
+        .callback("github", &h, &query, VERSION, deadline())
+        .await
+        .unwrap();
+    assert!(auth.session(&with_cookie(&session), VERSION).is_some());
+    auth.logout(&h);
+    assert!(auth.session(&with_cookie(&session), VERSION).is_none());
+}
+
+#[tokio::test]
 async fn successful_login_with_each_provider_uses_pkce_and_keeps_only_an_account_code() {
     for (name, endpoint, scope, profile, host, token_path, user_path, expected) in [
         (
             "github",
             "https://github.com/login/oauth/authorize",
-            None,
+            Some(""),
             GITHUB_USER,
             "github.com",
             "/login/oauth/access_token",
@@ -393,7 +543,7 @@ async fn successful_login_with_each_provider_uses_pkce_and_keeps_only_an_account
     ] {
         let mock = mock(StatusCode::OK, TOKEN, profile).await;
         let auth = &mock.auth;
-        let login = auth.begin(name, &browser(), VERSION).unwrap();
+        let login = auth.begin(name, &browser(), VERSION, CLIENT).unwrap();
         let (url, query) = login.url.split_once('?').unwrap();
         assert_eq!(url, endpoint);
         assert!(!login.url.contains("test-only"));
@@ -411,9 +561,12 @@ async fn successful_login_with_each_provider_uses_pkce_and_keeps_only_an_account
         };
         let query = format!("code=abc%26%2B%3D&{iss}&state={state}");
         let h = with_cookie(&login.cookie);
-        let set = auth.callback(name, &h, &query, VERSION).await.unwrap();
+        let set = auth
+            .callback(name, &h, &query, VERSION, deadline())
+            .await
+            .unwrap();
         assert_eq!(
-            auth.callback(name, &h, &query, VERSION).await,
+            auth.callback(name, &h, &query, VERSION, deadline()).await,
             Err(AuthError::Invalid)
         );
         assert!(auth.session(&h, VERSION).is_none());
@@ -499,6 +652,16 @@ async fn exchange_failure_consumes_state_and_never_uses_an_invalid_token() {
         ),
         (
             StatusCode::OK,
+            r#"{"access_token":"mock","token_type":"bearer"}"#,
+            AuthError::Provider,
+        ),
+        (
+            StatusCode::OK,
+            r#"{"access_token":"mock","token_type":"bearer","scope":"read:user,repo"}"#,
+            AuthError::Provider,
+        ),
+        (
+            StatusCode::OK,
             &format!("{TOKEN}{}", " ".repeat(65_536)),
             AuthError::Unavailable,
         ),
@@ -507,14 +670,19 @@ async fn exchange_failure_consumes_state_and_never_uses_an_invalid_token() {
         let (h, state) = begin(&mock.auth, "github");
         let query = format!("{state}&{GITHUB_ISS}&code=abc");
         assert_eq!(
-            mock.auth.callback("github", &h, &query, VERSION).await,
+            mock.auth
+                .callback("github", &h, &query, VERSION, deadline())
+                .await,
             Err(expected)
         );
         assert_eq!(
-            mock.auth.callback("github", &h, &query, VERSION).await,
+            mock.auth
+                .callback("github", &h, &query, VERSION, deadline())
+                .await,
             Err(AuthError::Invalid)
         );
         assert_eq!(mock.calls.lock().unwrap().len(), 1);
+        assert!(mock.auth.store.lock().unwrap().pending.is_empty());
     }
 }
 
@@ -524,14 +692,15 @@ async fn disabled_age_check_omits_x_date_and_sessions_expire_or_disappear_after_
     let auth = &mut mock.auth;
     let (h, state) = begin(auth, "x");
     assert_eq!(
-        auth.callback("x", &h, &format!("{state}&code=abc"), VERSION)
+        auth.callback("x", &h, &format!("{state}&code=abc"), VERSION, deadline())
             .await,
         Err(AuthError::Age)
     );
+    assert!(auth.store.lock().unwrap().pending.is_empty());
     auth.months = 0;
     let (h, state) = begin(auth, "x");
     let set = auth
-        .callback("x", &h, &format!("{state}&code=abc"), VERSION)
+        .callback("x", &h, &format!("{state}&code=abc"), VERSION, deadline())
         .await
         .unwrap();
     assert_eq!(

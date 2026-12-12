@@ -213,6 +213,9 @@ fn route_class(path: &str) -> usize {
         return 4;
     }
     let p = path.trim_start_matches('/');
+    if p.starts_with("auth/callback/") {
+        return 1;
+    }
     // A network prefix (`/signet/...`, or an unknown one) comes first, if any.
     let p = match p.split_once('/') {
         Some((first, rest)) if !matches!(first, "api" | "app" | "healthz" | "readyz") => rest,
@@ -360,6 +363,7 @@ mod tests {
         assert_eq!(class("/signet/api"), "api");
         assert_eq!(class("/nope/api/x"), "api");
         assert_eq!(class("/app/config"), "app");
+        assert_eq!(class("/auth/callback/github"), "app");
         assert_eq!(class("/app/ws"), "ws");
         assert_eq!(class("/testnet4/app/ws"), "ws");
         assert_eq!(class("/testnet5/app/ws"), "ws");

@@ -59,6 +59,10 @@ pub enum Request {
     Status {
         account: Option<String>,
     },
+    Receipt {
+        account: String,
+        id: String,
+    },
     Claim {
         account: String,
         id: String,
@@ -76,6 +80,8 @@ pub struct Reply {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Status {
+    pub version: String,
+    pub payable_lengths: Vec<usize>,
     pub state: String,
     pub payout: u64,
     pub balance: Option<u64>,

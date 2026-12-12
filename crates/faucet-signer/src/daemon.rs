@@ -59,6 +59,28 @@ async fn read(mut socket: UnixStream, admin: bool) -> Option<(UnixStream, Instan
     Some((socket, deadline, command))
 }
 
+pub(super) async fn web_reply<N: Chain>(
+    signer: &mut Signer<N>,
+    request: Request,
+    now: u64,
+    deadline: Instant,
+) -> Reply {
+    // A claim may already be durable at cancellation. Only a refusal
+    // before dispatch is safe to present as an invitation to try again.
+    let expired = if matches!(request, Request::Claim { .. }) {
+        Error::Node
+    } else {
+        Error::Busy
+    };
+    timeout_at(deadline, signer.handle(request, now))
+        .await
+        .unwrap_or(Err(expired))
+        .unwrap_or_else(|e| Reply {
+            problem: Some(e.code().to_owned()),
+            ..Reply::default()
+        })
+}
+
 async fn respond<N: Chain>(
     signer: &mut Signer<N>,
     mut socket: UnixStream,
@@ -71,13 +93,7 @@ async fn respond<N: Chain>(
     let now = now()?;
     let value: Value = match command {
         Incoming::Web(r) => {
-            let response = timeout_at(deadline, signer.handle(r, now))
-                .await
-                .unwrap_or(Err(Error::Busy))
-                .unwrap_or_else(|e| Reply {
-                    problem: Some(e.code().to_owned()),
-                    ..Reply::default()
-                });
+            let response = web_reply(signer, r, now, deadline).await;
             serde_json::to_value(response).map_err(|_| Error::Policy)?
         }
         Incoming::Admin(r) => timeout_at(deadline, signer.admin(r, now))
@@ -106,15 +122,19 @@ pub async fn run() -> Result<()> {
         open(Path::new(dir), true, regtest)?;
         return Ok(());
     }
+    if matches!(args.as_slice(), [cmd] if cmd == "rpc-reader") {
+        return super::reader::run().await;
+    }
     if !args.is_empty() {
         return Err(Error::Policy);
     }
     let config = env::var_os("FAUCET_SIGNER_CONFIG").ok_or(Error::Policy)?;
-    let cfg: SignerConfig =
+    let mut cfg: SignerConfig =
         serde_json::from_slice(&fs::read(config)?).map_err(|_| Error::Policy)?;
     validate(&cfg)?;
     let node = Node::open(&cfg, regtest)?;
     let (_lock, wallet, db) = open(Path::new(&cfg.wallet_dir), false, regtest)?;
+    super::admin::apply_pause(&mut cfg)?;
     let admin = bind(&cfg.admin_socket)?;
     let web = bind(&cfg.socket)?;
     let mut signer = Signer::new(cfg, node, wallet, db);
@@ -135,7 +155,7 @@ pub async fn run() -> Result<()> {
                 }
             }
             _ = poll.tick() => {
-                let _ = timeout(Duration::from_secs(5),signer.reconcile(now()?,false)).await;
+                let _ = signer.reconcile(now()?,false).await;
             }
             _ = maintenance.tick() => {
                 let _ = timeout(Duration::from_secs(5),signer.maintain(now()?)).await;

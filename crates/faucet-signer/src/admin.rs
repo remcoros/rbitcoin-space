@@ -1,5 +1,10 @@
 //! Management operations are decoded only on the private operator socket.
-use std::{fs::File, io::Read};
+use faucet_protocol::SignerConfig;
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    path::Path,
+};
 
 use bitcoin::{ScriptBuf, Txid, hex::DisplayHex as _};
 use serde::Deserialize;
@@ -16,6 +21,9 @@ use crate::{
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     Status,
+    Pause {
+        version: String,
+    },
     Reconcile {
         version: String,
     },
@@ -35,6 +43,30 @@ pub struct Approval {
     destination: String,
     id: Txid,
     excluded: u64,
+}
+
+// A settings write and a container restart are separate. Acknowledging a
+// pause must also block a respawn from the old, still-enabled configuration.
+// Only an explicit enable with a fresh policy version can resume that signer.
+pub(super) fn apply_pause(cfg: &mut SignerConfig) -> Result<()> {
+    match fs::read_to_string(Path::new(&cfg.wallet_dir).join("paused-version")) {
+        Ok(v) if v == cfg.version => cfg.enabled = false,
+        Ok(v) if v.is_empty() || v.len() > 128 || !v.is_ascii() => return Err(Error::Storage),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::Storage),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn persist_pause(cfg: &SignerConfig) -> Result<()> {
+    let dir = Path::new(&cfg.wallet_dir);
+    let temp = dir.join("paused-version.new");
+    let mut f = File::create(&temp)?;
+    f.write_all(cfg.version.as_bytes())?;
+    f.sync_all()?;
+    fs::rename(temp, dir.join("paused-version"))?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 impl<N: Chain> Signer<N> {
@@ -124,6 +156,15 @@ impl<N: Chain> Signer<N> {
     pub async fn admin(&mut self, command: Command, now: u64) -> Result<Value> {
         match command {
             Command::Status => {}
+            Command::Pause { version } if version == self.cfg.version => {
+                // All signing and rebroadcast run in this same serial loop. By
+                // the time this executes there is no earlier operation in flight.
+                self.cfg.enabled = false;
+                self.preview = None;
+                self.cached = None;
+                persist_pause(&self.cfg)?;
+                return Ok(json!({"paused":true,"version":self.cfg.version}));
+            }
             Command::Preview {
                 version,
                 destination,
@@ -149,6 +190,7 @@ impl<N: Chain> Signer<N> {
             "unconfirmed":counts.unconfirmed,
             "confirmed":counts.confirmed,
             "node_ready":snapshot.balance.is_some(),
+            "history_gap":snapshot.history_gap,
             "deposits_limited":self.node.deposits_limited(),
             "available":spending(cfg).is_ok() && snapshot.can_pay.is_ok() && slots < cfg.limit,
             "can_enable":snapshot.can_pay.is_ok() && !cfg.recovery && !cfg.retired,

@@ -109,23 +109,26 @@ impl Journal {
         eligible(&self.0, cfg, account, now)
     }
 
-    pub fn before_claim(
-        &self,
-        cfg: &SignerConfig,
-        account: &str,
-        now: u64,
-        used: u32,
-    ) -> Result<Vec<Txid>> {
-        let mut ids = Vec::new();
-        if cfg.operator.as_deref() == Some(account) || cfg.repeat_days > 0 {
-            let recent:Option<String> = self.0.query_row(
-                "SELECT txid FROM payments WHERE account=? AND state='submitted' ORDER BY rowid DESC LIMIT 1",
-                [account],|r| r.get(0),
-            ).optional()?;
-            if let Some(id) = recent {
-                ids.push(id.parse().map_err(|_| Error::Storage)?);
-            }
+    pub fn submitted_after(&self, account: &str, through: i64) -> Result<Vec<(i64, Txid)>> {
+        // Rows can leave the submitted set as they confirm. An offset would skip their successors.
+        let mut query = self.0.prepare(
+            "SELECT rowid,txid FROM payments WHERE account=?1 AND state='submitted'
+             AND rowid>?2 ORDER BY rowid LIMIT ?3",
+        )?;
+        let mut rows = query.query(params![account, through, BATCH])?;
+        let mut page = Vec::new();
+        while let Some(row) = rows.next()? {
+            let txid = row
+                .get::<_, String>(1)?
+                .parse()
+                .map_err(|_| Error::Storage)?;
+            page.push((row.get(0)?, txid));
         }
+        Ok(page)
+    }
+
+    pub fn expired_slots(&self, cfg: &SignerConfig, now: u64, used: u32) -> Result<Vec<Txid>> {
+        let mut ids = Vec::new();
         let held = used.saturating_add(unverified(&self.0, now)?);
         if held >= cfg.limit {
             let need = (held - cfg.limit + 1).min(BATCH as u32);
@@ -139,9 +142,7 @@ impl Journal {
                     .get::<_, String>(0)?
                     .parse()
                     .map_err(|_| Error::Storage)?;
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
+                ids.push(id);
             }
         }
         Ok(ids)
@@ -208,7 +209,18 @@ impl Journal {
         )?)
     }
 
-    pub fn change(&self, require_all: bool) -> Result<Vec<Coin>> {
+    pub fn recorded_value(&self, point: OutPoint) -> Result<Option<u64>> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT value FROM change WHERE parent=? AND vout=?",
+                params![point.txid.to_string(), point.vout],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn change(&self, require_all: bool, offset: usize) -> Result<(Vec<Coin>, bool)> {
         let cap = if require_all {
             crate::node::MAX_RETIRED_CHANGE
         } else {
@@ -216,13 +228,17 @@ impl Journal {
         };
         let mut stmt = self.0.prepare(
             "SELECT c.parent,c.vout,c.value FROM change c LEFT JOIN inputs i USING(parent,vout)
-             WHERE i.child IS NULL ORDER BY c.value DESC,c.parent,c.vout LIMIT ?",
+             WHERE i.child IS NULL ORDER BY c.value DESC,c.parent,c.vout LIMIT ? OFFSET ?",
         )?;
-        let mut rows = stmt.query([cap + usize::from(require_all)])?;
+        let mut rows = stmt.query([cap + 1, if require_all { 0 } else { offset }])?;
         let mut coins = Vec::new();
         while let Some(row) = rows.next()? {
             if coins.len() == cap {
-                return Err(Error::Storage);
+                return if require_all {
+                    Err(Error::Storage)
+                } else {
+                    Ok((coins, true))
+                };
             }
             let txid = row
                 .get::<_, String>(0)?
@@ -238,7 +254,7 @@ impl Journal {
                 change: true,
             });
         }
-        Ok(coins)
+        Ok((coins, false))
     }
 
     pub fn depth(&self, mut id: Txid, members: &[Txid]) -> Result<usize> {
@@ -387,23 +403,26 @@ impl Journal {
                 return Ok(ids);
             }
         }
-        // Rotate both queues, including confirmed payments to detect reorgs.
-        for (states, limit) in [
-            ("'pending','unresolved','submitted'", BATCH),
-            ("'confirmed'", 4),
-        ] {
-            let mut stmt = self.0.prepare(&format!(
-                "SELECT txid FROM (SELECT txid,rowid AS seq FROM payments WHERE state IN ({states})
-                 AND (?1 OR checked+10<=?2) ORDER BY checked, rowid LIMIT ?3) ORDER BY seq"
-            ))?;
-            let mut rows = stmt.query(params![manual, now, limit])?;
-            while let Some(row) = rows.next()? {
-                ids.push(
-                    row.get::<_, String>(0)?
-                        .parse()
-                        .map_err(|_| Error::Storage)?,
-                );
-            }
+        // A cancelled batch must resume with the least recently attempted rows.
+        let mut stmt = self.0.prepare(
+            "WITH active AS (
+                SELECT txid,checked,rowid AS seq FROM payments
+                 WHERE state IN ('pending','unresolved','submitted') AND (?1 OR checked+10<=?2)
+                 ORDER BY checked,seq LIMIT ?3
+             ), settled AS (
+                SELECT txid,checked,rowid AS seq FROM payments
+                 WHERE state='confirmed' AND (?1 OR checked+10<=?2)
+                 ORDER BY checked,seq LIMIT 4
+             )
+             SELECT * FROM active UNION ALL SELECT * FROM settled ORDER BY checked,seq",
+        )?;
+        let mut rows = stmt.query(params![manual, now, BATCH])?;
+        while let Some(row) = rows.next()? {
+            ids.push(
+                row.get::<_, String>(0)?
+                    .parse()
+                    .map_err(|_| Error::Storage)?,
+            );
         }
         Ok(ids)
     }

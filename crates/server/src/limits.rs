@@ -225,6 +225,7 @@ impl Drop for Hold {
 /// [`Client::hold`] with [`Held::Socket`] to cap sockets per client against the same table.
 #[derive(Debug, Clone)]
 pub struct Client {
+    pub(crate) deadline: tokio::time::Instant,
     pub addr: IpAddr,
     /// Who it is in the refusal summary, for a refusal decided after the response: a socket's.
     pub who: Refusal,
@@ -510,6 +511,7 @@ async fn admitted(
         .into_response();
     };
     req.extensions_mut().insert(Client {
+        deadline: tokio::time::Instant::now() + limiter.limits.request_timeout,
         addr,
         who,
         clients: Arc::clone(&limiter.clients),

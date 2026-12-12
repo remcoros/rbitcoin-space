@@ -6,6 +6,7 @@ use std::{
     fs,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use bitcoin::{Address, Network, Script, ScriptBuf, hashes::Hash};
@@ -93,6 +94,10 @@ impl Temp {
             wrong_chain: false,
             recipient_spends: 0,
             bad_status: None,
+            fail_lookup: false,
+            blocked: None,
+            policy_delay: Duration::ZERO,
+            status_delay: Duration::ZERO,
         };
         fake.chain.borrow_mut().coins.push(deposit(1, 100 * AMOUNT));
         let mut s = Signer::new(cfg, fake, wallet, db);
@@ -132,6 +137,10 @@ struct Fake {
     wrong_chain: bool,
     recipient_spends: u8,
     bad_status: Option<Txid>,
+    fail_lookup: bool,
+    blocked: Option<Txid>,
+    policy_delay: Duration,
+    status_delay: Duration,
 }
 
 impl Fake {
@@ -154,6 +163,9 @@ impl Fake {
 
 impl Chain for Fake {
     async fn policy(&self) -> Result<Limits> {
+        if !self.policy_delay.is_zero() {
+            tokio::time::sleep(self.policy_delay).await;
+        }
         if self.wrong_chain {
             Err(Error::Identity)
         } else {
@@ -173,7 +185,13 @@ impl Chain for Fake {
             .copied())
     }
     async fn status(&self, txid: Txid) -> Result<Status> {
-        if self.bad_status == Some(txid) {
+        if self.blocked == Some(txid) {
+            return std::future::pending().await;
+        }
+        if !self.status_delay.is_zero() {
+            tokio::time::sleep(self.status_delay).await;
+        }
+        if self.fail_lookup || self.bad_status == Some(txid) {
             return Err(Error::Node);
         }
         Ok(self
@@ -329,6 +347,8 @@ async fn confirmed_inputs_first_then_shortest_change_and_shared_eight_claim_cap(
     s.pay(10, 10, NOW + 11).await.unwrap();
 }
 
+mod funds;
+
 #[tokio::test]
 async fn recipient_activity_and_fake_unconfirmed_returns_cannot_expand_capacity() {
     let dir = Temp::new();
@@ -347,6 +367,7 @@ async fn recipient_activity_and_fake_unconfirmed_returns_cannot_expand_capacity(
         unknown,
         Coin {
             change: true,
+            confirmed: false,
             ..deposit(4, 10 * AMOUNT)
         },
     ];
@@ -591,7 +612,7 @@ async fn dust_remainder_never_blocks_a_better_coin_or_advertises_ready() {
     let mut s = dir.signer();
     let tricky = deposit(9, AMOUNT + 1125);
     s.node.chain.borrow_mut().coins = vec![tricky];
-    assert_eq!(s.status(None, NOW).await.unwrap().state, "waiting");
+    assert_eq!(s.status(None, NOW).await.unwrap().state, "fee");
     assert_eq!(s.pay(1, 1, NOW).await.unwrap_err(), Error::Fee);
     assert_eq!(s.db.slots(NOW).unwrap(), 0);
     s.node
@@ -840,4 +861,72 @@ async fn expiry_and_immediate_operator_repeats_recheck_unconfirmed_receipts() {
         s.reconcile(at, true).await.unwrap();
         s.pay(user, 2, at).await.unwrap();
     }
+}
+
+mod reconciliation;
+
+#[tokio::test]
+async fn pause_requires_current_version_and_survives_an_old_config_restart() {
+    let dir = Temp::new();
+    let mut signer = dir.signer();
+    let mut stale = signer.cfg.clone();
+    let pause = |version: &str| Command::Pause {
+        version: version.into(),
+    };
+    assert!(matches!(
+        signer.admin(pause("stale"), NOW).await,
+        Err(Error::Stale)
+    ));
+    assert!(signer.cfg.enabled);
+    let response = signer.admin(pause(POLICY), NOW).await.unwrap();
+    assert_eq!(
+        response,
+        serde_json::json!({"paused":true,"version":POLICY})
+    );
+    assert!(matches!(signer.pay(1, 1, NOW).await, Err(Error::Paused)));
+    admin::apply_pause(&mut stale).unwrap();
+    assert!(!stale.enabled);
+    stale.enabled = true;
+    stale.version = "new-version".into();
+    admin::apply_pause(&mut stale).unwrap();
+    assert!(stale.enabled);
+}
+
+#[tokio::test]
+async fn private_receipt_lookup_during_pause_cannot_disclose_another_account() {
+    let dir = Temp::new();
+    let mut s = dir.signer();
+    let paid = s.pay(1, 1, NOW).await.unwrap();
+    s.cfg.enabled = false;
+    let lookup = |user, id| Request::Receipt {
+        account: account(user),
+        id: request(id),
+    };
+    let receipt = s.handle(lookup(1, 1), NOW).await.unwrap().receipt.unwrap();
+    assert_eq!(receipt.txid, paid.txid);
+    assert!(s.handle(lookup(2, 1), NOW).await.unwrap().receipt.is_none());
+    assert!(s.handle(lookup(2, 9), NOW).await.unwrap().receipt.is_none());
+    assert_eq!(s.db.slots(NOW).unwrap(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn timeout_after_commit_returns_an_uncertain_result_and_keeps_the_receipt() {
+    let dir = Temp::new();
+    let mut s = dir.signer();
+    s.node.lose_reply = true;
+    s.node.status_delay = Duration::from_secs(30);
+    let claim = Request::Claim {
+        account: account(1),
+        id: request(1),
+        address: destination(),
+        version: POLICY.to_owned(),
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(7);
+    let reply = daemon::web_reply(&mut s, claim, NOW, deadline).await;
+    assert_eq!(reply.problem.as_deref(), Some("unavailable"));
+    let saved = s.db.find(&account(1), &request(1)).unwrap().unwrap();
+    let retried = s.pay(1, 1, NOW + 10).await.unwrap();
+    assert_eq!(saved.txid, retried.txid);
+    assert_eq!(s.db.slots(NOW + 10).unwrap(), 1);
+    assert_eq!(s.node.chain.borrow().broadcast.len(), 1);
 }

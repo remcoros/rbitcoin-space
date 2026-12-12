@@ -117,9 +117,13 @@ async fn signer(listener: UnixListener) {
                     assert_eq!(account, ACCOUNT);
                 }
                 // Even if a faulty peer includes history in a public reply it must be stripped.
-                json!({"status":{"state":"ready","payout":1000000,"balance":4000000,
+                json!({"status":{"version":"policy1","payable_lengths":[22,34],"state":"ready","payout":1000000,"balance":4000000,
                     "return_address":"tb1qexample","repeat_days":0,"eligible":!paid,
                     "receipts":if paid {vec![receipt]} else {vec![]}}})
+            }
+            Request::Receipt { account, id } => {
+                assert_eq!(account, ACCOUNT);
+                json!({"receipt":(paid && id=="ab".repeat(16)).then_some(receipt)})
             }
             Request::Claim {
                 account,
@@ -285,6 +289,27 @@ async fn browser_session_owns_claim_and_receipts() {
     claim.as_object_mut().unwrap().remove("account");
     let (_, paid) = send(&app, action("claim"), claim.clone(), 200).await;
     assert_eq!(paid["receipt"]["amount"], 1000000);
+    assert!(matches!(view["session_remaining"].as_u64(), Some(1..=1800)));
+    assert_eq!(view["status"]["payable_lengths"], json!([22, 34]));
+    let lookup = json!({"id":"ab".repeat(16)});
+    assert_eq!(
+        send(&app, action("receipt"), lookup.clone(), 200).await.1,
+        paid
+    );
+    assert_eq!(
+        send(&app, action("receipt"), json!({"id":"ac".repeat(16)}), 200)
+            .await
+            .1,
+        json!({"receipt":null})
+    );
+    send(&app, action("receipt"), json!({"id":"bad"}), 400).await;
+    send(
+        &app,
+        action("receipt"),
+        json!({"id":"ab".repeat(16),"account":ACCOUNT}),
+        400,
+    )
+    .await;
     assert_eq!(
         send(&app, me(), Value::Null, 200).await.1["status"]["receipts"][0],
         paid["receipt"]
@@ -308,9 +333,88 @@ async fn browser_session_owns_claim_and_receipts() {
     assert_eq!(offline["status"]["state"], "unavailable");
     send(&app, action("logout"), json!({}), 200).await;
     send(&app, action("claim"), claim, 401).await;
+    send(&app, action("receipt"), lookup, 401).await;
     assert_eq!(
         send(&app, me(), Value::Null, 200).await.1["status"]["receipts"],
         json!([])
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn bad_configuration_and_stale_or_busy_signers_fail_closed() {
+    let dir = std::env::temp_dir().join(format!("faucet-{}", generate_csrf().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let socket = dir.join("s");
+    let path = dir.join("web.json");
+    let mut config = json!({
+        "version":"policy2","socket":socket,"origin":ORIGIN_URL,"proxy":"127.0.0.1",
+        "min_age_months":6,"payout":1000000,"repeat_days":0,"identity_key":"2a".repeat(32),
+        "github":{"client_id":"test","client_secret":"example"}
+    });
+    let load = |config: &Value| {
+        std::fs::write(&path, config.to_string()).unwrap();
+        Faucet::load(path.to_str().unwrap())
+    };
+    for (key, value) in [
+        ("origin", json!(null)),
+        ("payout", json!(0)),
+        ("proxy", json!("localhost")),
+        ("github", json!({"client_id":"test","client_secret":""})),
+        ("identity_key", json!("00".repeat(32))),
+    ] {
+        let mut invalid = config.clone();
+        invalid[key] = value;
+        assert!(load(&invalid).is_err(), "{key}");
+    }
+    config["origin"] = Value::Null;
+    config["proxy"] = Value::Null;
+    let f = Arc::new(load(&config).unwrap());
+    let listener = UnixListener::bind(&socket).unwrap();
+    let task = tokio::spawn(signer(listener));
+    let response = status(
+        State(f.clone()),
+        ConnectInfo("127.0.0.1:42".parse().unwrap()),
+        HeaderMap::new(),
+    )
+    .await
+    .ok()
+    .unwrap();
+    let body = to_bytes(response.into_body(), 65536).await.unwrap();
+    let public: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(public["status"]["state"], "unavailable");
+    assert_eq!(public["status"]["version"], "policy2");
+    assert!(public["status"]["balance"].is_null());
+    task.abort();
+    std::fs::remove_file(&socket).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let _all_reads = f.reads.try_acquire_many(6).unwrap();
+    assert!(matches!(
+        f.request(Request::Status { account: None }).await,
+        Err(Problem("busy"))
+    ));
+    let peer = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream)
+            .read_line(&mut line)
+            .await
+            .unwrap();
+        assert!(matches!(
+            serde_json::from_str::<Request>(&line).unwrap(),
+            Request::Claim { .. }
+        ));
+        stream.write_all(b"{\"problem\":\"busy\"}\n").await.unwrap();
+    });
+    let result = f
+        .request(Request::Claim {
+            account: ACCOUNT.into(),
+            id: "ab".repeat(16),
+            address: "tb1qexample".into(),
+            version: "policy2".into(),
+        })
+        .await;
+    assert!(matches!(result, Err(Problem("unavailable"))));
+    peer.await.unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
