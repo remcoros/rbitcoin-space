@@ -18,3 +18,6 @@ web/playwright-report/
 **/signer.json
 **/web.json
 **/*.sqlite*
+/.backups/
+**/store.json
+**/.cookie

@@ -7,7 +7,7 @@ on:
     - cron: "17 5 * * *"
   workflow_dispatch:
   push:
-    branches: [master]
+    branches: [master, testnet5-faucet]
     paths:
       - Cargo.lock
       - web/bun.lock
@@ -17,7 +17,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: audit
+  group: audit-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -69,7 +69,7 @@ jobs:
   # findings change. A clean run says nothing.
   report:
     needs: audit
-    if: always() && needs.audit.outputs.report != ''
+    if: always() && needs.audit.outputs.report != '' && github.event.repository.has_issues
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -78,7 +78,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       REPORT: ${{ needs.audit.outputs.report }}
-      TITLE: Dependency audit found advisories
+      TITLE: ${{ github.ref_name == 'testnet5-faucet' && 'Testnet5 faucet dependency audit found advisories' || 'Dependency audit found advisories' }}
     steps:
       - run: |
           printf '%s\n' "$REPORT" > "$RUNNER_TEMP/body.md"

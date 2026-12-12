@@ -1,5 +1,7 @@
 # Running rbitcoin.space
 
+For the Testnet5 faucet, follow the [faucet guide](FAUCET.md) and [StartOS wrapper instructions](https://github.com/remcoros/rbitcoin-space-testnet-faucet-startos). The Compose examples here run the upstream explorer alone.
+
 The operator's guide. What you run is one image, `ghcr.io/smolcars/rbitcoin-space`, holding the server and the built frontend, beside an rbitcoin node. Settings are listed once, in [`CONFIG.md`](CONFIG.md); this guide links there.
 
 ## Choose a scenario

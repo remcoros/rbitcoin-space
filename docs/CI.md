@@ -12,13 +12,14 @@ A PR that adds a slower step must make room for it or move it out of the PR path
 |---|---|---|
 | `rust` | 170 s | 92 to 121 s |
 | `e2e`, each of its five shards | 180 s | 62 to 93 s with three; 68 to 106 s with four, on 2026-11-14; 97 to 162 s with five, on 2026-11-21 ([below](#browser-test-shards)) |
+| `faucet` | 180 s | Added on the faucet branch. No hosted timing yet. |
 | `web` | 75 s | 30 to 39 s |
 | `models` | 30 s | 16 s on its first run, 2026-11-22 |
 | `doc-pointers` | 20 s | 6 s on its first run, 2026-11-22: the check takes 0.5 s and the rest is the checkout |
 
 The owner raised the budget from 3 to 4 minutes on 2026-11-15, and each limit by about a quarter (from 135, 145 and 60 s), as the project grew: a `rust` job 2 s over its limit had failed a pull request that added one small test. The whole run is `changes`, the slowest job and `ci-ok`, so the 180 s shard limit leaves about a minute of the four.
 
-The job's last step, [`.github/job-limit.sh`](../.github/job-limit.sh), writes the job's time to the run's summary and fails a pull request's job that went over, when its Rust cache was a warm, exact hit. A cold run (a new lockfile or toolchain) and a `master` push only warn: failing them would stop `rust-cache` from saving the cache that makes the next run warm. The `rust` and `e2e` jobs also list their ten slowest tests in the summary ([`.github/slowest.py`](../.github/slowest.py), from nextest's and Playwright's JUnit reports).
+The job's last step, [`.github/job-limit.sh`](../.github/job-limit.sh), writes the job's time to the run's summary and fails a pull request's job that went over, when its Rust cache was a warm, exact hit. A cold run (a new lockfile or toolchain) and a branch push only warn: failing them would stop `rust-cache` from saving the cache that makes the next run warm. The `rust` and `e2e` jobs also list their ten slowest tests in the summary ([`.github/slowest.py`](../.github/slowest.py), from nextest's and Playwright's JUnit reports).
 
 ### When a job goes over
 
@@ -29,23 +30,24 @@ Make room in the same pull request; never raise a limit to pass. In order: shrin
 ## How it stays fast
 
 1. **One workflow, one required check.** `ci.yml` ends in a `ci-ok` job that depends on every other job. Branch protection requires only `ci-ok`, so skipped jobs never block a merge.
-2. **Run only what changed.** A first `changes` job maps changed paths to jobs. A docs-only PR runs nothing but [`doc-pointers`](#doc-pointers) and `ci-ok`. On `master`, a push that touches code runs every job, which verifies the merge and refreshes the caches; a docs-only push runs nothing but `changes`, `doc-pointers` and `ci-ok`.
+2. **Run only what changed.** A first `changes` job maps changed paths to jobs. A docs-only PR runs nothing but [`doc-pointers`](#doc-pointers) and `ci-ok`. On `master` and `testnet5-faucet`, a push that touches code runs every job, which verifies the merge and refreshes the caches; a docs-only push runs nothing but `changes`, `doc-pointers` and `ci-ok`.
 3. **Jobs run in parallel,** never chained unless one needs another's output.
-4. **Caches are written on `master` and read on PRs.** GitHub scopes caches by branch: a PR can read `master`'s cache but not another PR's. So `master` pushes save caches and PR runs only restore them. The `rust` and `e2e` jobs each cache the cargo registry and `target/`. The `e2e` shards share one key, so only the first saves it: a second save of the same key fails with a warning. `rust-cache`'s key leaves out the `[profile]` sections of `Cargo.toml`, so the workflow puts a checksum of the profiles, as cargo parses them, in its `key` input (`.github/profiles-key.py`). Without that, a changed profile restores the old cache as an exact hit, every run rebuilds what the profile touches and no run saves it. `bun install` from the registry is faster than restoring a cache, and so is downloading Playwright's headless Chromium, which `e2e` does while it compiles.
-5. **Cancel superseded PR runs; queue every `master` run.** A new push to a PR cancels its run in progress. Each push to `master` gets a run that is not cancelled: they wait in one queue (`queue: max`, up to 100 waiting, which a burst of merges never nears) and run one at a time in the order they joined it, so every merge is verified and each run restores the cache the one before it saved. Side by side (a group per commit), two runs that missed the cache would both save the same new key, and the second save is refused with a warning. `cancel-in-progress: false` alone, the earlier setting, protects only the run in progress: GitHub keeps one *pending* run per concurrency group and cancels it when a newer one is queued ([GitHub's docs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)). On 2026-11-13 that cancelled the runs of two merges pushed seconds apart while a run was in progress; only the docs-only pushes after them ran, and `master` looked green. The release workflow queues the same way, since each `master` run publishes its commit's image; the audit and the other-browser tests let a newer run cancel an older one, since the newer run checks a tree that holds the older one's changes.
+4. **Caches are written on branch pushes and read on PRs.** GitHub scopes caches by branch: a PR can read `master`'s cache but not another PR's. So branch pushes save caches and PR runs only restore them. The `rust`, `faucet` and `e2e` jobs each cache the cargo registry and `target/`. The `e2e` shards share one key, so only the first saves it: a second save of the same key fails with a warning. `rust-cache`'s key leaves out the `[profile]` sections of `Cargo.toml`, so the workflow puts a checksum of the profiles, as cargo parses them, in its `key` input (`.github/profiles-key.py`). Without that, a changed profile restores the old cache as an exact hit, every run rebuilds what the profile touches and no run saves it. `bun install` from the registry is faster than restoring a cache, and so is downloading Playwright's headless Chromium, which `e2e` does while it compiles.
+5. **Cancel superseded PR runs and queue branch runs.** Each push on a maintained branch waits for its predecessor to populate the cache. See [GitHub's concurrency settings](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency).
 6. **No compiling tools in CI.** Tools are installed as prebuilt binaries.
 7. **Slow waits overlap.** The `e2e` job starts the regtest node and the browser download in the background, then compiles while the node mines.
 8. **Lean debug builds.** CI builds without full debug info to cut compile time and cache size. Some code is optimised even there: secp256k1's C library, which at `-O0` made signature checks most of the Lightning tests' time (a test of 1,500 announcements took 6.9 s; optimised, 0.3 s), and the link preview cards' drawing (`card`, its rasterizer and its compressor), which unoptimised took about a second a card. They build once into the cache.
 9. **The test binaries run at once.** [cargo-nextest](https://nexte.st) runs every test as its own process, eight at a time on the runner's four cores, since most slow tests wait on a socket or a timer ([`.config/nextest.toml`](../.config/nextest.toml)). `cargo test` ran the 28 test binaries one after another, each waiting for its slowest test. nextest is a prebuilt binary checked against a pinned checksum; it adds nothing to the product or the lockfile. Doc tests, which nextest does not run, run after it with `cargo test --doc`. Examples are not built for the tests: clippy already checks they compile.
 10. **Browser tests run as five shards, each on its runner's four cores.** The `e2e` job is a matrix of five runners. Each builds the server and frontend, starts its own node and server, and runs a fifth of the tests with four Playwright workers (`E2E_SHARD=i/n` in [`web/scripts/e2e.sh`](../web/scripts/e2e.sh), passed to Playwright's `--shard`). Playwright runs a project another depends on whole in every shard, so the script runs Playwright twice: the tests that share the node, sharded, then the tests that mine, sharded and with `--no-deps`. Each run writes a JUnit report, and the summary reads both.
-11. **Every job has a timeout of 10 minutes.** A hung job fails fast; a test past 30 s fails too (nextest's `slow-timeout`).
+11. **Jobs have a 10-minute timeout, except the faucet job which allows 20 minutes for the extra push checks.** A hung job fails fast; a test past 30 s fails too (nextest's `slow-timeout`).
 
 ## Jobs
 
 | Job | Runs when | Does |
 |---|---|---|
-| `changes` | always | Decides which jobs below run. Pull requests run only the jobs their paths need; a `master` push runs every job when it touches code and none when it touches only docs |
+| `changes` | always | Decides which jobs below run. Pull requests run only the jobs their paths need; a branch push runs every applicable job when it touches code and none when it touches only docs |
 | `rust` | Rust (`crates/`, the cards' pictures in `fixtures/cards/`, and the load generator in `dev/load/`), lockfile, `.config/nextest.toml` or workflow changes | Format check, clippy with warnings denied, tests with nextest, doc tests |
+| `faucet` | Rust or regtest changes targeting `testnet5-faucet`, and code pushes there | Build the regtest signer and exercise [chain and crash recovery](FAUCET.md#local-verification). Branch pushes also exercise timed maintenance and the 500-claim boundary. |
 | `web` | `web/`, the files the frontend imports from `design/` (`tokens.css`, `logo.svg`, `fonts/`) or workflow changes | Type check (both tsconfigs), `oxlint` with type-aware rules and the `oxfmt` format check, unit tests, production build, bundle-size check |
 | `e2e` | anything `rust` or `web` runs for, or `dev/regtest/` | `bun run e2e` ([`FRONTEND.md`](FRONTEND.md#browser-tests)): the server and frontend built from the PR, a regtest node with the known chain, Playwright in headless Chromium. Five shards, each on a runner of its own |
 | `image` | anything `web` runs for, any `Cargo.toml`, `rust-toolchain.toml`, `Dockerfile` or `.dockerignore`; pull requests only | Builds the Docker image's frontend stage, so a Dockerfile that cannot build the frontend fails before merge. The Rust stage is left to the post-merge build, so [`.github/image-inputs.py`](../.github/image-inputs.py) checks what that build needs first: every workspace member is let into the build, copied and touched, and the image's Rust and Bun are the versions `rust-toolchain.toml` and `web/package.json` pin |
@@ -53,7 +55,7 @@ Make room in the same pull request; never raise a limit to pass. In order: shrin
 | `doc-pointers` | always, without waiting for `changes` | Fails on a link or a doc citation whose file, heading or section does not exist ([below](#doc-pointers)) |
 | `ci-ok` | always | Fails if any job above failed |
 
-Outside the PR path, daily and when a lockfile changes on `master`: the [dependency audit](#dependency-audit) (`audit.yml`). Weekly: the browser tests in [other browsers](#other-browsers) (`browsers.yml`). After merge to `master`, and on a version tag: the [release workflow](#releases) (`release.yml`).
+The [dependency audit](#dependency-audit) and [image build](#releases) run separately from PR checks. Scheduled jobs, including the weekly [other browsers](#other-browsers) run, use GitHub's default branch. The faucet branch has its own push checks.
 
 ## Models
 
@@ -88,7 +90,7 @@ python3 -I dev/doc-pointers/check.py && python3 -I dev/doc-pointers/test_check.p
 
 ## Dependency audit
 
-`audit.yml` checks what we ship against the advisory databases ([`SECURITY.md`](SECURITY.md) rule 20). It runs daily, on manual dispatch, and on a push to `master` that changes `Cargo.lock`, `web/bun.lock`, `dev/audit/` or the workflow. Never on a pull request: a new advisory can land on any day, whether or not anyone opens a PR, and the PR budget has no room for it.
+`audit.yml` checks what we ship against the advisory databases ([`SECURITY.md`](SECURITY.md) rule 20). It runs daily on the default branch, on manual dispatch, and on a push to `master` or `testnet5-faucet` that changes `Cargo.lock`, `web/bun.lock`, `dev/audit/` or the workflow. Never on a pull request: a new advisory can land on any day, whether or not anyone opens a PR, and the PR budget has no room for it.
 
 [`dev/audit/audit.py`](../dev/audit/audit.py) runs both checks:
 
@@ -97,7 +99,7 @@ python3 -I dev/doc-pointers/check.py && python3 -I dev/doc-pointers/test_check.p
 
 A clean run takes about 30 s, 13 of them for the audit itself, most of that fetching the advisory database. That is too little to be worth a cache.
 
-**On a finding** the run fails and its `report` job opens one issue, *Dependency audit found advisories*. The issue names each advisory, the package and version, how we depend on it (direct, or the chain of packages that pulls it in), and the fixed versions. While that issue is open, a later run edits it and adds one comment only when the findings change; otherwise it says nothing. A clean run says nothing and closes nothing: close the issue once its findings are fixed or accepted. Closing it with a finding still open brings it back on the next run. The `audit` job holds only a read token; `report`, which runs no third-party code, alone may write issues. If a tool itself fails (the database unreachable, say), the run fails without an issue, and GitHub's failed-run notification is the signal.
+**On a finding** the run fails and its `report` job opens one issue per branch when issues are enabled. The faucet issue is titled *Testnet5 faucet dependency audit found advisories*. The issue names each advisory, the package and version, how we depend on it (direct, or the chain of packages that pulls it in), and the fixed versions. While that issue is open, a later run edits it and adds one comment only when the findings change; otherwise it says nothing. A clean run says nothing and closes nothing: close the issue once its findings are fixed or accepted. Closing it with a finding still open brings it back on the next run. The `audit` job holds only a read token; `report`, which runs no third-party code, alone may write issues. If a tool itself fails (the database unreachable, say), the run fails without an issue, and GitHub's failed-run notification is the signal.
 
 **To accept a finding on purpose,** add it to [`dev/audit/ignore.toml`](../dev/audit/ignore.toml) with its id, the reason it does not apply to how we use the package, and the date it was reviewed. An entry without all three fails the audit, so an ignore is never silent. Remove the entry once the dependency is upgraded. A `yanked` release has no advisory id: upgrade it.
 
@@ -117,34 +119,19 @@ A failure here means a page broke in an engine Chromium hides, or a test assumed
 
 ## Releases
 
-`release.yml` builds the server's image ([`DEPLOY.md`](DEPLOY.md#the-image)) for linux/amd64 and linux/arm64, each natively on a runner of its architecture, and joins them into one multi-architecture image. Never on a pull request.
+On this branch, [the image workflow](../.github/workflows/release.yml) builds the Testnet5 explorer, frontend and isolated signer. The normal explorer installation in [DEPLOY.md](DEPLOY.md) uses upstream images. See [FAUCET.md](FAUCET.md) for running the two faucet containers.
 
-| Trigger | Does |
+| Trigger | Result |
 |---|---|
-| A push to `master` touching anything that goes into the image, `deploy/` or the workflow | Build, check and join both architectures, then publish the image as `sha-<commit>` and `master` |
-| A pushed tag `vX.Y.Z` | The same, then publish the image as `X.Y.Z` and `latest`, and create the release |
-| A manual dispatch, on any ref, a tag's included | A dry run: build, check and join. Publishes nothing |
+| A push to `testnet5-faucet` changing an image input or its workflow | Build and test both platforms, then check the joined image locally on the runner |
+| Manual dispatch | Same dry run |
+| A push of a `faucet-vX.Y.Z-N` tag | Require a commit on `testnet5-faucet`, the Cargo workspace version `X.Y.Z` and a positive build number `N`. Publish and attest `ghcr.io/remcoros/rbitcoin-space-testnet-faucet:X.Y.Z-N` |
 
-Runs are never cancelled: each ref's runs wait in one queue (`queue: max`) and run in the order they joined it, which is usually but not always the order they were pushed, so every merge's image is published.
+The tag is separate from upstream version tags and [StartOS package releases](https://github.com/remcoros/rbitcoin-space-testnet-faucet-startos). Wait for the branch checks to pass before tagging the reviewed commit. Increment the build number for another image based on the same upstream release. The workflow never moves an existing image tag to a different digest.
 
-| Job | Permissions | Does |
-|---|---|---|
-| `build`, once per architecture | `contents: read` | Fails a tag that is not `v` and the version in `Cargo.toml` (the server reports that version). `docker build` with the OCI `source`, `revision`, `version` and `licenses` labels. Checks the image runs as 65532, holds no program but the server and no `.env`, `rpc.cookie` or `.git`, and turns healthy started read-only with no capabilities. Then the same hardened container against a mainnet-sized store with every store task that needs no node running: every route that answers from the store must answer `200` and no store read or write may fail (`dev/bigstore/hardened.py`, about a minute; [`STORE.md`](STORE.md#temporary-data)). Checks that `deploy/compose.yml` validates, alone, with `compose.tunnel.yml`, and with both overlays and `compose.onion.yml`. Saves the image as an artifact |
-| `join` | none | With `skopeo` and `jq`, which GitHub's Ubuntu runners have: copies both images into one OCI layout, gzipping their layers, and writes an image index over them, annotated like the labels. Takes the image for its own platform back out of the index and runs it until healthy. Writes each platform's compressed size to the run's summary, and uploads the layout |
-| `publish`, pushed tags and `master` pushes | `contents: read`, `packages: write`, `id-token: write`, `attestations: write` | One at a time across all tags and `master`, queued so none is dropped, and stops on any registry error other than "not there". Pushes exactly that layout to `ghcr.io/<owner>/<repo>` with its digests unchanged, checks the registry's digest is the joined index's, and attests its provenance with GitHub's `attest-build-provenance` (signed through Sigstore, pushed beside the image). A tag: as `X.Y.Z`, and as `latest` when it is the newest version there; refuses a version already in the registry, so re-running an old release changes nothing. A `master` push: as `sha-<full commit>`, refused if that tag holds another digest (re-running only this job pushes the same bytes, a rebuild is refused), and as `master` only when the commit `master` points at (the index's `revision`) is this commit or older, by GitHub's compare API, so a run that finishes late or is re-run never moves it back |
-| `tor-build`, once per architecture | `contents: read`, `packages: write` | The onion service's Tor image ([`deploy/tor/Dockerfile`](../deploy/tor/Dockerfile)), versioned by its pinned `tor` package. Stops at once if `ghcr.io/<owner>/<repo>-tor:<version>` is already published. Otherwise builds it natively, checks it runs as `tor`, has that Tor version and the proof-of-work module under the overlay's hardening, and on a push pushes it as `<version>-<arch>` and hands its digest to `tor` |
-| `tor`, pushes of a version not yet published | `packages: write`, `id-token: write`, `attestations: write` | One at a time. Joins both architectures' digests from this run as `<version>` with `docker buildx imagetools` and attests it like `publish`. A version is published once, so its digest never changes |
-| `release`, pushed tags only | `contents: write` | Creates the GitHub release: the image and its digest, how to verify the attestation, a pointer to the upgrade steps, then GitHub's generated list of changes |
+Each platform builds on a native runner. The checks cover the executable list, unprivileged user, read-only startup, signer isolation and a disposable wallet. The join verifies each image's source revision, creates a two-platform OCI index and smoke-tests it. Only the tag publish job can write packages. It checks the registry digest against the local index and signs a provenance attestation using the built-in GitHub credentials.
 
-The only token is the built-in `GITHUB_TOKEN`; third-party actions are pinned by commit. Every job has a timeout. There is no layer cache between runs: the Dockerfile's cache mounts live only as long as the runner, and a cold build of both architectures fits in a few minutes.
-
-Measured on 2026-11-12, a run with no cache: `build` 1 min 47 s on amd64 and 2 min 0 s on arm64, side by side, `join` 13 s, 2 min 22 s from start to end. Each image is about 17 MB compressed.
-
-**The packages must be public** (`rbitcoin-space` and `rbitcoin-space-tor`), since operators pull them without logging in. A package first published by a workflow can start private, and no token the workflow holds can change that: an organisation owner sets it once in each package's settings on GitHub (Danger Zone, Change visibility).
-
-**What accumulates:** one `sha-<commit>` tag per merge that touches the image, with its attestation beside it: about 30 a day while the site is being built (108 from 2026-11-11 to 2026-11-13), so several hundred a month. Nothing deletes them. Public packages on ghcr.io cost nothing to store, the layers they share are stored once, and a deleted version breaks every deployment pinned to its digest, while GitHub restores one only within 30 days. So a clean-up is not worth the risk of removing an image someone pinned. Revisit it if the package's version list becomes hard to use.
-
-**To release:** set `version` in the root `Cargo.toml` to the new version in a PR, merge it, then tag that commit `vX.Y.Z` on `master` and push the tag. A pushed tag cannot be taken back quietly: the release is public at once.
+Before updating the wrapper, verify anonymous access, both platforms and the published index digest. Check provenance with `gh attestation verify oci://ghcr.io/remcoros/rbitcoin-space-testnet-faucet@sha256:<digest> --repo remcoros/rbitcoin-space`. Pin that digest in the wrapper. Keep published images available for rebuilds.
 
 ## Test layers
 

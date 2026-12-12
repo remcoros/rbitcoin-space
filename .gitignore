@@ -19,8 +19,11 @@ node_modules/
 *.sqlite-wal
 /data/
 wallet.key
-/signer.json
-/web.json
+signer.json
+web.json
+store.json
+.cookie
+/.backups/
 /wallet/
 
 .DS_Store

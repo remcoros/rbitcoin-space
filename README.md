@@ -12,7 +12,13 @@
 
 ## Testnet5 faucet fork
 
-This branch adds an optional [Testnet5 faucet](docs/FAUCET.md) to the v0.6.0 explorer. It uses a separate Rust signer and one dedicated StartOS package. See the [local checks](docs/FAUCET.md#local-verification) before enabling any spending. The upstream image and compose instructions below run the explorer alone.
+The `testnet5-faucet` branch adds browser claims to the v0.6.0 explorer. Visitors sign in with GitHub, Discord or X and supply a Testnet5 address. A separate Rust process owns the faucet wallet, enforces payout limits and records payments.
+
+- [Set up the StartOS package](https://github.com/remcoros/rbitcoin-space-testnet-faucet-startos) with a synchronized rbitcoin Testnet5 node. Payouts start paused.
+- [Review the faucet configuration, security boundaries and recovery procedure](docs/FAUCET.md) before funding the wallet.
+- [Run the local checks](docs/FAUCET.md#local-verification) or [build a release image](docs/CI.md#releases).
+
+The sections below describe the upstream explorer. Its image and Compose examples run the explorer alone.
 
 ## What it is
 

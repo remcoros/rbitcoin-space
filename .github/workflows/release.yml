@@ -1,23 +1,10 @@
-name: Release
+name: Testnet5 faucet image
 
-# The server's image for linux/amd64 and linux/arm64, each built natively on its own runner,
-# joined into one multi-architecture image. docs/CI.md and docs/DEPLOY.md explain it.
-#
-# - A version tag (v1.2.3, equal to the version in Cargo.toml) publishes the image to
-#   ghcr.io/<owner>/<repo> as 1.2.3 and latest, with a signed provenance attestation, and creates
-#   the GitHub release.
-# - A merge to master that touches what goes into the image publishes it as sha-<commit> and
-#   master, with the same attestation. Never as latest or a version.
-# - The onion service's Tor image (deploy/tor/Dockerfile) is published once per Tor version as
-#   ghcr.io/<owner>/<repo>-tor:<version>, by the tor jobs below, apart from the server's.
-# - A manual dispatch is a dry run that publishes nothing: it builds, checks and joins both
-#   architectures.
-# Never on pull requests, so it is outside the PR budget.
+# Keep the fork's image and tags independent of the upstream explorer and Tor releases.
 on:
   push:
-    branches: [master]
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
-    # Not evaluated for tags: a tag always runs.
+    branches: [testnet5-faucet]
+    tags: ['faucet-v*']
     paths:
       - Dockerfile
       - .dockerignore
@@ -26,19 +13,16 @@ on:
       - crates/**
       - web/**
       - design/**
-      - deploy/**
-      - dev/bigstore/**
+      - dev/load/**
+      - dev/regtest/faucet_image.py
       - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: release-${{ github.ref }}
-  # Every run publishes or proves a commit, so none is cancelled, even pending: master's runs wait
-  # in one queue and run in the order they joined it (docs/CI.md).
+  group: faucet-image-${{ github.ref }}
   cancel-in-progress: false
-  queue: max
 
 jobs:
   build:
@@ -62,14 +46,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A release must be reachable from the reviewed fork branch.
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
       - name: Version
         id: version
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          # The server reports this version at /healthz, so the tag must say the same.
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
-            exit 1
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [[ "$GITHUB_REF_NAME" =~ ^faucet-v([0-9]+\.[0-9]+\.[0-9]+)-([1-9][0-9]*)$ ]]
+            [ "${BASH_REMATCH[1]}" = "$version" ]
+            git merge-base --is-ancestor HEAD origin/testnet5-faucet
+            version=${GITHUB_REF_NAME#faucet-v}
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build
@@ -91,11 +79,11 @@ jobs:
           c=$(docker create rbitcoin-space)
           docker export "$c" | tar -t > files.txt
           docker rm "$c"
-          # The server is the only program: no shell, package manager, compiler or runtime.
-          programs=$(grep -E '^(usr/)?(local/)?s?bin/.' files.txt || true)
-          [ "$programs" = usr/local/bin/rbitcoin-space ] || { echo "$programs"; exit 1; }
-          # .dockerignore is an allow-list; this catches it being loosened.
-          if grep -E '(^|/)(\.env|rpc\.cookie|\.git)(/|$)' files.txt; then exit 1; fi
+          programs=$(grep -E '^(usr/)?(local/)?s?bin/.' files.txt | LC_ALL=C sort)
+          [ "$programs" = $'usr/local/bin/faucet-signer\nusr/local/bin/rbitcoin-space' ] || { echo "$programs"; exit 1; }
+          if grep -E '(^|/)(\.env|\.cookie|rpc\.cookie|\.git|\.backups|wallet\.key|journal\.sqlite.*|signer\.json|web\.json|store\.json)(/|$)' files.txt; then exit 1; fi
+      - name: Check signer isolation and a fresh paused wallet
+        run: python3 -B dev/regtest/faucet_image.py rbitcoin-space
       # Started with the hardening deploy/compose.yml applies, it must pass its own health check.
       - name: Run it
         run: |
@@ -106,20 +94,7 @@ jobs:
           done
           docker logs smoke
           exit 1
-      # The same hardening against a mainnet-sized store, with every store task that needs no node
-      # running: no query may need a writable temporary directory, which the image does not have
-      # (docs/STORE.md, "Temporary data"). About a minute.
-      - name: Run it against a mainnet-sized store
-        run: python3 -I dev/bigstore/hardened.py rbitcoin-space --work "$RUNNER_TEMP"
-      - name: Check the compose file
-        working-directory: deploy
-        run: |
-          cp .env.example .env
-          touch rpc.cookie
-          docker compose config --quiet
-          docker compose -f compose.yml -f compose.tunnel.yml config --quiet
-          docker compose -f compose.yml -f compose.tunnel.yml -f compose.onion.yml config --quiet
-      - run: docker save rbitcoin-space -o "image-$ARCH.tar"
+      - run: docker save --platform "linux/$ARCH" rbitcoin-space -o "image-$ARCH.tar"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.arch }}
@@ -152,19 +127,21 @@ jobs:
             # since reading it as docker-archive drops Docker's HEALTHCHECK. The layers get gzipped.
             skopeo copy --quiet "oci-archive:image-$arch.tar" "oci:layout:$arch"
           done
-          manifests=$(for arch in amd64 arm64; do
+          for arch in amd64 arm64; do
             m=$(jq -c --arg a "$arch" '.manifests[] | select(.annotations["org.opencontainers.image.ref.name"] == $a)' layout/index.json)
             config=$(blob "$(jq -r .digest <<< "$m")" | jq -r .config.digest)
+            [ "$(blob "$config" | jq -r '.config.Labels["org.opencontainers.image.revision"]')" = "$GITHUB_SHA" ]
             platform=$(blob "$config" | jq -c '{architecture, os} + if .variant then {variant} else {} end')
             [ "$(jq -r .architecture <<< "$platform")" = "$arch" ]
             jq -c --argjson p "$platform" '{mediaType, digest, size, platform: $p}' <<< "$m"
-          done | jq -s -c .)
+          done > platforms.jsonl
+          manifests=$(jq -sc 'select(map(.platform.os) == ["linux","linux"])' -e platforms.jsonl)
           jq -n --argjson m "$manifests" \
             --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --arg revision "$GITHUB_SHA" --arg version "$VERSION" \
             '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: $m, annotations: {
               "org.opencontainers.image.source": $source, "org.opencontainers.image.revision": $revision,
               "org.opencontainers.image.version": $version, "org.opencontainers.image.licenses": "MIT",
-              "org.opencontainers.image.description": "rbitcoin.space, a block explorer for rbitcoin"}}' > index.json
+              "org.opencontainers.image.description": "Testnet5 explorer and isolated faucet signer"}}' > index.json
           digest=sha256:$(sha256sum index.json | cut -d' ' -f1)
           cp index.json "layout/blobs/sha256/${digest#sha256:}"
           jq --arg d "$digest" --argjson s "$(wc -c < index.json)" --arg v "$VERSION" \
@@ -182,7 +159,9 @@ jobs:
               echo "| $(jq -r --arg d "$d" '.manifests[] | select(.digest == $d) | .platform | "\(.os)/\(.architecture)"' index.json) | \`$d\` | $(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1e6 }') MB |"
             done
           } >> "$GITHUB_STEP_SUMMARY"
-          [ "$GITHUB_EVENT_NAME" = push ] || echo "Dry run: nothing is published." >> "$GITHUB_STEP_SUMMARY"
+          if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "Dry run. No image will be published." >> "$GITHUB_STEP_SUMMARY"
+          fi
       # The joined image, taken back out of the layout for this runner's platform, still runs.
       - name: Run the joined image
         run: |
@@ -204,25 +183,14 @@ jobs:
 
   publish:
     needs: join
-    # A push of a tag or to master, never a manual run: a dispatch is a dry run on any ref.
-    if: github.event_name == 'push' && (github.ref_type == 'tag' || github.ref == 'refs/heads/master')
-    # One publisher at a time across every tag and master, so the read of what latest or master
-    # points at and the move cannot interleave. Queued, because by default a third run's publish
-    # would cancel the second's while it waits.
-    concurrency:
-      group: release-publish
-      cancel-in-progress: false
-      queue: max
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/faucet-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      contents: read # compare master's commit with this one
-      packages: write # push the image
-      id-token: write # sign the provenance attestation
-      attestations: write # record it
-    outputs:
-      image: ${{ steps.push.outputs.image }}
-      digest: ${{ steps.push.outputs.digest }}
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -233,10 +201,9 @@ jobs:
         env:
           VERSION: ${{ needs.join.outputs.version }}
           TOKEN: ${{ github.token }}
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          image=ghcr.io/${GITHUB_REPOSITORY,,}-testnet-faucet
           digest=$(cat layout/digest)
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
           # Reads a tag's index into m.json; fails when the tag is not there. ghcr.io answers
@@ -249,53 +216,15 @@ jobs:
             exit 1
           }
           fetched() { echo "sha256:$(sha256sum < m.json | cut -d' ' -f1)"; }
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            # A version is pushed once: re-running an old release must not replace it or move latest.
-            if fetch "$VERSION"; then
-              echo "::error::$image:$VERSION is already published"
-              exit 1
-            fi
-            # latest only moves forward: a patch to an older line keeps it where it is. Before the
-            # first release the package does not exist: "name unknown".
-            if out=$(skopeo list-tags "docker://$image" 2>&1); then
-              published=$(jq -r '.Tags[]' <<< "$out")
-            elif [[ $out == *"name unknown"* ]]; then
-              published=
-            else
-              echo "::error::Could not list the tags of $image: $out"
-              exit 1
-            fi
-            newest=$(printf '%s\n' $published "$VERSION" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
-            tags=("$VERSION")
-            [ "$newest" != "$VERSION" ] || tags+=(latest)
+          if fetch "$VERSION"; then
+            # A rerun may complete an interrupted attestation, but never replace the image.
+            [ "$(fetched)" = "$digest" ] || { echo "::error::$image:$VERSION already exists with another digest"; exit 1; }
           else
-            # A commit's image is pushed once. Re-running only this job pushes the same bytes again;
-            # a rebuild of a published commit is refused, so its tag never changes.
-            tags=("sha-$GITHUB_SHA")
-            if fetch "${tags[0]}" && [ "$(fetched)" != "$digest" ]; then
-              echo "::error::$image:${tags[0]} is already published as $(fetched)"
-              exit 1
-            fi
-            # master only moves forward: a run for an older commit, finished late or re-run after a
-            # newer one, leaves it where it is.
-            if ! fetch master; then
-              tags+=(master)
-            else
-              at=$(jq -r '.annotations["org.opencontainers.image.revision"]' m.json)
-              status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$at...$GITHUB_SHA" --jq .status)
-              case $status in
-                ahead | identical) tags+=(master) ;;
-                *) echo "master stays at $at: compared with it, this commit is $status." >> "$GITHUB_STEP_SUMMARY" ;;
-              esac
-            fi
+            skopeo copy --all --preserve-digests "oci:layout:$VERSION" "docker://$image:$VERSION"
+            fetch "$VERSION"
+            [ "$(fetched)" = "$digest" ]
           fi
-          for tag in "${tags[@]}"; do
-            # --preserve-digests: the registry holds byte for byte the index the join checked.
-            skopeo copy --all --preserve-digests "oci:layout:$VERSION" "docker://$image:$tag"
-          done
-          fetch "${tags[0]}"
-          [ "$(fetched)" = "$digest" ]
-          echo "Published $image:${tags[*]} as \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published $image:$VERSION@$digest" >> "$GITHUB_STEP_SUMMARY"
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -303,149 +232,3 @@ jobs:
           subject-name: ${{ steps.push.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
-
-  # Tor for compose.onion.yml, each architecture built natively and pushed as <version>-<arch>, then
-  # joined by digest as <version>. A version already published is left as it is, so its digest never changes.
-  tor-build:
-    name: tor-build (${{ matrix.arch }})
-    strategy:
-      matrix:
-        include:
-          - { arch: amd64, runner: ubuntu-24.04 }
-          - { arch: arm64, runner: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write # push this architecture's image
-    outputs:
-      version: ${{ steps.build.outputs.version }}
-      published: ${{ steps.build.outputs.published }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build, check and push
-        id: build
-        env:
-          ARCH: ${{ matrix.arch }}
-          TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          version=$(sed -n 's/^ARG TOR_VERSION=//p' deploy/tor/Dockerfile)
-          image=ghcr.io/${GITHUB_REPOSITORY,,}-tor
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
-          # As in publish: only "manifest unknown" or "name unknown" means the tag is not there.
-          if skopeo inspect --raw "docker://$image:$version" > /dev/null 2> err.txt; then
-            echo "published=true" >> "$GITHUB_OUTPUT"
-            echo "$image:$version is already published" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          elif ! grep -qE 'manifest unknown|name unknown' err.txt; then
-            echo "::error::Could not read $image:$version: $(cat err.txt)"
-            exit 1
-          fi
-          echo "published=false" >> "$GITHUB_OUTPUT"
-          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            --label "org.opencontainers.image.version=$version" -t "$image:$version-$ARCH" deploy/tor
-          # Tor with the proof-of-work defence, as the tor user, under the overlay's hardening.
-          test "$(docker image inspect -f '{{.Config.User}}' "$image:$version-$ARCH")" = tor
-          run() { docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges "$image:$version-$ARCH" "$@"; }
-          # grep reads all of it: -q would stop early and fail the pipe under pipefail.
-          run --version | grep "^Tor version ${version%-r*}\.$" > /dev/null
-          run --list-modules | grep -x 'pow: yes' > /dev/null
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            # The join takes this digest, not the tag, which a concurrent run may move.
-            docker push "$image:$version-$ARCH" | tee push.txt
-            sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.txt > "tor-digest-$ARCH"
-            grep -q . "tor-digest-$ARCH"
-          fi
-      - if: github.event_name == 'push' && steps.build.outputs.published == 'false'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tor-digest-${{ matrix.arch }}
-          path: tor-digest-${{ matrix.arch }}
-          retention-days: 7
-          if-no-files-found: error
-
-  tor:
-    needs: tor-build
-    if: github.event_name == 'push' && needs.tor-build.outputs.published == 'false'
-    # One at a time, so two runs cannot both find the version missing and both publish it.
-    concurrency:
-      group: release-tor
-      cancel-in-progress: false
-      queue: max
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      packages: write # push the index
-      id-token: write # sign the provenance attestation
-      attestations: write # record it
-    outputs:
-      image: ${{ steps.join.outputs.image }}
-      digest: ${{ steps.join.outputs.digest }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: tor-digest-*
-          merge-multiple: true
-      - name: Join
-        id: join
-        env:
-          VERSION: ${{ needs.tor-build.outputs.version }}
-          TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          image=ghcr.io/${GITHUB_REPOSITORY,,}-tor
-          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
-          if skopeo inspect --raw "docker://$image:$VERSION" > /dev/null 2> err.txt; then
-            echo "$image:$VERSION is already published" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          elif ! grep -qE 'manifest unknown|name unknown' err.txt; then
-            echo "::error::Could not read $image:$VERSION: $(cat err.txt)"
-            exit 1
-          fi
-          docker buildx imagetools create -t "$image:$VERSION" "$image@$(cat tor-digest-amd64)" "$image@$(cat tor-digest-arm64)"
-          digest=$(docker buildx imagetools inspect "$image:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
-          echo "Published $image:$VERSION as \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-      - if: steps.join.outputs.digest != ''
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ${{ steps.join.outputs.image }}
-          subject-digest: ${{ steps.join.outputs.digest }}
-          push-to-registry: true
-
-  release:
-    needs: [join, publish]
-    if: github.ref_type == 'tag'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write # create the release
-    steps:
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.join.outputs.version }}
-          IMAGE: ${{ needs.publish.outputs.image }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
-        run: |
-          set -euo pipefail
-          tree="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
-          notes=$(cat <<EOF
-          The server and its frontend in one image for linux/amd64 and linux/arm64, beside rbitcoin nightly-20261122 (commit e0b2c68) or later.
-
-              $IMAGE:$VERSION
-              $IMAGE@$DIGEST
-
-          Verify where it was built: \`gh attestation verify oci://$IMAGE:$VERSION --repo $GITHUB_REPOSITORY\`
-
-          Run it, upgrade to it and roll back from it with [the operator guide]($tree/docs/DEPLOY.md). Schema migrations run by themselves and are one-way: back up the data directory before upgrading.
-          EOF
-          )
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "rbitcoin.space $VERSION" --notes "$notes" --generate-notes

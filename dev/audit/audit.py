@@ -190,9 +190,10 @@ def main():
             sections.append(f"## {title}\n\n{section}")
     if not sections:
         return 0
+    branch = "testnet5-faucet" if os.environ.get("GITHUB_REF_NAME") == "testnet5-faucet" else "master"
     print(
         "The dependency audit found advisories against what we ship. Fix each one, or accept it on "
-        "purpose in `dev/audit/ignore.toml` with its reason ([docs/CI.md](../blob/master/docs/CI.md#dependency-audit)).\n"
+        f"purpose in `dev/audit/ignore.toml` with its reason ([docs/CI.md](../blob/{branch}/docs/CI.md#dependency-audit)).\n"
     )
     print("\n\n".join(sections))
     return 1

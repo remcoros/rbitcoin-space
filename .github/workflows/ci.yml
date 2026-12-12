@@ -5,14 +5,14 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [master, testnet5-faucet]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  # A PR's newer push cancels its older run. Master runs queue and run one at a time, so none is
+  # A PR's newer push cancels its older run. Branch pushes queue and run one at a time, so none is
   # cancelled, even pending, and each restores the cache the one before it saved (docs/CI.md).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
@@ -24,15 +24,16 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    # PRs run only the jobs their paths need. A master push runs every job when it touches code,
+    # PRs run only the jobs their paths need. A branch push runs every job when it touches code,
     # which verifies the merge and refreshes the caches, and nothing when it touches only docs.
     # doc-pointers is not here: it runs on every PR and push, since any path can break a pointer.
     outputs:
       rust: ${{ steps.filter.outputs.rust == 'true' || (github.event_name == 'push' && steps.filter.outputs.code == 'true') }}
       web: ${{ steps.filter.outputs.web == 'true' || steps.filter.outputs.docs == 'true' || (github.event_name == 'push' && steps.filter.outputs.code == 'true') }}
       e2e: ${{ steps.filter.outputs.e2e == 'true' || (github.event_name == 'push' && steps.filter.outputs.code == 'true') }}
+      faucet: ${{ steps.filter.outputs.faucet == 'true' || (github.event_name == 'push' && steps.filter.outputs.code == 'true') }}
       models: ${{ steps.filter.outputs.models == 'true' || (github.event_name == 'push' && steps.filter.outputs.code == 'true') }}
-      # The post-merge Image workflow builds the whole image, so master skips this.
+      # The faucet image workflow handles full builds on pushes to testnet5-faucet.
       image: ${{ github.event_name == 'pull_request' && steps.filter.outputs.image == 'true' }}
     steps:
       # A push is compared with the commit before it, which needs the repository; a PR uses the API.
@@ -43,6 +44,8 @@ jobs:
       - id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
+          # Compare each branch with its own previous push. On the first push the action uses the default branch.
+          base: ${{ github.event_name == 'push' && github.ref || '' }}
           filters: |
             rust: &rust
               - Cargo.toml
@@ -74,6 +77,9 @@ jobs:
             e2e: &e2e
               - *rust
               - *web
+              - dev/regtest/**
+            faucet:
+              - *rust
               - dev/regtest/**
             # Any Rust change: a model's check fails when the code it describes has changed.
             models: &models
@@ -121,7 +127,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: cache
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.event_name == 'push' }}
           key: profiles-${{ steps.profiles.outputs.hash }}
       # nextest runs every test binary at once, not one after another, and times each test. The
       # release binary, checked against the checksum pinned above, instead of compiling it.
@@ -146,6 +152,42 @@ jobs:
         run: .github/job-limit.sh
         env:
           WARM: ${{ steps.cache.outputs.cache-hit }}
+
+  # Use a signer built only for a disposable private chain. The production image never enables this feature.
+  faucet:
+    needs: changes
+    if: needs.changes.outputs.faucet == 'true' && (github.base_ref || github.ref_name) == 'testnet5-faucet'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      JOB_LIMIT: 180
+    steps:
+      - run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - id: profiles
+        run: python3 -I .github/profiles-key.py >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cache
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+          key: profiles-${{ steps.profiles.outputs.hash }}
+      - run: cargo build --locked -p faucet-signer --features regtest
+      - run: python3 -B dev/regtest/faucet.py
+      - run: python3 -B dev/regtest/faults.py
+      - name: Within the job's limit
+        run: .github/job-limit.sh
+        env:
+          WARM: ${{ steps.cache.outputs.cache-hit }}
+      # The one-minute reserve timer and 500 real claims run outside the PR budget.
+      - if: github.event_name == 'push'
+        run: python3 -B dev/regtest/faucet.py --maintenance
+      - if: github.event_name == 'push'
+        run: python3 -B dev/regtest/faucet.py --limit
 
   web:
     needs: changes
@@ -212,7 +254,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         id: cache
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' && matrix.shard == 1 }}
+          save-if: ${{ github.event_name == 'push' && matrix.shard == 1 }}
           key: profiles-${{ steps.profiles.outputs.hash }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -254,7 +296,7 @@ jobs:
           WARM: true
 
   # The image's frontend stage alone: it catches a Dockerfile that no longer builds the frontend,
-  # without the Rust stage, which the post-merge Image workflow builds.
+  # without the Rust stage, which the faucet image workflow builds.
   image:
     needs: changes
     if: needs.changes.outputs.image == 'true'
@@ -291,7 +333,7 @@ jobs:
 
   ci-ok:
     if: always()
-    needs: [changes, rust, web, e2e, image, models, doc-pointers]
+    needs: [changes, rust, faucet, web, e2e, image, models, doc-pointers]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
