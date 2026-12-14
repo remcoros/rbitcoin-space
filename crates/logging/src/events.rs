@@ -392,6 +392,17 @@ pub struct RpcReachable {
 }
 event!(RpcReachable, "rpc_reachable", Info, keep);
 
+/// Additional RPC source by its one-based position. No host names or upstream messages.
+#[derive(Debug, Serialize)]
+pub struct ObserverStatus {
+    pub network: &'static str,
+    pub observer: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<&'static str>,
+    pub failures: u32,
+}
+event!(ObserverStatus, "observer_status", Info, keep);
+
 /// Snapshot failure with a fixed label, never an address or RPC message.
 #[derive(Debug, Serialize)]
 pub struct ObservatoryFailed {
@@ -2021,6 +2032,12 @@ mod tests {
                 height: 975_523,
                 failures: 4,
             }),
+            both(&ObserverStatus {
+                network: n,
+                observer: 1,
+                error: Some("timeout"),
+                failures: 1,
+            }),
             both(&ObservatoryFailed {
                 network: n,
                 error: "rpc_busy",
@@ -2771,6 +2788,17 @@ mod tests {
             assert_eq!(text.matches('\n').count(), 1, "{text}");
             assert!(text.contains(&format!(" {name}")), "{text}");
         }
+    }
+
+    #[test]
+    fn an_observer_recovery_omits_the_error() {
+        let event = ObserverStatus {
+            network: "signet",
+            observer: 1,
+            error: None,
+            failures: 3,
+        };
+        assert!(serde_json::to_value(event).unwrap().get("error").is_none());
     }
 
     #[test]

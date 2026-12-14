@@ -19,6 +19,11 @@ impl AddressBook {
         (ipv4 as u32, (self.0.len() - ipv4) as u32)
     }
 
+    /// Combine books without exposing their contents to the caller.
+    pub fn merge(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
     pub fn contains(&self, endpoint: &SocketAddr) -> bool {
         self.0.contains(endpoint)
     }

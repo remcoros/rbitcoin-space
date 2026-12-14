@@ -245,6 +245,15 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
         ipv4: 5,
         ipv6: 2,
         connected: 1,
+        coverage: engine::peers::Coverage {
+            observers: 3,
+            reporting: 2,
+            known: 12,
+            reached_v4: 2,
+            reached_v6: 1,
+            shared: 1,
+            matched: 2,
+        },
     };
     engine::peers::record_book(&store, store.generation(), 900, counts)
         .await
@@ -268,7 +277,7 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
     let data: serde_json::Value = serde_json::from_str(&report.body).unwrap();
     assert_eq!(
         data["points"],
-        serde_json::json!([{"time":900,"ipv4":5,"ipv6":2,"connected":1}])
+        serde_json::json!([{"time":900,"ipv4":5,"ipv6":2,"connected":1,"coverage":{"observers":3,"reporting":2,"known":12,"reached_v4":2,"reached_v6":1,"shared":1,"matched":2}}])
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

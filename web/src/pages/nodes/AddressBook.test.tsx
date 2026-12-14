@@ -175,3 +175,109 @@ test("shows a failed period beside the choices without offering the previous CSV
   );
   expect(el.querySelector(".chart__csv")).toBeNull();
 });
+
+test("coverage counts only measured snapshots and keeps the local book separate", async () => {
+  const coverage = {
+    known: 18,
+    reporting: 2,
+    observers: 3,
+    shared: 2,
+    reached_v4: 4,
+    reached_v6: 1,
+    matched: 3,
+  };
+  const request = serve(() =>
+    Response.json({ ...report, points: [report.points[0], { ...point, coverage }] }),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=coverage");
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(el.querySelector(".book strong")?.textContent).toBe("5");
+  expect(Array.from(el.querySelectorAll(".book dd"), (n) => n.textContent)).toStrictEqual([
+    "2 of 3",
+    "2",
+    "3 of 18",
+  ]);
+  expect(el.textContent).toContain("Partial coverage");
+  expect(el.textContent).toContain("1 of 96 quarter hours sampled");
+  expect(el.querySelector(".periods a[href$='7d']")?.getAttribute("href")).toBe(
+    "/signet/nodes?view=coverage&period=7d",
+  );
+  el.querySelector<HTMLAnchorElement>(".nodes__views a[href$='view=address-book']")?.click();
+  await waitFor(() => expect(el.querySelector(".book strong")?.textContent).toBe("10"));
+  expect(el.textContent).toContain("2 of 96 quarter hours sampled");
+  expect(request).toHaveBeenCalledOnce();
+});
+
+test("coverage distinguishes old records from a measured zero", async () => {
+  let response = Response.json(report);
+  serve(() => response);
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=coverage");
+  await waitFor(() => expect(el.textContent).toContain("No coverage snapshots in this period"));
+  expect(el.querySelector(".chart__csv")).toBeNull();
+  response = Response.json({
+    ...report,
+    points: [
+      {
+        ...point,
+        time: time - 900,
+        connected: 0,
+        coverage: {
+          observers: 1,
+          reporting: 1,
+          known: 10,
+          shared: 0,
+          reached_v4: 0,
+          reached_v6: 0,
+          matched: 0,
+        },
+      },
+      // A clock rollback can put a pre-migration row after a measured snapshot.
+      point,
+    ],
+  });
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(el.querySelector(".book strong")?.textContent).toBe("0"));
+  expect(el.textContent).not.toContain("Partial coverage");
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+});
+
+test("a legacy-only day still offers longer periods with measured coverage", async () => {
+  const snapshot = {
+    ...point,
+    time: time - 25 * 3600,
+    coverage: {
+      observers: 1,
+      reporting: 1,
+      known: 10,
+      shared: 0,
+      reached_v4: 3,
+      reached_v6: 0,
+      matched: 3,
+    },
+  };
+  serve((url) =>
+    Response.json(
+      url.endsWith("7d")
+        ? {
+            ...report,
+            from: time - 671 * 900,
+            expected: 672,
+            points: [snapshot, ...report.points],
+          }
+        : report,
+    ),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=coverage");
+  const empty = async () => {
+    await waitFor(() => expect(el.textContent).toContain("No coverage snapshots in this period"));
+    expect(el.querySelector(".book")).toBeNull();
+    expect(el.querySelector(".chart__csv")).toBeNull();
+    expect(el.querySelectorAll(".periods a")).toHaveLength(3);
+  };
+  await empty();
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='7d']")?.click();
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(el.querySelector(".book strong")?.textContent).toBe("3");
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='24h']")?.click();
+  await empty();
+});

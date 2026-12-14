@@ -54,7 +54,21 @@ async function replacements(page: Page) {
 
 export async function stubAddressBook(page: Page) {
   const time = Math.floor(Date.now() / 900_000) * 900;
-  const point = { time, ipv4: 10542, ipv6: 3200, connected: 16 };
+  const point = {
+    time,
+    ipv4: 10542,
+    ipv6: 3200,
+    connected: 16,
+    coverage: {
+      observers: 3,
+      reporting: 2,
+      known: 17400,
+      matched: 21,
+      reached_v4: 18,
+      reached_v6: 5,
+      shared: 3,
+    },
+  };
   await page.route("**/regtest/app/nodes?*", (route) =>
     route.fulfill({ status: 503, json: { error: "peer observations unavailable" } }),
   );
@@ -198,6 +212,11 @@ export const PAGES: SweptPage[] = [
         }),
       );
     },
+    ready: (p) => p.getByRole("slider"),
+  },
+  {
+    path: "/regtest/nodes?view=coverage",
+    stub: stubAddressBook,
     ready: (p) => p.getByRole("slider"),
   },
   {

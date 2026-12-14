@@ -15,6 +15,20 @@ pub struct BookPoint {
     pub ipv4: u32,
     pub ipv6: u32,
     pub connected: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
+}
+
+/// Deduplicated across all observers that reported in this snapshot.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct Coverage {
+    pub observers: u32,
+    pub reporting: u32,
+    pub known: u32,
+    pub reached_v4: u32,
+    pub reached_v6: u32,
+    pub shared: u32,
+    pub matched: u32,
 }
 
 /// The observer prepares all report periods from one bounded, committed snapshot.
@@ -22,7 +36,8 @@ pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store:
     store
         .read(store::Read::AddressBook, move |sql| {
             let mut stmt = sql.prepare(
-                "SELECT observed, ipv4, ipv6, connected FROM address_book_counts
+                "SELECT observed, ipv4, ipv6, connected, observers, reporting, known,
+                        reached_v4, reached_v6, shared, matched FROM address_book_counts
                  WHERE observed >= 0 ORDER BY bucket DESC LIMIT ?1",
             )?;
             let rows = stmt.query_map([BOOK_LIMIT], |r| {
@@ -31,6 +46,18 @@ pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store:
                     ipv4: r.get(1)?,
                     ipv6: r.get(2)?,
                     connected: r.get(3)?,
+                    coverage: match r.get(4)? {
+                        None => None,
+                        Some(observers) => Some(Coverage {
+                            observers,
+                            reporting: r.get(5)?,
+                            known: r.get(6)?,
+                            reached_v4: r.get(7)?,
+                            reached_v6: r.get(8)?,
+                            shared: r.get(9)?,
+                            matched: r.get(10)?,
+                        }),
+                    },
                 })
             })?;
             let mut points = rows.collect::<Result<Vec<_>, _>>()?;
@@ -45,6 +72,7 @@ pub struct BookCounts {
     pub ipv4: u32,
     pub ipv6: u32,
     pub connected: u32,
+    pub coverage: Coverage,
 }
 
 pub async fn record_book(
@@ -55,12 +83,18 @@ pub async fn record_book(
 ) -> Result<(), store::Error> {
     let bucket = time / BOOK_INTERVAL as i64;
     store.try_write_from(generation, move |sql| {
-        sql.prepare("INSERT INTO address_book_counts (bucket, observed, ipv4, ipv6, connected)
-                     VALUES (?1, ?2, ?3, ?4, ?5)
+        let c = counts.coverage;
+        sql.prepare("INSERT INTO address_book_counts
+                     (bucket, observed, ipv4, ipv6, connected, observers, reporting, known,
+                      reached_v4, reached_v6, shared, matched)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(bucket) DO UPDATE SET observed=excluded.observed, ipv4=excluded.ipv4,
-                         ipv6=excluded.ipv6, connected=excluded.connected
+                         ipv6=excluded.ipv6, connected=excluded.connected, observers=excluded.observers,
+                         reporting=excluded.reporting, known=excluded.known, reached_v4=excluded.reached_v4,
+                         reached_v6=excluded.reached_v6, shared=excluded.shared, matched=excluded.matched
                      WHERE excluded.observed >= observed")?
-            .execute(params![bucket, time, counts.ipv4, counts.ipv6, counts.connected])?;
+            .execute(params![bucket, time, counts.ipv4, counts.ipv6, counts.connected,
+                c.observers, c.reporting, c.known, c.reached_v4, c.reached_v6, c.shared, c.matched])?;
         sql.prepare("DELETE FROM address_book_counts WHERE bucket <=
                      (SELECT MAX(bucket) FROM address_book_counts) - ?1")?.execute([BOOK_LIMIT])?;
         Ok(())
@@ -164,6 +198,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("address-book-{}", std::process::id()));
         let store = store::Store::open(&dir, "regtest", store::Options::default()).unwrap();
         let generation = store.generation();
+        let coverage = || Coverage {
+            observers: 3,
+            reporting: 2,
+            known: 5,
+            reached_v4: 1,
+            reached_v6: 2,
+            shared: 1,
+            matched: 2,
+        };
         let write = |time: u64| {
             record_book(
                 &store,
@@ -173,6 +216,7 @@ mod tests {
                     ipv4: 2,
                     ipv6: 1,
                     connected: 1,
+                    coverage: coverage(),
                 },
             )
         };
@@ -201,7 +245,8 @@ mod tests {
                 time: end,
                 ipv4: 2,
                 ipv6: 1,
-                connected: 1
+                connected: 1,
+                coverage: Some(coverage()),
             }
         );
         store.close().await;

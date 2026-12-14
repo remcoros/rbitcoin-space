@@ -106,7 +106,8 @@ function Observations(props: { network: Network }) {
   const [search] = useSearchParams();
   const [config] = createRequest(() => true, loadConfig);
   const offersBook = () => config.latest?.observatory?.includes(props.network) === true;
-  const book = () => search["view"] === "address-book";
+  const coverage = () => search["view"] === "coverage";
+  const book = () => coverage() || search["view"] === "address-book";
   const [page, setPage] = createSignal(1);
   // A direct address book visit needs one peer snapshot to discover the Network tab.
   const [request, { refetch }] = createRequest(
@@ -137,11 +138,13 @@ function Observations(props: { network: Network }) {
         <div>
           <h1>Bitcoin nodes</h1>
           <p>
-            {book()
-              ? "IP addresses and ports known to this node. Some may be unreachable."
-              : daily()
-                ? "Distinct outbound IP endpoints sampled by this node. Short connections can be missed."
-                : "Peers connected to this explorer’s node. Each connection counts once."}
+            {coverage()
+              ? "Outbound Bitcoin connections seen by the reporting nodes. Worldwide reachability is unknown."
+              : book()
+                ? "IP addresses and ports known to this node. Some may be unreachable."
+                : daily()
+                  ? "Distinct outbound IP endpoints sampled by this node. Short connections can be missed."
+                  : "Peers connected to this explorer’s node. Each connection counts once."}
           </p>
         </div>
         <Show when={!book() && request.latest}>
@@ -154,7 +157,13 @@ function Observations(props: { network: Network }) {
             Connected peers
           </Link>
           <Show when={offersBook() || book()}>
-            <Link href="/nodes?view=address-book" aria-current={book() ? "page" : "false"}>
+            <Link href="/nodes?view=coverage" aria-current={coverage() ? "page" : "false"}>
+              Coverage
+            </Link>
+            <Link
+              href="/nodes?view=address-book"
+              aria-current={book() && !coverage() ? "page" : "false"}
+            >
               Address book
             </Link>
           </Show>
@@ -183,7 +192,7 @@ function Observations(props: { network: Network }) {
               </Empty>
             }
           >
-            <AddressBook network={props.network} />
+            <AddressBook network={props.network} coverage={coverage()} />
           </Show>
         }
       >

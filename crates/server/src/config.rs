@@ -83,7 +83,7 @@ impl Network {
 
 /// A value that must never reach a log line, error or response. `Debug` prints a placeholder and
 /// there is no `Display`, so the only way to read it is to call [`Secret::expose`] on purpose.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Secret(String);
 
 impl Secret {
@@ -108,7 +108,8 @@ pub enum EsploraEndpoint {
 }
 
 /// JSON-RPC endpoint with HTTP Basic credentials.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RpcEndpoint {
     pub host: String,
     pub port: u16,
@@ -133,6 +134,8 @@ pub struct NetworkConfig {
     pub node_history: bool,
     /// Record aggregate address book counts and publish them if nodes is enabled.
     pub observatory: bool,
+    /// Additional operator-owned RPC listeners for this chain's coverage measurements.
+    pub observers: Vec<RpcEndpoint>,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -892,7 +895,11 @@ fn network_config(
         .filter(|(_, v)| v.is_none())
         .map(|(n, _)| n.as_str())
         .collect();
+    let extra = var(&format!("{p}_OBSERVERS"));
     if missing.len() == names.len() {
+        if extra.is_some() {
+            return Err(format!("{p}_OBSERVERS needs a configured network"));
+        }
         if var(&format!("{p}_BARK_URL")).is_some() {
             return Err(format!(
                 "{p}_BARK_URL is set but {} is not configured",
@@ -956,6 +963,44 @@ fn network_config(
         Some("true") => true,
         Some(_) => return Err(format!("{p}_OBSERVATORY_ENABLED must be true or false")),
     };
+    let observers = if let Some(raw) = extra {
+        if !observatory {
+            return Err(format!("{p}_OBSERVERS needs {p}_OBSERVATORY_ENABLED"));
+        }
+        // Never include the JSON or a parser error containing credentials in startup logs.
+        let sources = serde_json::from_str::<Vec<RpcEndpoint>>(&raw)
+            .map_err(|_| format!("{p}_OBSERVERS must be a JSON array of RPC settings"))?;
+        if sources.len() > 7 {
+            return Err(format!(
+                "{p}_OBSERVERS accepts at most seven additional observers"
+            ));
+        }
+        let identity = |name: &str, port| {
+            let bare = name.trim_start_matches('[').trim_end_matches(']');
+            let key = bare.parse::<IpAddr>().map_or_else(
+                |_| name.to_ascii_lowercase(),
+                |ip| ip.to_canonical().to_string(),
+            );
+            (key, port)
+        };
+        let mut seen = std::collections::HashSet::from([identity(&host, port)]);
+        for rpc in &sources {
+            if !is_host(&rpc.host)
+                || rpc.port == 0
+                || rpc.user.is_empty()
+                || rpc.user.contains(':')
+                || rpc.password.expose().is_empty()
+                || !seen.insert(identity(&rpc.host, rpc.port))
+            {
+                return Err(format!(
+                    "{p}_OBSERVERS contains invalid or duplicate RPC settings"
+                ));
+            }
+        }
+        sources
+    } else {
+        Vec::new()
+    };
     let lightning = match var(&format!("{p}_LIGHTNING_ENABLED")).as_deref() {
         None | Some("false") => None,
         Some("true") => Some(lightning_config(network, var)?),
@@ -984,6 +1029,7 @@ fn network_config(
         nodes,
         node_history,
         observatory,
+        observers,
         lightning,
         bark,
         arkade,
@@ -1228,6 +1274,33 @@ mod tests {
         let n = &parse(&v).unwrap().networks[0];
         assert!(n.observatory);
         assert!(!n.nodes && !n.node_history);
+    }
+
+    #[test]
+    fn observers_are_bounded_distinct_and_keep_credentials_out_of_errors() {
+        let mut vars = signet();
+        let port = parse(&vars).unwrap().networks[0].rpc.port;
+        let source = serde_json::json!({"host":"extra.example","port":port,"user":"rpc","password":"private-value"});
+        let value = serde_json::json!([source]).to_string();
+        vars.push(("SIGNET_OBSERVERS", &value));
+        assert!(parse(&vars).is_err());
+        vars.extend([("DATA_DIR", "data"), ("SIGNET_OBSERVATORY_ENABLED", "true")]);
+        let config = parse(&vars).unwrap();
+        assert_eq!(config.networks[0].observers.len(), 1);
+        assert!(!format!("{config:?}").contains("private-value"));
+        for invalid in [
+            value.replace("extra.example", "NODE.example"),
+            value.replace("extra.example", "user@host"),
+            value.replace("password", "private-value"),
+            serde_json::json!([source, source]).to_string(),
+            serde_json::to_string(&vec![source; 8]).unwrap(),
+        ] {
+            let mut bad = vars.clone();
+            bad.retain(|(k, _)| *k != "SIGNET_OBSERVERS");
+            bad.push(("SIGNET_OBSERVERS", &invalid));
+            let error = parse(&bad).unwrap_err();
+            assert!(error.contains("SIGNET_OBSERVERS") && !error.contains("private-value"));
+        }
     }
 
     #[test]

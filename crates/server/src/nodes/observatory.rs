@@ -1,46 +1,135 @@
-//! Independently scheduled, read-only observations of the configured node's address book.
+//! Independently scheduled, read-only observations of the configured observers.
 use std::collections::HashSet;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use engine::history::unix_now;
-use engine::peers::{self, BOOK_INTERVAL, BookCounts};
+use engine::peers::{self, BOOK_INTERVAL, BookCounts, Coverage};
 use engine::store::{Gate, Store};
-use logging::events::{ObservatoryFailed, ObservatoryReady};
+use logging::events::{ObservatoryFailed, ObservatoryReady, ObserverStatus};
 use node::rpc::{AddressBook, Limits, Rpc, model::PeerSample};
 use tokio::time::{sleep, timeout};
 
 use super::{DEADLINE, MAX_SESSIONS, next_interval, outbound, rpc_error};
 use crate::{Network, NetworkContext};
 
-fn counts(book: &AddressBook, rows: &[PeerSample]) -> Result<BookCounts, &'static str> {
-    if rows.len() > MAX_SESSIONS {
-        return Err("too_many_sessions");
-    }
-    let mut connected = HashSet::new();
-    for row in rows {
-        if let Some(addr) = outbound(row)?
-            && book.contains(&addr)
-        {
-            connected.insert(addr);
-        }
-    }
-    let (ipv4, ipv6) = book.counts();
-    Ok(BookCounts {
-        ipv4,
-        ipv6,
-        connected: connected.len() as u32,
-    })
+struct Snapshot {
+    book: AddressBook,
+    reached: HashSet<SocketAddr>,
 }
 
-async fn read(rpc: &Rpc, network: Network) -> Result<BookCounts, &'static str> {
+impl Snapshot {
+    fn new(book: AddressBook, rows: &[PeerSample]) -> Result<Self, &'static str> {
+        if rows.len() > MAX_SESSIONS {
+            return Err("too_many_sessions");
+        }
+        let mut reached = HashSet::new();
+        for row in rows {
+            if let Some(addr) = outbound(row)? {
+                reached.insert(addr);
+            }
+        }
+        Ok(Self { book, reached })
+    }
+
+    fn counts(mut self, others: Vec<Self>, observers: u32) -> BookCounts {
+        // Capture the primary's figures before taking the union, keeping its history comparable.
+        let (ipv4, ipv6) = self.book.counts();
+        let matched = |s: &Self| s.reached.iter().filter(|a| s.book.contains(a)).count() as u32;
+        let connected = matched(&self);
+        let reporting = others.len() as u32 + 1;
+        let mut shared = HashSet::new();
+        for other in others {
+            self.book.merge(other.book);
+            for addr in other.reached {
+                if !self.reached.insert(addr) {
+                    shared.insert(addr);
+                }
+            }
+        }
+        let (v4, v6) = self.book.counts();
+        let reached_v4 = self.reached.iter().filter(|a| a.is_ipv4()).count() as u32;
+        BookCounts {
+            ipv4,
+            ipv6,
+            connected,
+            coverage: Coverage {
+                observers,
+                reporting,
+                known: v4 + v6,
+                reached_v4,
+                reached_v6: self.reached.len() as u32 - reached_v4,
+                shared: shared.len() as u32,
+                matched: matched(&self),
+            },
+        }
+    }
+}
+
+async fn read(rpc: &Rpc, network: Network) -> Result<Snapshot, &'static str> {
     let status = rpc.blockchain_info().await.map_err(rpc_error)?;
     if status.chain != network.rpc_chain() || status.initialblockdownload {
         return Err("peer_syncing");
     }
     let book = rpc.address_book().await.map_err(rpc_error)?;
     let sessions = rpc.peer_samples().await.map_err(rpc_error)?;
-    counts(&book, &sessions)
+    Snapshot::new(book, &sessions)
+}
+
+struct Observer {
+    rpc: Rpc,
+    failures: u32,
+}
+
+async fn collect(
+    primary: &Rpc,
+    network: Network,
+    others: &mut [Observer],
+) -> Result<BookCounts, &'static str> {
+    // Leave headroom for merging. An offline secondary must not cost the primary its sample.
+    let mut reads = tokio::task::JoinSet::new();
+    for (i, source) in others.iter().enumerate() {
+        let rpc = source.rpc.clone();
+        reads.spawn(async move {
+            let result = timeout(Duration::from_secs(8), read(&rpc, network))
+                .await
+                .unwrap_or(Err("timeout"));
+            (i, result)
+        });
+    }
+    let primary = read(primary, network).await?;
+    let mut extra = Vec::new();
+    while let Some(result) = reads.join_next().await {
+        let (i, snapshot) = result.map_err(|_| "observer_task")?;
+        let source = others.get_mut(i).ok_or("observer_task")?;
+        let error = match snapshot {
+            Ok(value) => {
+                extra.push(value);
+                if source.failures == 0 {
+                    continue;
+                }
+                None
+            }
+            Err(e) => {
+                source.failures = source.failures.saturating_add(1);
+                if !source.failures.is_power_of_two() {
+                    continue;
+                }
+                Some(e)
+            }
+        };
+        logging::emit(&ObserverStatus {
+            network: network.name(),
+            observer: i + 1,
+            error,
+            failures: source.failures,
+        });
+        if error.is_none() {
+            source.failures = 0;
+        }
+    }
+    Ok(primary.counts(extra, others.len() as u32 + 1))
 }
 
 async fn sample(
@@ -70,20 +159,28 @@ async fn sample(
 pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
     let network = ctx.config.network.name();
-    let source = &ctx.config.rpc;
     // These larger replies must not occupy the foreground RPC pool.
     let limits = Limits {
         timeout: Duration::from_secs(DEADLINE),
         max_response_bytes: 4 << 20,
         max_concurrent: 1,
     };
-    let Ok(rpc) = Rpc::with_limits(
-        &source.host,
-        source.port,
-        &source.user,
-        source.password.expose(),
-        limits,
-    ) else {
+    let client = |source: &crate::config::RpcEndpoint| {
+        Rpc::with_limits(
+            &source.host,
+            source.port,
+            &source.user,
+            source.password.expose(),
+            limits,
+        )
+    };
+    let extra = ctx
+        .config
+        .observers
+        .iter()
+        .map(|s| client(s).map(|rpc| Observer { rpc, failures: 0 }))
+        .collect::<Result<Vec<_>, _>>();
+    let (Ok(rpc), Ok(mut observers)) = (client(&ctx.config.rpc), extra) else {
         logging::emit(&ObservatoryFailed {
             network,
             error: "rpc_config",
@@ -102,7 +199,11 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
                 continue;
             }
         }
-        let result = sample(&table.store, read(&rpc, ctx.config.network)).await;
+        let result = sample(
+            &table.store,
+            collect(&rpc, ctx.config.network, &mut observers),
+        )
+        .await;
         match result {
             Ok(observed) => {
                 if ctx.config.publishes_book() {
@@ -157,6 +258,15 @@ mod tests {
                     ipv4: 2,
                     ipv6: 1,
                     connected: 1,
+                    coverage: Coverage {
+                        observers: 1,
+                        reporting: 1,
+                        known: 3,
+                        reached_v4: 1,
+                        reached_v6: 0,
+                        shared: 0,
+                        matched: 1,
+                    },
                 })
             });
             tokio::pin!(write);
@@ -198,7 +308,35 @@ mod tests {
             peer(3, false, 0),
             peer(4, false, 1),
         ];
-        let sample = counts(&book, &rows).unwrap();
+        let extra = || {
+            let book = serde_json::from_value::<AddressBook>(json!([
+                {"network":"ipv4","address":"192.0.2.1","port":port},
+                {"network":"ipv4","address":"192.0.2.4","port":port},
+                {"network":"ipv6","address":"2001:db8::1","port":port}
+            ]))
+            .unwrap();
+            let v6 = serde_json::from_value::<PeerSample>(json!({
+                "network":"ipv6","addr":format!("[2001:db8::1]:{port}"),"inbound":false,
+                "version":1,"transport_protocol_type":"v2","subver":"","conntime":0
+            }))
+            .unwrap();
+            Snapshot::new(book, &[peer(1, false, 1), peer(5, false, 1), v6]).unwrap()
+        };
+        let sample = Snapshot::new(book, &rows)
+            .unwrap()
+            .counts(vec![extra(), extra()], 4);
+        assert_eq!(
+            sample.coverage,
+            Coverage {
+                observers: 4,
+                reporting: 3,
+                known: 5,
+                reached_v4: 3,
+                reached_v6: 1,
+                shared: 3,
+                matched: 3
+            }
+        );
         assert_eq!((sample.ipv4, sample.ipv6, sample.connected), (3, 0, 1));
     }
 }

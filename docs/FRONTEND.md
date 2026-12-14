@@ -199,7 +199,7 @@ A wall screen left on for days must pick up a new release, and nobody is there t
 
 #### Bitcoin nodes
 
-On networks listed in `observatory`, the Nodes page links to `/nodes?view=address-book`. That view reads [address book reports](API.md#address-book-reports) independently of the peer directory, so saved counts remain available while the node is offline. Only the selected period is requested (`period=24h`, `7d` or `30d`, defaulting to 24 hours). While visible, the page checks each minute and on return to the tab whether the next quarter hour is due. It retries a missing report on the same schedule. The summary is common to all periods. The chart and CSV show only the selected period, using the start of each quarter hour in UTC.
+On networks listed in `observatory`, the Nodes page links to `/nodes?view=address-book` for the primary and `/nodes?view=coverage` for the combined observation. Coverage shows observer participation, endpoint overlap and the number of known endpoints reached. It omits readings taken before coverage collection began and marks partial observations. Both views read [address book reports](API.md#address-book-reports) independently of the peer directory, so saved counts remain available while the node is offline. Only the selected period is requested (`period=24h`, `7d` or `30d`, defaulting to 24 hours). While visible, the page checks each minute and on return to the tab whether the next quarter hour is due. It retries a missing report on the same schedule. The summary is common to all periods. The chart and CSV show only the selected period, using the start of each quarter hour in UTC.
 
 #### Block summaries
 
