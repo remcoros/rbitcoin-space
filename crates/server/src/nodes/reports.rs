@@ -222,6 +222,7 @@ mod tests {
                 store.generation(),
                 time as i64,
                 BookCounts {
+                    versions: peers::Versions::default(),
                     ipv4,
                     ipv6: 0,
                     connected: 0,
@@ -261,7 +262,7 @@ mod tests {
         assert_eq!(day["points"].as_array().unwrap().len(), 2);
         assert_eq!(
             day["points"][1],
-            json!({"time": last+1, "ipv4":22, "ipv6":0, "connected":0,"coverage":{"observers":1,"reporting":1,"known":22,"reached_v4":0,"reached_v6":0,"shared":0,"matched":0}})
+            json!({"time": last+1, "ipv4":22, "ipv6":0, "connected":0,"versions":{"software":{},"protocol":{}},"coverage":{"observers":1,"reporting":1,"known":22,"reached_v4":0,"reached_v6":0,"shared":0,"matched":0}})
         );
         assert_eq!(day["day_ago"], Value::Null);
         assert_eq!(day["week_ago"]["ipv4"], 0);

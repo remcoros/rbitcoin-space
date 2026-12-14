@@ -8,6 +8,7 @@ import { createRequest, fetchApp, isBusy, isNotFound } from "../../lib/api";
 import { useNow } from "../../lib/clock";
 import { formatUtc, groupDigits } from "../../lib/format";
 import type { Network } from "../../lib/network";
+import { Adoption, type Versions } from "./Adoption";
 import { endpointChange } from "./endpoints";
 import "./AddressBook.css";
 
@@ -30,12 +31,13 @@ interface Coverage {
 
 interface Point {
   coverage?: Coverage;
+  versions?: Versions;
   time: number;
   ipv4: number;
   ipv6: number;
   connected: number;
 }
-interface Report {
+export interface Report {
   from: number;
   interval: number;
   expected: number;
@@ -192,6 +194,15 @@ export function AddressBook(props: { network: Network; coverage: boolean }) {
             )}
           </Show>
         </section>
+        <Show when={props.coverage && request.latest}>
+          {(result) => (
+            <Adoption
+              current={result().id === period()}
+              report={result().data}
+              period={periods.find((p) => p.id === period())?.words ?? "24 hours"}
+            />
+          )}
+        </Show>
         <Show
           when={props.coverage}
           fallback={
@@ -222,6 +233,12 @@ export function AddressBook(props: { network: Network; coverage: boolean }) {
               One machine can have several endpoints. Some connections are absent from the address
               books. An entry without a connection has unknown reachability. The explorer never
               probes it.
+            </p>
+            <p>
+              Software comes from the peer’s own description. Only recognized clients and numeric
+              releases are shown. Protocol is the Bitcoin version number the peer reports. “Mixed”
+              means observers disagreed about that endpoint. The eight largest groups are listed
+              separately. Smaller groups are combined as “Remaining versions”.
             </p>
             <p>
               Fewer observers can lower the count. The chart and CSV show how many reported in each

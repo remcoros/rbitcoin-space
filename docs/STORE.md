@@ -72,7 +72,7 @@ Inside a migration: no `BEGIN` or `COMMIT` (it already runs in a transaction; th
 | `pool_list` | `0002_pools.sql` | One row: the version of the pool list and rules the `pool` column was last fully computed with | Yes: a missing or other version redoes the column |
 | [`audits`](#audits) | `0003_audits.sql` | One row per block we watched arrive: how it compared with the block we expected | **No:** observed live |
 | `peer_counts` | `0023_peer_counts.sql` | When [enabled](CONFIG.md#bitcoin-nodes), one row per five-minute UTC interval with the latest observation time and inbound and outbound counts. Each successful sample expires rows before the most recent 288 intervals. No peer records go to disk. | No, observed live |
-| `address_book_counts` | `0025_address_book_counts.sql`, `0026_observer_coverage.sql` | [Optional](CONFIG.md#address-book-observatory) quarter-hour totals for 30 days. [Meaning and limits](#address_book_counts) | No, observed live |
+| `address_book_counts` | `0025_address_book_counts.sql`, `0026_observer_coverage.sql`, `0027_endpoint_versions.sql` | [Optional](CONFIG.md#address-book-observatory) quarter-hour totals for 30 days. [Meaning and limits](#address_book_counts) | No, observed live |
 | `peer_days` | `0024_peer_days.sql` | [Optional](CONFIG.md#bitcoin-nodes) daily outbound IPv4 and IPv6 totals. The last sample commits a complete day with the five-minute count. If that write fails, the sampler retries the totals on subsequent observations until they commit, a new day completes, the store generation changes or the server restarts. The API shows the previous 91 UTC dates, excluding today. No addresses or session identifiers. | No, observed live |
 | [`mempool_history`](#mempool_history) | `0004_mempool_history.sql`, `0012_split_lowest_band.sql` (the [split](#fee-bands)) | The mempool sampled once a minute, rolled into hours and days as it ages | No: observed live, lost with the file |
 | [`replacements`](#replacements) | `0005_replacements.sql`, `0008_replacement_blocks.sql`, `0021_replacement_outputs.sql` | The replacement record: what replaced what, as the mempool tracker saw it | No: observed live, lost with the file |
@@ -92,7 +92,9 @@ Each row records the last successful observation in a UTC quarter hour. `ipv4` a
 
 Migration 0026 adds nullable [coverage totals](API.md#address-book-reports). Older rows have no coverage data. The worker combines successful observer snapshots in memory, discards endpoint sets before submitting the write and replaces all totals for a bucket together. A failed secondary contributes neither its address book nor its connections. A failed primary leaves a gap unless the same interval already has a successful sample.
 
-The worker ignores onion, I2P and CJDNS entries. More than 16,384 address book entries or 1,024 peer sessions, malformed IP endpoints or a chain change invalidate that observer’s sample. Only totals, the observation time and its bucket reach SQLite. The writer keeps the latest 2,880 quarter-hour intervals, including the current one, and leaves gaps for missing observations.
+Migration 0027 adds `versions`, a bounded JSON object containing the [software and protocol counts](API.md#address-book-reports) for the same reached endpoints. It is NULL on earlier rows. A snapshot replaces both maps together with the coverage totals. Raw user agents, endpoint identifiers and per-observer associations never enter the store.
+
+The worker ignores onion, I2P and CJDNS entries. More than 16,384 address book entries or 1,024 peer sessions, malformed IP endpoints or a chain change invalidate that observer’s sample. Only aggregate counts with their group labels, the observation time and its bucket reach SQLite. The writer keeps the latest 2,880 quarter-hour intervals, including the current one, and leaves gaps for missing observations.
 
 ### Fee bands
 

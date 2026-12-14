@@ -242,6 +242,10 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
     let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
     store.set_gate(engine::store::Gate::Open);
     let counts = engine::peers::BookCounts {
+        versions: engine::peers::Versions {
+            software: [("Bitcoin Core 30.0".into(), 2), ("Mixed".into(), 1)].into(),
+            protocol: [("70016".into(), 3)].into(),
+        },
         ipv4: 5,
         ipv6: 2,
         connected: 1,
@@ -277,7 +281,7 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
     let data: serde_json::Value = serde_json::from_str(&report.body).unwrap();
     assert_eq!(
         data["points"],
-        serde_json::json!([{"time":900,"ipv4":5,"ipv6":2,"connected":1,"coverage":{"observers":3,"reporting":2,"known":12,"reached_v4":2,"reached_v6":1,"shared":1,"matched":2}}])
+        serde_json::json!([{"time":900,"versions":{"software":{"Bitcoin Core 30.0":2,"Mixed":1},"protocol":{"70016":3}},"ipv4":5,"ipv6":2,"connected":1,"coverage":{"observers":3,"reporting":2,"known":12,"reached_v4":2,"reached_v6":1,"shared":1,"matched":2}}])
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

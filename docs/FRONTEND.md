@@ -201,6 +201,8 @@ A wall screen left on for days must pick up a new release, and nobody is there t
 
 On networks listed in `observatory`, the Nodes page links to `/nodes?view=address-book` for the primary and `/nodes?view=coverage` for the combined observation. Coverage shows observer participation, endpoint overlap and the number of known endpoints reached. It omits readings taken before coverage collection began and marks partial observations. Both views read [address book reports](API.md#address-book-reports) independently of the peer directory, so saved counts remain available while the node is offline. Only the selected period is requested (`period=24h`, `7d` or `30d`, defaulting to 24 hours). While visible, the page checks each minute and on return to the tab whether the next quarter hour is due. It retries a missing report on the same schedule. The summary is common to all periods. The chart and CSV show only the selected period, using the start of each quarter hour in UTC.
 
+The Coverage view uses the same response for version adoption. It ranks software releases or protocol versions from the latest sample with reached endpoints and version counts in the period. Each row selects a trend. Its denominator is the number reached in each quarter hour. The chart and CSV skip legacy rows, empty samples and intervals where a group may be hidden in the remainder. A known absence counts as zero. Switching periods keeps the selected group when available and hides the previous trend while waiting.
+
 #### Block summaries
 
 What the public API cannot give cheaply: a mined block's fee facts and every transaction's fee and size. Per network, under its `/app` (`crates/server/src/summary.rs`).

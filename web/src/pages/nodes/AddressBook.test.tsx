@@ -281,3 +281,59 @@ test("a legacy-only day still offers longer periods with measured coverage", asy
   el.querySelector<HTMLAnchorElement>(".periods a[href$='24h']")?.click();
   await empty();
 });
+
+test("tracks a selected release or protocol without filling in unknown counts", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  const coverage = {
+    observers: 2,
+    reporting: 1,
+    reached_v4: 4,
+    reached_v6: 0,
+    known: 10,
+    shared: 0,
+    matched: 3,
+  };
+  const sample = (offset: number, software: Record<string, number>) => ({
+    ...point,
+    time: time - offset * 900,
+    coverage,
+    versions: { software, protocol: { "70016": 4 } },
+  });
+  const request = serve((url) =>
+    url.endsWith("30d")
+      ? Response.json({ error: "offline" }, { status: 502 })
+      : Response.json({
+          ...report,
+          points: [
+            { ...point, time: time - 3600, coverage },
+            sample(3, { "Bitcoin Core 30": 4 }),
+            sample(2, { "Bitcoin Core 30": 3, "Remaining versions": 1 }),
+            { ...sample(1, {}), coverage: { ...coverage, reached_v4: 0 } },
+            sample(0, { "Bitcoin Core 30": 3, "rbitcoin 0.10": 1 }),
+          ],
+        }),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=coverage");
+  const selected = () => el.querySelector(".adoption [aria-pressed=true]");
+  const csv = () => el.querySelector(".adoption .chart__csv")?.getAttribute("aria-label");
+  await waitFor(() => expect(csv()).toContain("Bitcoin Core 30"));
+  expect(selected()?.textContent).toContain("75.0%");
+  el.querySelector<HTMLButtonElement>(".adoption [aria-pressed=false]")?.click();
+  await waitFor(() => expect(csv()).toContain("rbitcoin 0.10"));
+  const details = el.querySelector<HTMLDetailsElement>(".adoption details");
+  if (!details) throw new Error("missing adoption figures");
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  const rows = () => el.querySelectorAll(".adoption tbody tr");
+  await waitFor(() => expect(rows()).toHaveLength(2));
+  expect(rows()[1]?.textContent).toContain("0.0%");
+  expect(rows()[0]?.textContent).toContain("25.0%");
+  el.querySelector<HTMLButtonElement>(".adoption .nodes__switch")?.click();
+  await waitFor(() => expect(csv()).toContain("Protocol 70016"));
+  expect(request).toHaveBeenCalledOnce();
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='7d']")?.click();
+  await waitFor(() => expect(csv()).toContain("Protocol 70016 adoption over 7 days"));
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='30d']")?.click();
+  await waitFor(() => expect(el.querySelector(".book__history [role=alert]")).not.toBeNull());
+  expect(el.querySelector(".adoption")).toBeNull();
+});

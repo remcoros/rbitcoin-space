@@ -1,8 +1,10 @@
 //! Aggregate observations from the operator's node. Each interval keeps its latest sample.
-use serde::Serialize;
+use rusqlite::types::Type;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::history::{DAY, MINUTE};
-use crate::store::{self, Sql, params};
+use crate::store::{self, Sql, SqlError, params};
 
 const STEP: u64 = 5 * MINUTE;
 
@@ -17,6 +19,15 @@ pub struct BookPoint {
     pub connected: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<Coverage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub versions: Option<Versions>,
+}
+
+/// Two independent distributions over the same reached endpoints.
+#[derive(Default, Deserialize, Serialize, Debug, PartialEq, Eq)]
+pub struct Versions {
+    pub software: BTreeMap<String, usize>,
+    pub protocol: BTreeMap<String, usize>,
 }
 
 /// Deduplicated across all observers that reported in this snapshot.
@@ -37,7 +48,7 @@ pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store:
         .read(store::Read::AddressBook, move |sql| {
             let mut stmt = sql.prepare(
                 "SELECT observed, ipv4, ipv6, connected, observers, reporting, known,
-                        reached_v4, reached_v6, shared, matched FROM address_book_counts
+                        reached_v4, reached_v6, shared, matched, versions FROM address_book_counts
                  WHERE observed >= 0 ORDER BY bucket DESC LIMIT ?1",
             )?;
             let rows = stmt.query_map([BOOK_LIMIT], |r| {
@@ -46,6 +57,14 @@ pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store:
                     ipv4: r.get(1)?,
                     ipv6: r.get(2)?,
                     connected: r.get(3)?,
+                    versions: r
+                        .get::<_, Option<String>>(11)?
+                        .map(|json| {
+                            serde_json::from_str(&json).map_err(|e| {
+                                SqlError::FromSqlConversionFailure(11, Type::Text, Box::new(e))
+                            })
+                        })
+                        .transpose()?,
                     coverage: match r.get(4)? {
                         None => None,
                         Some(observers) => Some(Coverage {
@@ -73,6 +92,7 @@ pub struct BookCounts {
     pub ipv6: u32,
     pub connected: u32,
     pub coverage: Coverage,
+    pub versions: Versions,
 }
 
 pub async fn record_book(
@@ -84,17 +104,20 @@ pub async fn record_book(
     let bucket = time / BOOK_INTERVAL as i64;
     store.try_write_from(generation, move |sql| {
         let c = counts.coverage;
+        let versions = serde_json::to_string(&counts.versions)
+            .map_err(|e| SqlError::ToSqlConversionFailure(Box::new(e)))?;
         sql.prepare("INSERT INTO address_book_counts
                      (bucket, observed, ipv4, ipv6, connected, observers, reporting, known,
-                      reached_v4, reached_v6, shared, matched)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                      reached_v4, reached_v6, shared, matched, versions)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(bucket) DO UPDATE SET observed=excluded.observed, ipv4=excluded.ipv4,
                          ipv6=excluded.ipv6, connected=excluded.connected, observers=excluded.observers,
                          reporting=excluded.reporting, known=excluded.known, reached_v4=excluded.reached_v4,
-                         reached_v6=excluded.reached_v6, shared=excluded.shared, matched=excluded.matched
+                         reached_v6=excluded.reached_v6, shared=excluded.shared, matched=excluded.matched,
+                         versions=excluded.versions
                      WHERE excluded.observed >= observed")?
             .execute(params![bucket, time, counts.ipv4, counts.ipv6, counts.connected,
-                c.observers, c.reporting, c.known, c.reached_v4, c.reached_v6, c.shared, c.matched])?;
+                c.observers, c.reporting, c.known, c.reached_v4, c.reached_v6, c.shared, c.matched, versions])?;
         sql.prepare("DELETE FROM address_book_counts WHERE bucket <=
                      (SELECT MAX(bucket) FROM address_book_counts) - ?1")?.execute([BOOK_LIMIT])?;
         Ok(())
@@ -207,6 +230,10 @@ mod tests {
             shared: 1,
             matched: 2,
         };
+        let versions = |time: u64| Versions {
+            software: [("Bitcoin Core 30.0".into(), 3)].into(),
+            protocol: [(time.to_string(), 3)].into(),
+        };
         let write = |time: u64| {
             record_book(
                 &store,
@@ -217,6 +244,7 @@ mod tests {
                     ipv6: 1,
                     connected: 1,
                     coverage: coverage(),
+                    versions: versions(time),
                 },
             )
         };
@@ -240,6 +268,10 @@ mod tests {
             [BOOK_INTERVAL + 1, end - 1, end]
         );
         assert_eq!(
+            rows.first().unwrap().versions,
+            Some(versions(BOOK_INTERVAL + 1))
+        );
+        assert_eq!(
             rows.last().unwrap(),
             &BookPoint {
                 time: end,
@@ -247,6 +279,7 @@ mod tests {
                 ipv6: 1,
                 connected: 1,
                 coverage: Some(coverage()),
+                versions: Some(versions(end)),
             }
         );
         store.close().await;

@@ -108,6 +108,25 @@ fn software(agent: &str) -> (&'static str, Option<String>) {
     (client, valid.then(|| version.to_owned()))
 }
 
+fn software_label(client: &str, release: Option<&str>) -> String {
+    match release {
+        Some(v) => format!("{client} {v}"),
+        None => client.to_owned(),
+    }
+}
+
+// Keep reports bounded even if every endpoint claims a different version.
+fn ranked_versions(counts: BTreeMap<String, usize>, limit: usize) -> BTreeMap<String, usize> {
+    if counts.len() <= limit {
+        return counts;
+    }
+    let mut ranked: Vec<_> = counts.into_iter().collect();
+    ranked.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let remaining = ranked.drain(limit..).map(|(_, n)| n).sum();
+    ranked.push(("Remaining versions".into(), remaining));
+    ranked.into_iter().collect()
+}
+
 fn session(p: PeerInfo, now: u64) -> Peer {
     let (client, release) = software(&p.subver);
     Peer {
@@ -172,10 +191,7 @@ fn encode(
     };
     let mut versions = BTreeMap::new();
     for p in peers {
-        let label = match &p.release {
-            Some(v) => format!("{} {v}", p.client),
-            None => p.client.to_owned(),
-        };
+        let label = software_label(p.client, p.release.as_deref());
         *versions.entry(label).or_insert(0usize) += 1;
         *summary.clients.entry(p.client).or_default() += 1;
         *summary.networks.entry(p.network).or_default() += 1;
@@ -185,17 +201,7 @@ fn encode(
         }
         summary.v2 += usize::from(p.transport == "v2");
     }
-    // Keep the overview bounded even if every session claims a different release.
-    let mut ranked: Vec<_> = versions.into_iter().collect();
-    ranked.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    for (i, (label, count)) in ranked.into_iter().enumerate() {
-        let key = if i < 6 {
-            label
-        } else {
-            "Remaining versions".to_owned()
-        };
-        *summary.versions.entry(key).or_default() += count;
-    }
+    summary.versions = ranked_versions(versions, 6);
     let pages = peers.len().div_ceil(PAGE).max(1);
     (0..pages)
         .map(|index| {

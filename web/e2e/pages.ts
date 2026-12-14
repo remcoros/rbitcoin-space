@@ -59,6 +59,10 @@ export async function stubAddressBook(page: Page) {
     ipv4: 10542,
     ipv6: 3200,
     connected: 16,
+    versions: {
+      software: { "Bitcoin Core 30.1": 15, "Bitcoin Knots 29.2": 6, Unknown: 2 },
+      protocol: { "70016": 22, "70015": 1 },
+    },
     coverage: {
       observers: 3,
       reporting: 2,
@@ -217,7 +221,7 @@ export const PAGES: SweptPage[] = [
   {
     path: "/regtest/nodes?view=coverage",
     stub: stubAddressBook,
-    ready: (p) => p.getByRole("slider"),
+    ready: (p) => p.locator(".adoption").getByRole("slider"),
   },
   {
     path: "/regtest/nodes?view=address-book",

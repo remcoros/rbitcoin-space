@@ -1,22 +1,39 @@
 //! Independently scheduled, read-only observations of the configured observers.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use engine::history::unix_now;
-use engine::peers::{self, BOOK_INTERVAL, BookCounts, Coverage};
+use engine::peers::{self, BOOK_INTERVAL, BookCounts, Coverage, Versions};
 use engine::store::{Gate, Store};
 use logging::events::{ObservatoryFailed, ObservatoryReady, ObserverStatus};
 use node::rpc::{AddressBook, Limits, Rpc, model::PeerSample};
 use tokio::time::{sleep, timeout};
 
-use super::{DEADLINE, MAX_SESSIONS, next_interval, outbound, rpc_error};
+use super::{DEADLINE, MAX_SESSIONS, next_interval, outbound, ranked_versions, rpc_error};
 use crate::{Network, NetworkContext};
+
+struct Profile {
+    software: String,
+    protocol: String,
+}
+
+impl Profile {
+    // A disagreement in one dimension does not invalidate the other.
+    fn merge(&mut self, other: &Self) {
+        if self.software != other.software {
+            self.software = "Mixed".into();
+        }
+        if self.protocol != other.protocol {
+            self.protocol = "Mixed".into();
+        }
+    }
+}
 
 struct Snapshot {
     book: AddressBook,
-    reached: HashSet<SocketAddr>,
+    reached: HashMap<SocketAddr, Profile>,
 }
 
 impl Snapshot {
@@ -24,10 +41,18 @@ impl Snapshot {
         if rows.len() > MAX_SESSIONS {
             return Err("too_many_sessions");
         }
-        let mut reached = HashSet::new();
+        let mut reached = HashMap::<SocketAddr, Profile>::new();
         for row in rows {
             if let Some(addr) = outbound(row)? {
-                reached.insert(addr);
+                let (client, release) = super::software(&row.peer.subver);
+                let profile = Profile {
+                    software: super::software_label(client, release.as_deref()),
+                    protocol: row.peer.version.to_string(),
+                };
+                reached
+                    .entry(addr)
+                    .and_modify(|old| old.merge(&profile))
+                    .or_insert(profile);
             }
         }
         Ok(Self { book, reached })
@@ -36,21 +61,36 @@ impl Snapshot {
     fn counts(mut self, others: Vec<Self>, observers: u32) -> BookCounts {
         // Capture the primary's figures before taking the union, keeping its history comparable.
         let (ipv4, ipv6) = self.book.counts();
-        let matched = |s: &Self| s.reached.iter().filter(|a| s.book.contains(a)).count() as u32;
+        let matched = |s: &Self| s.reached.keys().filter(|a| s.book.contains(a)).count() as u32;
         let connected = matched(&self);
         let reporting = others.len() as u32 + 1;
         let mut shared = HashSet::new();
         for other in others {
             self.book.merge(other.book);
-            for addr in other.reached {
-                if !self.reached.insert(addr) {
-                    shared.insert(addr);
-                }
+            for (addr, profile) in other.reached {
+                self.reached
+                    .entry(addr)
+                    .and_modify(|old| {
+                        shared.insert(addr);
+                        old.merge(&profile);
+                    })
+                    .or_insert(profile);
             }
         }
         let (v4, v6) = self.book.counts();
-        let reached_v4 = self.reached.iter().filter(|a| a.is_ipv4()).count() as u32;
+        let reached_v4 = self.reached.keys().filter(|a| a.is_ipv4()).count() as u32;
+        let matched = matched(&self);
+        let reached_v6 = self.reached.len() as u32 - reached_v4;
+        let mut versions = Versions::default();
+        for profile in self.reached.into_values() {
+            *versions.software.entry(profile.software).or_default() += 1;
+            *versions.protocol.entry(profile.protocol).or_default() += 1;
+        }
         BookCounts {
+            versions: Versions {
+                software: ranked_versions(versions.software, 8),
+                protocol: ranked_versions(versions.protocol, 8),
+            },
             ipv4,
             ipv6,
             connected,
@@ -59,9 +99,9 @@ impl Snapshot {
                 reporting,
                 known: v4 + v6,
                 reached_v4,
-                reached_v6: self.reached.len() as u32 - reached_v4,
+                reached_v6,
                 shared: shared.len() as u32,
-                matched: matched(&self),
+                matched,
             },
         }
     }
@@ -255,6 +295,7 @@ mod tests {
             assert_eq!(sample(&store, std::future::pending()).await, Err("timeout"));
             let write = sample(&store, async {
                 Ok(BookCounts {
+                    versions: Versions::default(),
                     ipv4: 2,
                     ipv6: 1,
                     connected: 1,
@@ -301,12 +342,17 @@ mod tests {
             }))
             .unwrap()
         };
+        let core = |host, version| {
+            let mut row = peer(host, false, version);
+            row.peer.subver = "/Satoshi:30.1(comment)/".into();
+            row
+        };
         let rows = [
-            peer(1, false, 1),
+            core(1, 1),
             peer(1, false, 1),
             peer(2, true, 1),
             peer(3, false, 0),
-            peer(4, false, 1),
+            core(4, 2),
         ];
         let extra = || {
             let book = serde_json::from_value::<AddressBook>(json!([
@@ -320,7 +366,7 @@ mod tests {
                 "version":1,"transport_protocol_type":"v2","subver":"","conntime":0
             }))
             .unwrap();
-            Snapshot::new(book, &[peer(1, false, 1), peer(5, false, 1), v6]).unwrap()
+            Snapshot::new(book, &[core(1, 1), core(4, 1), peer(5, false, 1), v6]).unwrap()
         };
         let sample = Snapshot::new(book, &rows)
             .unwrap()
@@ -333,10 +379,34 @@ mod tests {
                 known: 5,
                 reached_v4: 3,
                 reached_v6: 1,
-                shared: 3,
+                shared: 4,
                 matched: 3
             }
         );
         assert_eq!((sample.ipv4, sample.ipv6, sample.connected), (3, 0, 1));
+        assert_eq!(
+            serde_json::to_value(sample.versions).unwrap(),
+            json!({"software":{"Mixed":1,"Bitcoin Core 30.1":1,"Unknown":2},
+                   "protocol":{"1":3,"Mixed":1}})
+        );
+    }
+
+    #[test]
+    fn many_versions_keep_the_same_totals_and_bound_the_payload() {
+        let versions = Versions {
+            software: ranked_versions(
+                (0..1000)
+                    .map(|n| (format!("Bitcoin Knots 123.456.{n:03}"), 1))
+                    .collect(),
+                8,
+            ),
+            protocol: ranked_versions(
+                (0..8192).map(|n| ((u32::MAX - n).to_string(), 1)).collect(),
+                8,
+            ),
+        };
+        assert_eq!(versions.protocol.get("Remaining versions"), Some(&8184));
+        assert_eq!(versions.software.len(), 9);
+        assert!(serde_json::to_vec(&versions).unwrap().len() < 1024);
     }
 }

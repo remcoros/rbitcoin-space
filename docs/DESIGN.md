@@ -657,6 +657,8 @@ The [node page](API.md#bitcoin-nodes) names its local vantage point next to the 
 
 The Address book view pairs a single bar split by IPv4 and IPv6 with exact counts, outbound connections in the book and changes over a day and a week. It names the time of the latest reading and warns after 30 minutes without one. The history chart shows the full selected period, with gaps for missing observations and a dot for a single reading. Figures and CSV are available from the first reading.
 
+On Coverage, version adoption pairs a ranked list with the selected group’s share over time. The selected row has a leading line and a tinted background. Each row shows a count and percentage alongside its bar. The chart stacks below the list on smaller screens and uses a fixed 0–100% scale for comparisons.
+
 ### Lightning (not in the prototype)
 
 ```text
