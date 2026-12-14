@@ -131,6 +131,8 @@ pub struct NetworkConfig {
     pub nodes: bool,
     /// Count distinct outbound IP endpoints within each UTC day.
     pub node_history: bool,
+    /// Record aggregate counts from this node's address book.
+    pub observatory: bool,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -500,6 +502,12 @@ impl Config {
                 if n.nodes && data_dir.is_none() {
                     return Err(format!(
                         "{}_NODES_ENABLED needs DATA_DIR",
+                        network.env_prefix()
+                    ));
+                }
+                if n.observatory && data_dir.is_none() {
+                    return Err(format!(
+                        "{}_OBSERVATORY_ENABLED needs DATA_DIR",
                         network.env_prefix()
                     ));
                 }
@@ -937,6 +945,11 @@ fn network_config(
         Some("true") => return Err(format!("{p}_NODES_HISTORY_ENABLED needs {p}_NODES_ENABLED")),
         Some(_) => return Err(format!("{p}_NODES_HISTORY_ENABLED must be true or false")),
     };
+    let observatory = match var(&format!("{p}_OBSERVATORY_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(format!("{p}_OBSERVATORY_ENABLED must be true or false")),
+    };
     let lightning = match var(&format!("{p}_LIGHTNING_ENABLED")).as_deref() {
         None | Some("false") => None,
         Some("true") => Some(lightning_config(network, var)?),
@@ -964,6 +977,7 @@ fn network_config(
         mempool,
         nodes,
         node_history,
+        observatory,
         lightning,
         bark,
         arkade,
@@ -1189,6 +1203,25 @@ mod tests {
         v.pop();
         v.push(("SIGNET_MEMPOOL_ENABLED", "off"));
         assert!(parse(&v).unwrap_err().contains("SIGNET_MEMPOOL_ENABLED"));
+    }
+
+    #[test]
+    fn observatory_collects_without_publishing_peers() {
+        let mut v = signet();
+        assert!(!parse(&v).unwrap().networks[0].observatory);
+        v.push(("SIGNET_OBSERVATORY_ENABLED", "yes"));
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("SIGNET_OBSERVATORY_ENABLED")
+        );
+        v.pop();
+        v.push(("SIGNET_OBSERVATORY_ENABLED", "true"));
+        assert!(parse(&v).unwrap_err().contains("DATA_DIR"));
+        v.push(("DATA_DIR", "data"));
+        let n = &parse(&v).unwrap().networks[0];
+        assert!(n.observatory);
+        assert!(!n.nodes && !n.node_history);
     }
 
     #[test]

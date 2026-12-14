@@ -11,7 +11,10 @@
 //! The password is turned into the `Authorization` header once, in [`Rpc::new`], and that
 //! header is marked sensitive. No field, `Debug` output or error holds it.
 
+mod address_book;
 pub mod model;
+
+pub use address_book::AddressBook;
 
 use std::fmt;
 use std::sync::Arc;
@@ -496,7 +499,7 @@ impl Rpc {
         self.call("getpeerinfo", NO_PARAMS).await
     }
 
-    /// Sessions for the opt-in daily sampler, including the socket used to deduplicate.
+    /// Sessions for the opt-in samplers, including the socket used to deduplicate.
     pub async fn peer_samples(&self) -> Result<Vec<model::PeerSample>, Error> {
         self.call("getpeerinfo", NO_PARAMS).await
     }

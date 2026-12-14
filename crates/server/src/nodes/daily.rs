@@ -60,19 +60,9 @@ impl Window {
         let mut sample = HashMap::new();
         for row in rows {
             let p = &row.peer;
-            if p.inbound
-                || p.version == 0
-                || matches!(p.network.as_str(), "onion" | "cjdns" | "i2p")
-            {
+            let Some(addr) = super::outbound(row)? else {
                 continue;
-            }
-            let addr = row.addr.parse::<SocketAddr>().map_err(|_| "peer_address")?;
-            if addr.port() == 0
-                || row.addr.contains('%')
-                || p.network != if addr.is_ipv4() { "ipv4" } else { "ipv6" }
-            {
-                return Err("peer_address");
-            }
+            };
             sample.insert(addr, software(&p.subver).0);
         }
         let new = sample

@@ -1,10 +1,40 @@
-//! Connection counts from the operator's node. Each five-minute interval keeps its latest sample.
+//! Aggregate observations from the operator's node. Each interval keeps its latest sample.
 use serde::Serialize;
 
 use crate::history::{DAY, MINUTE};
 use crate::store::{self, Sql, params};
 
 const STEP: u64 = 5 * MINUTE;
+
+pub const BOOK_INTERVAL: u64 = 15 * MINUTE;
+
+/// Known IP endpoints, including ones the node may never have connected to.
+pub struct BookCounts {
+    pub ipv4: u32,
+    pub ipv6: u32,
+    pub connected: u32,
+}
+
+pub async fn record_book(
+    store: &store::Store,
+    generation: u64,
+    time: i64,
+    counts: BookCounts,
+) -> Result<(), store::Error> {
+    let bucket = time / BOOK_INTERVAL as i64;
+    let keep = (30 * DAY / BOOK_INTERVAL) as i64;
+    store.try_write_from(generation, move |sql| {
+        sql.prepare("INSERT INTO address_book_counts (bucket, observed, ipv4, ipv6, connected)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(bucket) DO UPDATE SET observed=excluded.observed, ipv4=excluded.ipv4,
+                         ipv6=excluded.ipv6, connected=excluded.connected
+                     WHERE excluded.observed >= observed")?
+            .execute(params![bucket, time, counts.ipv4, counts.ipv6, counts.connected])?;
+        sql.prepare("DELETE FROM address_book_counts WHERE bucket <=
+                     (SELECT MAX(bucket) FROM address_book_counts) - ?1")?.execute([keep])?;
+        Ok(())
+    }).await
+}
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct Count {
@@ -97,6 +127,55 @@ mod tests {
     // The store and all inputs are made in this test.
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[tokio::test]
+    async fn address_book_replaces_only_older_samples_and_expires_whole_intervals() {
+        let dir = std::env::temp_dir().join(format!("address-book-{}", std::process::id()));
+        let store = store::Store::open(&dir, "regtest", store::Options::default()).unwrap();
+        let generation = store.generation();
+        let write = |time: u64| {
+            record_book(
+                &store,
+                generation,
+                time as i64,
+                BookCounts {
+                    ipv4: 2,
+                    ipv6: 1,
+                    connected: 1,
+                },
+            )
+        };
+        let end = 30 * DAY;
+        for time in [
+            0,
+            BOOK_INTERVAL,
+            BOOK_INTERVAL + 1,
+            BOOK_INTERVAL,
+            end - 1,
+            end,
+        ] {
+            write(time).await.unwrap();
+        }
+        store.set_gate(store::Gate::Held);
+        store.set_gate(store::Gate::Open);
+        assert!(matches!(write(end + 1).await, Err(store::Error::Held)));
+        let times = store
+            .write(|sql| {
+                let mut stmt =
+                    sql.prepare("SELECT observed FROM address_book_counts ORDER BY bucket")?;
+                let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            times,
+            [(BOOK_INTERVAL + 1) as i64, (end - 1) as i64, end as i64]
+        );
+        store.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn only_closed_days_appear_and_expire_after_91_days() {
         let dir = std::env::temp_dir().join(format!("peer-days-{}", std::process::id()));

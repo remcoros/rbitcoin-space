@@ -39,6 +39,12 @@ Set `{NET}_NODES_ENABLED=true` to publish the [peer directory and statistics](AP
 
 To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABLED=true` alongside `{NET}_NODES_ENABLED=true`. History defaults to off. It uses the same configured node and adds one read of `getblockchaininfo` per minute. The server keeps the outbound IP addresses and ports it samples in memory to deduplicate them within a UTC day. Only aggregate counts go to disk. Restarting clears the in-progress count. See [what the count measures](API.md#bitcoin-nodes).
 
+### Address book observatory
+
+Set `{NET}_OBSERVATORY_ENABLED=true` to record [address book counts](STORE.md#address_book_counts) for this network. It defaults to off and requires `DATA_DIR`. It runs independently of the mempool and both peer observation switches. Enabling it alone leaves the peer directory and its HTTP route off.
+
+At startup and each UTC quarter hour, the worker reads `getblockchaininfo`, `getnodeaddresses` and `getpeerinfo` from the configured node. It checks that the node reports the expected chain and that relay is not inhibited (`initialblockdownload=false`) before reading the book. It never contacts the listed endpoints. Each worker uses one separate RPC slot, at most 4 MiB per reply and a ten-second deadline for the three reads. Once it submits the counts, it waits for the store to acknowledge the write. Failures retry after 30 seconds, doubling up to 15 minutes. The worker skips held stores. A failure leaves the explorer running and the previous observations intact.
+
 ### Lightning
 
 The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered.

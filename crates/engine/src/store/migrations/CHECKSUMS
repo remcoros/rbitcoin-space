@@ -24,3 +24,4 @@
 0022_lightning_closes_by_height.sql 05a96b93fedaa634
 0023_peer_counts.sql c7e05d125840e001
 0024_peer_days.sql d0993164e6147071
+0025_address_book_counts.sql 51ac7a5a226b0373

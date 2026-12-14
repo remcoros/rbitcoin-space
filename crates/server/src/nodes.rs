@@ -1,7 +1,9 @@
 //! Observations of the configured node's connections. Only counts reach disk.
 mod daily;
+pub(crate) mod observatory;
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -12,7 +14,10 @@ use engine::history::{MINUTE, unix_now};
 use engine::peers::{self, Count};
 use engine::store::{self, Gate};
 use logging::events::{PeerSampleFailed, PeerSampleRecovered};
-use node::rpc::{Error as RpcError, model::PeerInfo};
+use node::rpc::{
+    Error as RpcError,
+    model::{PeerInfo, PeerSample},
+};
 use serde::Serialize;
 
 use crate::{NetworkContext, error::ApiError};
@@ -206,6 +211,33 @@ fn encode(
         .collect()
 }
 
+fn outbound(row: &PeerSample) -> Result<Option<SocketAddr>, &'static str> {
+    let p = &row.peer;
+    if p.inbound || p.version == 0 || matches!(p.network.as_str(), "onion" | "cjdns" | "i2p") {
+        return Ok(None);
+    }
+    let addr = row.addr.parse::<SocketAddr>().map_err(|_| "peer_address")?;
+    if addr.port() == 0
+        || row.addr.contains('%')
+        || p.network != if addr.is_ipv4() { "ipv4" } else { "ipv6" }
+    {
+        return Err("peer_address");
+    }
+    Ok(Some(addr))
+}
+
+fn rpc_error(error: RpcError) -> &'static str {
+    match error {
+        RpcError::Busy => "rpc_busy",
+        RpcError::Timeout => "rpc_timeout",
+        RpcError::Decode(_) => "rpc_decode",
+        RpcError::ResponseTooBig => "rpc_response_too_big",
+        RpcError::Auth => "rpc_auth",
+        RpcError::Rpc { .. } => "rpc_error",
+        _ => "rpc_unavailable",
+    }
+}
+
 async fn sample(
     ctx: &NetworkContext,
     store: &store::Store,
@@ -216,15 +248,6 @@ async fn sample(
     if store.gate() != Gate::Open {
         return Err("held");
     }
-    let rpc_error = |error| match error {
-        RpcError::Busy => "rpc_busy",
-        RpcError::Timeout => "rpc_timeout",
-        RpcError::Decode(_) => "rpc_decode",
-        RpcError::ResponseTooBig => "rpc_response_too_big",
-        RpcError::Auth => "rpc_auth",
-        RpcError::Rpc { .. } => "rpc_error",
-        _ => "rpc_unavailable",
-    };
     let (rows, time) = if let Some(day) = window {
         let status = ctx.rpc.blockchain_info().await.map_err(rpc_error)?;
         if status.chain != ctx.config.network.rpc_chain() || status.initialblockdownload {
@@ -286,13 +309,13 @@ async fn save(
 }
 
 // A late reply may already have crossed the boundary. Recheck UTC after an early wake.
-async fn next_minute(started: u64, mut clock: impl FnMut() -> u64) {
+async fn next_interval(started: u64, interval: u64, mut clock: impl FnMut() -> u64) {
     loop {
         let now = clock();
-        if now / MINUTE != started / MINUTE {
+        if now / interval != started / interval {
             return;
         }
-        tokio::time::sleep(Duration::from_secs(MINUTE - now % MINUTE)).await;
+        tokio::time::sleep(Duration::from_secs(interval - now % interval)).await;
     }
 }
 
@@ -330,7 +353,7 @@ pub(super) async fn run(ctx: Arc<NetworkContext>) {
             }
         }
         if window.is_some() {
-            next_minute(started, unix_now).await;
+            next_interval(started, MINUTE, unix_now).await;
         } else {
             tokio::time::sleep(Duration::from_secs(MINUTE)).await;
         }
@@ -347,10 +370,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn crossed_minute_is_due_now_and_early_wakes_recheck_the_clock() {
         let start = tokio::time::Instant::now();
-        next_minute(59, || 60).await;
+        next_interval(59, MINUTE, || 60).await;
         assert_eq!(start.elapsed(), Duration::ZERO);
         let mut times = [60, 119, 120].into_iter();
-        next_minute(60, || times.next().unwrap()).await;
+        next_interval(60, MINUTE, || times.next().unwrap()).await;
         assert_eq!(start.elapsed(), Duration::from_secs(61));
     }
 

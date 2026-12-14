@@ -384,6 +384,9 @@ impl App {
                     if ctx.config.nodes {
                         tokio::spawn(nodes::run(Arc::clone(&ctx)));
                     }
+                    if ctx.config.observatory {
+                        tokio::spawn(nodes::observatory::run(Arc::clone(&ctx)));
+                    }
                     peers.extend(ctx.lightning.clone());
                     tokio::spawn(health::watch_address_index(Arc::clone(&ctx)));
                     routes

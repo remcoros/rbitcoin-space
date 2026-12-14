@@ -392,6 +392,23 @@ pub struct RpcReachable {
 }
 event!(RpcReachable, "rpc_reachable", Info, keep);
 
+/// Snapshot failure with a fixed label, never an address or RPC message.
+#[derive(Debug, Serialize)]
+pub struct ObservatoryFailed {
+    pub network: &'static str,
+    pub error: &'static str,
+    pub failures: u32,
+}
+event!(ObservatoryFailed, "observatory_failed", Warn);
+
+/// First committed snapshot at startup or after failures.
+#[derive(Debug, Serialize)]
+pub struct ObservatoryReady {
+    pub network: &'static str,
+    pub failures: u32,
+}
+event!(ObservatoryReady, "observatory_ready", Info, keep);
+
 /// The peer directory could not be refreshed. No upstream text is logged.
 #[derive(Debug, Serialize)]
 pub struct PeerSampleFailed {
@@ -2003,6 +2020,15 @@ mod tests {
                 network: n,
                 height: 975_523,
                 failures: 4,
+            }),
+            both(&ObservatoryFailed {
+                network: n,
+                error: "rpc_busy",
+                failures: 2,
+            }),
+            both(&ObservatoryReady {
+                network: n,
+                failures: 3,
             }),
             both(&PeerSampleFailed {
                 network: n,

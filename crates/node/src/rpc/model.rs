@@ -521,7 +521,7 @@ pub struct PeerInfo {
     pub conntime: u64,
 }
 
-/// Only the opt-in daily sampler needs the remote socket. Never log or serialize this row.
+/// Only the opt-in samplers need the remote socket. Never log or serialize this row.
 #[derive(Deserialize)]
 pub struct PeerSample {
     #[serde(flatten)]
