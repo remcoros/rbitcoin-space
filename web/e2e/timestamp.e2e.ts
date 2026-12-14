@@ -308,6 +308,8 @@ test("a digest that is not one says what is wrong with it", async ({ page }) => 
 test("the keyboard reaches both file choosers and opens them", async ({ page }) => {
   await page.goto("/regtest/timestamp");
   const proofChooser = proofInput(page);
+  // Let Playwright enable file chooser interception before Enter can open it.
+  const chooser = page.waitForEvent("filechooser");
   await proofChooser.focus();
   await expect(proofChooser).toBeFocused();
   // The ring is drawn on the button the input sits in.
@@ -316,11 +318,8 @@ test("the keyboard reaches both file choosers and opens them", async ({ page }) 
     .first()
     .evaluate((e) => getComputedStyle(e).outlineStyle);
   expect(ring).toBe("solid");
-  const [chooser] = await Promise.all([
-    page.waitForEvent("filechooser"),
-    page.keyboard.press("Enter"),
-  ]);
-  await chooser.setFiles(fileURLToPath(fixture("pending.ots")));
+  await page.keyboard.press("Enter");
+  await (await chooser).setFiles(fileURLToPath(fixture("pending.ots")));
   await expect(page.getByText("pending.ots")).toBeVisible();
   // Tab goes on to the next control: the button that removes it, then the file's chooser.
   await page.keyboard.press("Tab");

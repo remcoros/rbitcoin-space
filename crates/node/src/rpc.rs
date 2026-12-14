@@ -496,6 +496,11 @@ impl Rpc {
         self.call("getpeerinfo", NO_PARAMS).await
     }
 
+    /// Sessions for the opt-in daily sampler, including the socket used to deduplicate.
+    pub async fn peer_samples(&self) -> Result<Vec<model::PeerSample>, Error> {
+        self.call("getpeerinfo", NO_PARAMS).await
+    }
+
     /// `getnetworkinfo`.
     pub async fn network_info(&self) -> Result<NetworkInfo, Error> {
         self.call("getnetworkinfo", NO_PARAMS).await

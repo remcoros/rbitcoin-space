@@ -36,6 +36,8 @@ for (const c of cases) {
   test(`${c.kind} lands on its page from the "/" shortcut`, async ({ page }) => {
     await page.goto("/regtest/");
     const field = search(page);
+    // The header and its shortcut mount after the font check, which can outlast page load.
+    await expect(field).toBeVisible();
     await page.keyboard.press("/");
     await expect(field).toBeFocused();
     await field.fill(c.query);

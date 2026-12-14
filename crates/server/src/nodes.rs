@@ -1,4 +1,6 @@
 //! Observations of the configured node's connections. Only counts reach disk.
+mod daily;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -17,6 +19,7 @@ use crate::{NetworkContext, error::ApiError};
 
 const PAGE: usize = 25;
 const MAX_SESSIONS: usize = 1024;
+const DEADLINE: u64 = 10;
 
 #[derive(Default)]
 pub(super) struct Snapshots(Mutex<Vec<Bytes>>);
@@ -132,6 +135,8 @@ struct Summary {
     v2: usize,
     ages: [usize; 6],
     history: Vec<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    observation: Option<daily::Report>,
 }
 
 #[derive(Serialize)]
@@ -142,7 +147,12 @@ struct Answer<'a> {
     peers: &'a [Peer],
 }
 
-fn encode(time: u64, peers: &[Peer], history: Vec<Count>) -> Result<Vec<Bytes>, serde_json::Error> {
+fn encode(
+    time: u64,
+    peers: &[Peer],
+    history: Vec<Count>,
+    observation: Option<daily::Report>,
+) -> Result<Vec<Bytes>, serde_json::Error> {
     let mut summary = Summary {
         time,
         total: peers.len(),
@@ -152,6 +162,7 @@ fn encode(time: u64, peers: &[Peer], history: Vec<Count>) -> Result<Vec<Bytes>, 
         v2: 0,
         ages: [0; 6],
         history,
+        observation,
     };
     let mut versions = BTreeMap::new();
     for p in peers {
@@ -195,12 +206,17 @@ fn encode(time: u64, peers: &[Peer], history: Vec<Count>) -> Result<Vec<Bytes>, 
         .collect()
 }
 
-async fn sample(ctx: &NetworkContext, store: &store::Store) -> Result<Vec<Bytes>, &'static str> {
+async fn sample(
+    ctx: &NetworkContext,
+    store: &store::Store,
+    window: &mut Option<daily::Window>,
+    started: u64,
+) -> Result<Vec<Bytes>, &'static str> {
     let generation = store.generation();
     if store.gate() != Gate::Open {
         return Err("held");
     }
-    let rows = ctx.rpc.peer_info().await.map_err(|error| match error {
+    let rpc_error = |error| match error {
         RpcError::Busy => "rpc_busy",
         RpcError::Timeout => "rpc_timeout",
         RpcError::Decode(_) => "rpc_decode",
@@ -208,11 +224,29 @@ async fn sample(ctx: &NetworkContext, store: &store::Store) -> Result<Vec<Bytes>
         RpcError::Auth => "rpc_auth",
         RpcError::Rpc { .. } => "rpc_error",
         _ => "rpc_unavailable",
-    })?;
-    if rows.len() > MAX_SESSIONS {
-        return Err("too_many_sessions");
-    }
-    let time = unix_now();
+    };
+    let (rows, time) = if let Some(day) = window {
+        let status = ctx.rpc.blockchain_info().await.map_err(rpc_error)?;
+        if status.chain != ctx.config.network.rpc_chain() || status.initialblockdownload {
+            return Err("peer_syncing");
+        }
+        let samples = ctx.rpc.peer_samples().await.map_err(rpc_error)?;
+        if samples.len() > MAX_SESSIONS {
+            return Err("too_many_sessions");
+        }
+        let time = unix_now();
+        if time / MINUTE != started / MINUTE || time < started || time - started >= DEADLINE {
+            return Err("peer_late");
+        }
+        day.add(generation, time, &samples)?;
+        (samples.into_iter().map(|row| row.peer).collect(), time)
+    } else {
+        let rows = ctx.rpc.peer_info().await.map_err(rpc_error)?;
+        if rows.len() > MAX_SESSIONS {
+            return Err("too_many_sessions");
+        }
+        (rows, unix_now())
+    };
     let mut peers: Vec<_> = rows
         .into_iter()
         .filter(|p| p.version != 0)
@@ -225,22 +259,58 @@ async fn sample(ctx: &NetworkContext, store: &store::Store) -> Result<Vec<Bytes>
         inbound: inbound as i64,
         outbound: (peers.len() - inbound) as i64,
     };
-    let history = peers::observe(store, generation, point)
+    let history = save(store, generation, point, window.as_mut()).await?;
+    let observation = window.as_ref().map(|day| day.report(history.days));
+    encode(time, &peers, history.counts, observation).map_err(|_| "encode")
+}
+
+async fn save(
+    store: &store::Store,
+    generation: u64,
+    point: Count,
+    window: Option<&mut daily::Window>,
+) -> Result<peers::History, &'static str> {
+    let Some(day) = window else {
+        return peers::observe(store, generation, point, false, None)
+            .await
+            .map_err(|e| e.label());
+    };
+    // A store hold can otherwise keep yesterday's addresses in memory indefinitely.
+    let write = peers::observe(store, generation, point, true, day.pending);
+    let history = tokio::time::timeout(Duration::from_secs(DEADLINE), write)
         .await
+        .map_err(|_| "peer_late")?
         .map_err(|e| e.label())?;
-    encode(time, &peers, history).map_err(|_| "encode")
+    day.pending = None;
+    Ok(history)
+}
+
+// A late reply may already have crossed the boundary. Recheck UTC after an early wake.
+async fn next_minute(started: u64, mut clock: impl FnMut() -> u64) {
+    loop {
+        let now = clock();
+        if now / MINUTE != started / MINUTE {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(MINUTE - now % MINUTE)).await;
+    }
 }
 
 pub(super) async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
     let network = ctx.config.network.name();
     let mut failures = 0u32;
+    let mut window = ctx.config.node_history.then(daily::Window::default);
     loop {
+        if let Some(day) = &mut window {
+            day.expire(table.store.generation(), unix_now());
+        }
         if table.store.gate() != Gate::Open {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        match sample(&ctx, &table.store).await {
+        let started = unix_now();
+        match sample(&ctx, &table.store, &mut window, started).await {
             Ok(pages) => {
                 *ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner) = pages;
                 if failures > 0 {
@@ -259,7 +329,11 @@ pub(super) async fn run(ctx: Arc<NetworkContext>) {
                 }
             }
         }
-        tokio::time::sleep(Duration::from_secs(MINUTE)).await;
+        if window.is_some() {
+            next_minute(started, unix_now).await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(MINUTE)).await;
+        }
     }
 }
 
@@ -270,6 +344,89 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
 
+    #[tokio::test(start_paused = true)]
+    async fn crossed_minute_is_due_now_and_early_wakes_recheck_the_clock() {
+        let start = tokio::time::Instant::now();
+        next_minute(59, || 60).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        let mut times = [60, 119, 120].into_iter();
+        next_minute(60, || times.next().unwrap()).await;
+        assert_eq!(start.elapsed(), Duration::from_secs(61));
+    }
+
+    #[tokio::test]
+    async fn failed_final_write_retries_only_the_daily_totals_after_midnight() {
+        use engine::history::DAY;
+        let dir = std::env::temp_dir().join(format!("peer-retry-{}", std::process::id()));
+        let store = store::Store::open(&dir, "regtest", store::Options::default()).unwrap();
+        let generation = store.generation();
+        let mut window = daily::Window::default();
+        for time in (DAY..2 * DAY).step_by(60) {
+            window.add(generation, time, &[]).unwrap();
+        }
+        let point = |time: u64| Count {
+            time: time as i64,
+            inbound: 0,
+            outbound: 0,
+        };
+        let day = window.pending.unwrap();
+        store.write(|sql| {
+            sql.prepare("CREATE TEMP TRIGGER fail_write BEFORE INSERT ON peer_counts BEGIN SELECT RAISE(ABORT, 'test'); END")?.execute([])?;
+            Ok(())
+        }).await.unwrap();
+        let failed = save(
+            &store,
+            generation,
+            point(2 * DAY - MINUTE),
+            Some(&mut window),
+        )
+        .await;
+        assert!(failed.is_err());
+        store
+            .write(|sql| {
+                sql.prepare("DROP TRIGGER fail_write")?.execute([])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        window.add(generation, 2 * DAY, &[]).unwrap();
+        assert_eq!(window.pending, Some(day));
+        let history = save(&store, generation, point(2 * DAY), Some(&mut window))
+            .await
+            .unwrap();
+        assert_eq!(history.days, [day]);
+        assert_eq!(history.counts.len(), 1);
+        assert_eq!(window.pending, None);
+        store.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_store_hold_cannot_block_daily_expiration() {
+        let dir = std::env::temp_dir().join(format!("peer-hold-{}", std::process::id()));
+        let store = store::Store::open(&dir, "regtest", store::Options::default()).unwrap();
+        let generation = store.generation();
+        store.set_gate(Gate::Held);
+        let point = Count {
+            time: 0,
+            inbound: 0,
+            outbound: 0,
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(MINUTE),
+            save(
+                &store,
+                generation,
+                point,
+                Some(&mut daily::Window::default()),
+            ),
+        )
+        .await;
+        store.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Ok(Err("peer_late"))));
+    }
+
     #[test]
     fn only_known_labels_and_numeric_releases_reach_the_directory() {
         let row = json!({"inbound": true, "version":70016, "addr":"private", "subver":"/Satoshi:29.1.0(private)/Knots:20260101/",
@@ -277,7 +434,7 @@ mod tests {
         let peers: Vec<_> = (0..26)
             .map(|_| session(serde_json::from_value(row.clone()).unwrap(), 300))
             .collect();
-        let pages = encode(300, &peers, vec![]).unwrap();
+        let pages = encode(300, &peers, vec![], None).unwrap();
         let last: Value = serde_json::from_slice(pages.last().unwrap()).unwrap();
         assert_eq!(last["summary"]["clients"]["Bitcoin Knots"], 26);
         assert_eq!(last["summary"]["networks"]["Tor"], 26);
@@ -295,6 +452,6 @@ mod tests {
             ("btcd", Some("0.24.2".into()))
         );
         assert_eq!(software("/btcwire:0.5.0/private:1.0/"), ("Other", None));
-        assert_eq!(encode(300, &[], vec![]).unwrap().len(), 1);
+        assert_eq!(encode(300, &[], vec![], None).unwrap().len(), 1);
     }
 }

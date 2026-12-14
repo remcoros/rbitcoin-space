@@ -37,6 +37,8 @@ A network is enabled when all six of its variables are set, and disabled when no
 
 Set `{NET}_NODES_ENABLED=true` to publish the [peer directory and statistics](API.md#bitcoin-nodes) for this network. The default is `false`. It requires `DATA_DIR` and works with the mempool engine off. Only enable it if you are comfortable sharing the composition of your connections. A rare combination of software, direction and age can make a peer recognizable even without an address.
 
+To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABLED=true` alongside `{NET}_NODES_ENABLED=true`. History defaults to off. It uses the same configured node and adds one read of `getblockchaininfo` per minute. The server keeps the outbound IP addresses and ports it samples in memory to deduplicate them within a UTC day. Only aggregate counts go to disk. Restarting clears the in-progress count. See [what the count measures](API.md#bitcoin-nodes).
+
 ### Lightning
 
 The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered.

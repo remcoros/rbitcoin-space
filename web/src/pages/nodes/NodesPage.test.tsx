@@ -106,3 +106,94 @@ test("refreshes the page still in view when a connection leaves during paginatio
     "/app/nodes?page=1",
   ]);
 });
+
+const day = 86400;
+const today = Math.floor(start / day) * day;
+const observation = {
+  first: today + 60,
+  ipv4: 7,
+  ipv6: 3,
+  hours: [5, ...Array.from({ length: 23 }, () => 0)],
+  clients: { "Bitcoin Core": 8, Other: 2 },
+  days: [
+    { start: today - 91 * day, ipv4: 5, ipv6: 0 },
+    { start: today - 8 * day, ipv4: 0, ipv6: 0 },
+    { start: today - 3 * day, ipv4: 10, ipv6: 10 },
+    { start: today - 2 * day, ipv4: 9, ipv6: 1 },
+    { start: today - day, ipv4: 7, ipv6: 1 },
+  ],
+};
+
+test("keeps a partial window out of daily changes and compares exact UTC dates", async () => {
+  const ask = vi.fn<() => Promise<Response>>(async () =>
+    Response.json({
+      ...sample,
+      summary: { ...sample.summary, time: today + 300, observation },
+    }),
+  );
+  vi.stubGlobal("fetch", ask);
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=network");
+  await waitFor(() => expect(el.querySelector(".nodes__changes")).not.toBeNull());
+  expect(el.querySelector(".nodes__total strong")?.textContent).toBe("10");
+  expect(el.querySelector(".nodes__views a:last-child")?.getAttribute("href")).toBe(
+    "/signet/nodes?view=network",
+  );
+  expect(el.textContent).toContain("Partial day");
+  expect(el.querySelector(".nodes__hours")?.childElementCount).toBe(24);
+  expect(
+    Array.from(el.querySelectorAll(".nodes__changes dd"), (cell) => cell.textContent),
+  ).toStrictEqual(["8", "−2 (−20.0%)", "+8", "—", "+3 (+60.0%)"]);
+  el.querySelector<HTMLButtonElement>(".nodes__range button:last-child")?.click();
+  await waitFor(() =>
+    expect(el.querySelector(".nodes__range button:last-child")?.getAttribute("aria-pressed")).toBe(
+      "true",
+    ),
+  );
+  expect(ask).toHaveBeenCalledOnce();
+});
+
+test("the first valid zero sample is distinct from missing daily history", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      ...sample,
+      summary: {
+        ...sample.summary,
+        time: today,
+        observation: {
+          ...observation,
+          first: today,
+          ipv4: 0,
+          ipv6: 0,
+          clients: {},
+          hours: [1],
+          days: [],
+        },
+      },
+    }),
+  );
+  const el = mount(() => <NodesPage />, "/nodes?view=network");
+  await waitFor(() => expect(el.querySelector(".nodes__total strong")?.textContent).toBe("0"));
+  expect(el.textContent).toContain("No gaps so far");
+  expect(el.textContent).toContain("first full UTC day");
+  expect(el.querySelector(".nodes__changes")).toBeNull();
+});
+
+test("offers figures and CSV with one complete day and lists elapsed hours", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      ...sample,
+      summary: {
+        ...sample.summary,
+        time: today + 3600,
+        observation: { ...observation, days: observation.days.slice(-1) },
+      },
+    }),
+  );
+  const el = mount(() => <NodesPage />, "/nodes?view=network");
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(el.querySelector(".chart__figures")).not.toBeNull();
+  const hours = el.querySelectorAll(".nodes__hourly li");
+  expect(hours).toHaveLength(2);
+  expect(hours[0]?.textContent).toContain("00:00 UTC · 5 of 60 minutes");
+  expect(hours[1]?.textContent).toContain("01:00 UTC · 0 of 60 minutes");
+});

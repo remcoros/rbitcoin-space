@@ -223,3 +223,113 @@
     }
   }
 }
+
+@layer pages {
+  .nodes__views,
+  .nodes__range {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .nodes__views {
+    border-bottom: 1px solid var(--color-line);
+    gap: var(--space-5);
+  }
+  .nodes__views a {
+    min-height: var(--touch);
+    display: inline-flex;
+    align-items: center;
+    font-weight: var(--weight-medium);
+    font-size: var(--text-sm);
+    text-decoration: none;
+    color: var(--color-text-muted);
+    border-bottom: 2px solid transparent;
+  }
+  .nodes__views a[aria-current="page"],
+  .nodes__views a:hover {
+    color: var(--color-text);
+    border-color: var(--color-accent);
+  }
+  .nodes__coverage {
+    min-width: 0;
+  }
+  .nodes__hourly {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-variant-numeric: tabular-nums;
+  }
+  .nodes__hours {
+    display: grid;
+    grid-template-columns: repeat(24, minmax(0, 1fr));
+    gap: clamp(2px, 0.35vw, 6px);
+    height: 2.5rem;
+  }
+  .nodes__hours > span {
+    display: flex;
+    align-items: end;
+    overflow: hidden;
+    border-radius: var(--radius-s);
+    background: var(--color-surface-sunken);
+  }
+  .nodes__hours span span {
+    min-height: 3px;
+    width: 100%;
+    height: var(--share);
+    background: var(--series-1);
+  }
+  .nodes__axis {
+    display: flex;
+    justify-content: space-between;
+    margin-top: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  .nodes__coverage p,
+  .nodes__changes dt {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    margin-bottom: 0;
+  }
+  .nodes__coverage p {
+    margin-top: var(--space-2);
+  }
+  .nodes__changes {
+    display: grid;
+    margin-bottom: var(--space-5);
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--color-line);
+    grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+    gap: var(--space-3);
+  }
+  .nodes__changes dd {
+    margin: var(--space-1) 0 0;
+    font-weight: var(--weight-medium);
+    font-variant-numeric: tabular-nums;
+  }
+  .nodes__range {
+    margin-top: var(--space-3);
+  }
+  @media (max-width: 40em) {
+    .nodes__changes {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+    .nodes__changes > div {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: var(--space-1);
+    }
+    .nodes__changes dd {
+      margin: 0;
+    }
+    .nodes__range button {
+      min-height: var(--touch);
+    }
+  }
+}

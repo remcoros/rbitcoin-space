@@ -129,6 +129,8 @@ pub struct NetworkConfig {
     pub mempool: bool,
     /// Publish anonymous observations of this node's peer sessions.
     pub nodes: bool,
+    /// Count distinct outbound IP endpoints within each UTC day.
+    pub node_history: bool,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -929,6 +931,12 @@ fn network_config(
         Some("true") => true,
         Some(_) => return Err(format!("{p}_NODES_ENABLED must be true or false")),
     };
+    let node_history = match var(&format!("{p}_NODES_HISTORY_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") if nodes => true,
+        Some("true") => return Err(format!("{p}_NODES_HISTORY_ENABLED needs {p}_NODES_ENABLED")),
+        Some(_) => return Err(format!("{p}_NODES_HISTORY_ENABLED must be true or false")),
+    };
     let lightning = match var(&format!("{p}_LIGHTNING_ENABLED")).as_deref() {
         None | Some("false") => None,
         Some("true") => Some(lightning_config(network, var)?),
@@ -955,6 +963,7 @@ fn network_config(
         electrum,
         mempool,
         nodes,
+        node_history,
         lightning,
         bark,
         arkade,
@@ -1193,6 +1202,15 @@ mod tests {
         assert!(parse(&v).unwrap_err().contains("DATA_DIR"));
         v.push(("DATA_DIR", "data"));
         assert!(parse(&v).unwrap().networks[0].nodes);
+        assert!(!parse(&v).unwrap().networks[0].node_history);
+        v.push(("SIGNET_NODES_HISTORY_ENABLED", "true"));
+        assert!(parse(&v).unwrap().networks[0].node_history);
+        v.retain(|(key, _)| *key != "SIGNET_NODES_ENABLED");
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("needs SIGNET_NODES_ENABLED")
+        );
     }
 
     #[test]

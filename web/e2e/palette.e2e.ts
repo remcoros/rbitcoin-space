@@ -22,9 +22,9 @@ const POOLS = [
   { name: "AntPool", slug: "antpool", unique_id: 44 },
 ];
 
-/** Whether the run's browser says it is Apple's (the WebKit profiles do): its shortcut is ⌘K. */
+/** Wait for the header to mount before testing its shortcuts or checking the hint. */
 const onApple = (page: Page) =>
-  page.evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.userAgent));
+  page.locator(".site-header").evaluate(() => /Mac|iPhone|iPad|iPod/.test(navigator.userAgent));
 /** Presses the palette's shortcut as this platform's reader would. */
 async function shortcut(page: Page) {
   await page.keyboard.press((await onApple(page)) ? "Meta+k" : "Control+k");
@@ -841,6 +841,7 @@ test.describe("an open after the palette's files failed to download", () => {
     );
     await page.goto("/regtest/blocks");
     const hint = page.getByRole("button", { name: "Go to", exact: true });
+    await expect(page.getByRole("banner")).toBeVisible();
     test.skip(!(await hint.isVisible()), "the hint shows only where there is room for it");
     await hint.hover();
     await expect.poll(() => refused).toBe(1);

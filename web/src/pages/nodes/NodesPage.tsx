@@ -1,3 +1,6 @@
+import { useSearchParams } from "@solidjs/router";
+import { Link } from "../../components/Link";
+import { formatDay } from "../../components/chart/scale";
 import { createMemo, createSignal, For, lazy, Loading as Pending, onSettled, Show } from "solid-js";
 import { type Column, DataTable } from "../../components/DataTable";
 import { More } from "../../components/More";
@@ -27,7 +30,21 @@ interface Count {
   inbound: number;
   outbound: number;
 }
+interface Endpoints {
+  ipv4: number;
+  ipv6: number;
+}
+interface Day extends Endpoints {
+  start: number;
+}
+interface Observation extends Endpoints {
+  first: number;
+  hours: number[];
+  clients: Record<string, number>;
+  days: Day[];
+}
 interface Summary {
+  observation?: Observation;
   time: number;
   total: number;
   clients: Record<string, number>;
@@ -83,11 +100,14 @@ export default function NodesPage() {
 }
 
 function Observations(props: { network: Network }) {
+  const [search] = useSearchParams();
   const [page, setPage] = createSignal(1);
   const [request, { refetch }] = createRequest(page, (n, signal) =>
     fetchApp<Snapshot>(props.network, `/nodes?page=${n}`, { signal }),
   );
   const now = useNow();
+  const daily = () =>
+    search["view"] === "network" ? request.latest?.summary.observation : undefined;
   onSettled(() => {
     const refresh = () => {
       if (document.hidden || request.loading || isNotFound(request.error)) return;
@@ -108,7 +128,11 @@ function Observations(props: { network: Network }) {
       <header class="nodes__head">
         <div>
           <h1>Bitcoin nodes</h1>
-          <p>Peers connected to this explorer’s node. Each connection counts once.</p>
+          <p>
+            {daily()
+              ? "Distinct outbound IP endpoints sampled by this node. Short connections can be missed."
+              : "Peers connected to this explorer’s node. Each connection counts once."}
+          </p>
         </div>
         <Show when={request.latest}>
           {(data) => <p>Observed {formatUtc(data().summary.time)}</p>}
@@ -144,41 +168,64 @@ function Observations(props: { network: Network }) {
                   Updates delayed. Showing the last successful observation.
                 </p>
               </Show>
-              <Overview summary={data().summary} />
-              <section>
-                <SectionHeader title="Peer directory">Longest connections first</SectionHeader>
-                <DataTable
-                  caption="Current peer connections"
-                  rows={data().peers}
-                  columns={columns}
-                  empty={<Empty title="No connected peers" />}
-                />
-                <Show when={data().pages > 1}>
-                  <Pagination
-                    label="Peer directory pages"
-                    page={data().page}
-                    pageCount={data().pages}
-                    onPage={setPage}
-                  />
-                </Show>
-              </section>
-              <History points={data().summary.history} />
-              <More>
-                <p>
-                  Every minute the server asks its own Bitcoin node for connections that have
-                  reported a protocol version. This measures one node’s view. It cannot tell how
-                  many nodes are reachable worldwide.
-                </p>
-                <p>
-                  Peers report their own software. Satoshi identifies Bitcoin Core here unless it
-                  also reports Knots. The server omits addresses, session identifiers and user agent
-                  comments. Age measures this connection, in whole minutes, since it opened.
-                </p>
-                <p>
-                  The chart keeps the last observation in each five-minute interval for up to a day.
-                  The chart and CSV use the start of each interval. Missing intervals are gaps.
-                </p>
-              </More>
+              <Show when={data().summary.observation}>
+                <nav class="nodes__views" aria-label="Bitcoin node views">
+                  <Link href="/nodes" aria-current={daily() ? "false" : "page"}>
+                    Connected peers
+                  </Link>
+                  <Link href="/nodes?view=network" aria-current={daily() ? "page" : "false"}>
+                    Network
+                  </Link>
+                </nav>
+              </Show>
+              <Show
+                when={daily()}
+                fallback={
+                  <>
+                    <Overview summary={data().summary} />
+                    <section>
+                      <SectionHeader title="Peer directory">
+                        Longest connections first
+                      </SectionHeader>
+                      <DataTable
+                        caption="Current peer connections"
+                        rows={data().peers}
+                        columns={columns}
+                        empty={<Empty title="No connected peers" />}
+                      />
+                      <Show when={data().pages > 1}>
+                        <Pagination
+                          label="Peer directory pages"
+                          page={data().page}
+                          pageCount={data().pages}
+                          onPage={setPage}
+                        />
+                      </Show>
+                    </section>
+                    <History points={data().summary.history} />
+                    <More>
+                      <p>
+                        Every minute the server asks its own Bitcoin node for connections that have
+                        reported a protocol version. This measures one node’s view. It cannot tell
+                        how many nodes are reachable worldwide.
+                      </p>
+                      <p>
+                        Peers report their own software. Satoshi identifies Bitcoin Core here unless
+                        it also reports Knots. The server omits addresses, session identifiers and
+                        user agent comments. Age measures this connection, in whole minutes, since
+                        it opened.
+                      </p>
+                      <p>
+                        The chart keeps the last observation in each five-minute interval for up to
+                        a day. The chart and CSV use the start of each interval. Missing intervals
+                        are gaps.
+                      </p>
+                    </More>
+                  </>
+                }
+              >
+                {(report) => <NetworkView report={report()} time={data().summary.time} />}
+              </Show>
             </>
           )}
         </Show>
@@ -248,6 +295,7 @@ function Overview(props: { summary: Summary }) {
 function Breakdown(props: {
   title: string;
   versions?: Record<string, number>;
+  shareLabel?: string;
   counts: Record<string, number>;
   total: number;
 }) {
@@ -260,7 +308,7 @@ function Breakdown(props: {
   return (
     <section>
       <SectionHeader title={releases() ? "Reported versions" : props.title}>
-        <Show when={props.versions} fallback="Share of peers">
+        <Show when={props.versions} fallback={props.shareLabel ?? "Share of peers"}>
           <button type="button" class="nodes__switch tap" onClick={() => setReleases((v) => !v)}>
             {releases() ? "Group by client" : "Show versions"}
           </button>
@@ -273,7 +321,9 @@ function Breakdown(props: {
             <div class="nodes__rank">
               <span>{name}</span>
               <span class="nodes__bar" aria-hidden="true">
-                <span style={{ "--share": `${share()}%` }} />
+                <Show when={n > 0}>
+                  <span style={{ "--share": `${share()}%` }} />
+                </Show>
               </span>
               <span class="mono">{groupDigits(n)}</span>
               <span class="mono">{share().toFixed(1)}%</span>
@@ -281,6 +331,197 @@ function Breakdown(props: {
           );
         }}
       </For>
+    </section>
+  );
+}
+
+const DAY = 86_400;
+const total = (point: Endpoints) => point.ipv4 + point.ipv6;
+
+const hourly = (hour: number, n: number) =>
+  `${String(hour).padStart(2, "0")}:00 UTC · ${n} of 60 minutes`;
+
+function NetworkView(props: { report: Observation; time: number }) {
+  const count = () => total(props.report);
+  const minutes = () => props.report.hours.reduce((sum, n) => sum + n, 0);
+  const missing = () => Math.floor((props.time % DAY) / 60) + 1 - minutes();
+  return (
+    <>
+      <div class="panel nodes__overview">
+        <div class="nodes__total">
+          <h2>Sampled endpoints</h2>
+          <strong class="num">{groupDigits(count())}</strong>
+          <p>Since {formatUtc(props.report.first, false)}</p>
+        </div>
+        <div class="nodes__coverage">
+          <SectionHeader title="Sampling coverage">{formatDay(props.time)} UTC</SectionHeader>
+          <div class="nodes__hours" aria-hidden="true">
+            <For each={props.report.hours}>
+              {(n, i) => (
+                <span title={hourly(i(), n)}>
+                  <Show when={n > 0}>
+                    <span style={{ "--share": `${(100 * n) / 60}%` }} />
+                  </Show>
+                </span>
+              )}
+            </For>
+          </div>
+          <div class="nodes__axis mono" aria-hidden="true">
+            <span>00</span>
+            <span>06</span>
+            <span>12</span>
+            <span>18</span>
+            <span>24</span>
+          </div>
+          <p>
+            {groupDigits(minutes())} of {groupDigits(1440)} minutes sampled.{" "}
+            {missing() > 0 ? "Partial day. Excluded from daily comparisons." : "No gaps so far."}
+          </p>
+          <More label="Minutes sampled by hour">
+            <ul class="nodes__hourly">
+              <For each={props.report.hours.slice(0, Math.floor((props.time % DAY) / 3600) + 1)}>
+                {(n, i) => <li>{hourly(i(), n)}</li>}
+              </For>
+            </ul>
+          </More>
+        </div>
+      </div>
+      <Show when={count() > 0} fallback={<Empty title="No outbound IP endpoints sampled yet" />}>
+        <div class="nodes__groups">
+          <Breakdown
+            title="Reported clients"
+            counts={props.report.clients}
+            total={count()}
+            shareLabel="Share of endpoints"
+          />
+          <Breakdown
+            title="Network types"
+            counts={{ IPv4: props.report.ipv4, IPv6: props.report.ipv6 }}
+            total={count()}
+            shareLabel="Share of endpoints"
+          />
+        </div>
+      </Show>
+      <DailyHistory days={props.report.days} />
+      <More>
+        <p>
+          Every minute this node checks its outbound Bitcoin connections. Each IP address and port
+          counts once per UTC day, even after a reconnect. Client names come from the last version
+          each endpoint reported.
+        </p>
+        <p>
+          Private networks can appear here. Inbound connections and anonymous networks are excluded.
+          One node’s connections cannot tell us how many Bitcoin nodes are reachable worldwide.
+        </p>
+        <p>
+          The strip shows the fraction of minutes sampled in each hour. A restart clears the current
+          sample. Only days with all 1,440 readings enter the chart. A dash means the comparison day
+          is missing.
+        </p>
+      </More>
+    </>
+  );
+}
+
+function DailyHistory(props: { days: Day[] }) {
+  const [range, setRange] = createSignal(30);
+  const latest = () => props.days.at(-1);
+  const points = createMemo(() =>
+    props.days.filter((p) => p.start > (latest()?.start ?? 0) - range() * DAY),
+  );
+  const totals = createMemo(() => points().map((p) => total(p)));
+  const change = (day: Day, interval: number) => {
+    const base = props.days.find((p) => p.start === day.start - interval * DAY);
+    if (!base) return "—";
+    const delta = total(day) - total(base);
+    const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";
+    const count = sign + groupDigits(Math.abs(delta));
+    if (total(base) === 0) return count;
+    const percent = (100 * Math.abs(delta)) / total(base);
+    if (percent > 0 && percent < 0.05) return `${count} (<0.1%)`;
+    return `${count} (${sign}${percent.toFixed(1)}%)`;
+  };
+  return (
+    <section>
+      <SectionHeader title="Daily endpoints">
+        <Show when={latest()}>
+          {(day) => <>Latest complete day · {formatDay(day().start)} UTC</>}
+        </Show>
+      </SectionHeader>
+      <Show
+        when={latest()}
+        fallback={<p>Daily history starts after the first full UTC day of sampling.</p>}
+      >
+        {(day) => (
+          <>
+            <dl class="nodes__changes">
+              <div>
+                <dt>Endpoints</dt>
+                <dd>{groupDigits(total(day()))}</dd>
+              </div>
+              <For each={[1, 7, 30, 90]}>
+                {(n) => (
+                  <div>
+                    <dt>{n}-day change</dt>
+                    <dd>{change(day(), n)}</dd>
+                  </div>
+                )}
+              </For>
+            </dl>
+            <Show when={points().length === 1}>
+              <p>One complete day in this period. The trend needs two.</p>
+            </Show>
+            <Pending fallback={<Loading label="Loading the chart" />}>
+              <Chart
+                label="Sampled outbound endpoints"
+                view={String(range())}
+                height={220}
+                domain={[day().start - (range() - 1) * DAY, day().start]}
+                x={points().map((p) => p.start)}
+                left={
+                  Math.max(...totals()) < 4
+                    ? { format: groupDigits, domain: [0, 4] }
+                    : { format: groupDigits, zero: true }
+                }
+                gap={DAY}
+                series={[
+                  {
+                    name: "Endpoints",
+                    values: totals(),
+                    draw: "line",
+                    marks: true,
+                    format: groupDigits,
+                  },
+                ]}
+                notes={[
+                  { name: "IPv4", values: points().map((p) => p.ipv4), format: groupDigits },
+                  { name: "IPv6", values: points().map((p) => p.ipv6), format: groupDigits },
+                ]}
+              />
+            </Pending>
+            <Show when={props.days.length > 1}>
+              <div
+                class="nodes__range"
+                role="group"
+                aria-label="Days through the latest complete day"
+              >
+                <For each={[30, 90]}>
+                  {(n) => (
+                    <button
+                      class="btn"
+                      type="button"
+                      aria-pressed={range() === n ? "true" : "false"}
+                      onClick={() => setRange(n)}
+                    >
+                      {n} days
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+          </>
+        )}
+      </Show>
     </section>
   );
 }
