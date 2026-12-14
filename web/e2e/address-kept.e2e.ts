@@ -7,6 +7,11 @@ import { FAILED_POLL_MS, LEDGER_POLL_MS } from "../src/pages/address/ledger";
 
 test.use({ consoleErrorsAllowed: [/status of (404|429|502|503)/] });
 
+// The ledger can render while stubLarge is still reading the mempool response.
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "wait" });
+});
+
 test("a first visit says it is being added up, with real progress, then shows it", async ({
   page,
 }) => {

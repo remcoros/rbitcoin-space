@@ -5,8 +5,8 @@
 // project), and holds the pages showing the mark to the layout rules the sweeps ran without it.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import type { APIRequestContext, Page } from "@playwright/test";
-import { expect, test } from "./fixtures";
+import type { Page } from "@playwright/test";
+import { expect, test, waitForBlockList } from "./fixtures";
 import { layoutFaults } from "./layout";
 import { tablesFit } from "./rows";
 import { smallTargets } from "./targets";
@@ -61,16 +61,6 @@ function marks(page: Page) {
   );
 }
 
-/** Waits until the list the pages read begins with `block`: the server reuses it for a second. */
-async function landed(request: APIRequestContext, block: string) {
-  await expect
-    .poll(async () => {
-      const list = (await (await request.get("/regtest/api/blocks")).json()) as { id: string }[];
-      return list[0]?.id;
-    })
-    .toBe(block);
-}
-
 test("a Stratum V2 block is its pool field's pool, never its miner field's, and is marked", async ({
   page,
   mine,
@@ -81,7 +71,7 @@ test("a Stratum V2 block is its pool field's pool, never its miner field's, and 
   if (pool === undefined || miner === undefined || ordinary === undefined) {
     throw new Error("the harness made three blocks");
   }
-  await landed(page.request, miner.block);
+  await waitForBlockList(page.request, miner.block);
 
   await page.goto(`/regtest/block/${pool.block}`);
   const tag = page.getByRole("definition").filter({ hasText: "Written by the miner" });
@@ -151,7 +141,7 @@ test.describe("on a phone", () => {
       ordinary === undefined
     )
       throw new Error("the harness made four blocks");
-    await landed(page.request, pool.block);
+    await waitForBlockList(page.request, pool.block);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/regtest/blocks");

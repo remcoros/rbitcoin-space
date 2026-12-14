@@ -392,6 +392,23 @@ pub struct RpcReachable {
 }
 event!(RpcReachable, "rpc_reachable", Info, keep);
 
+/// The peer directory could not be refreshed. No upstream text is logged.
+#[derive(Debug, Serialize)]
+pub struct PeerSampleFailed {
+    pub network: &'static str,
+    pub error: &'static str,
+    pub failures: u32,
+}
+event!(PeerSampleFailed, "peer_sample_failed", Warn);
+
+/// The first fresh peer sample after a run of failures.
+#[derive(Debug, Serialize)]
+pub struct PeerSampleRecovered {
+    pub network: &'static str,
+    pub failures: u32,
+}
+event!(PeerSampleRecovered, "peer_sample_recovered", Info, keep);
+
 /// The node answers address and scripthash lookups (`--sh-index`). Written at the first answer
 /// and when it changes; asked at startup and on every Electrum reconnect.
 #[derive(Debug, Serialize)]
@@ -1986,6 +2003,15 @@ mod tests {
                 network: n,
                 height: 975_523,
                 failures: 4,
+            }),
+            both(&PeerSampleFailed {
+                network: n,
+                error: "rpc_decode",
+                failures: 2,
+            }),
+            both(&PeerSampleRecovered {
+                network: n,
+                failures: 3,
             }),
             both(&AddressIndexOn { network: n }),
             both(&AddressIndexOff { network: n }),

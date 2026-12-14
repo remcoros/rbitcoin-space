@@ -300,6 +300,12 @@ impl Pages {
                     "How often this server's recommended fees on {on} were mined in time: each level against its 85% target, what it cost, and what the figures rest on."
                 ),
             },
+            [_, Some("nodes"), None, None] if ctx.config.nodes => Head {
+                title: "Bitcoin nodes".into(),
+                description: format!(
+                    "The peers connected to this explorer's {on} node, their reported software and connections over time."
+                ),
+            },
             [_, Some("lightning"), None, None] => Head {
                 title: "Lightning".into(),
                 description: format!(

@@ -127,6 +127,8 @@ pub struct NetworkConfig {
     /// Whether the mempool tracker and projected blocks run (`{NET}_MEMPOOL_ENABLED`). They poll
     /// the node about once a second.
     pub mempool: bool,
+    /// Publish anonymous observations of this node's peer sessions.
+    pub nodes: bool,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -490,6 +492,12 @@ impl Config {
                 if n.lightning.is_some() && data_dir.is_none() {
                     return Err(format!(
                         "{}_LIGHTNING_ENABLED needs DATA_DIR: the peer keeps its graph and history there",
+                        network.env_prefix()
+                    ));
+                }
+                if n.nodes && data_dir.is_none() {
+                    return Err(format!(
+                        "{}_NODES_ENABLED needs DATA_DIR",
                         network.env_prefix()
                     ));
                 }
@@ -916,6 +924,11 @@ fn network_config(
         Some("false") => false,
         Some(_) => return Err(format!("{p}_MEMPOOL_ENABLED must be true or false")),
     };
+    let nodes = match var(&format!("{p}_NODES_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(format!("{p}_NODES_ENABLED must be true or false")),
+    };
     let lightning = match var(&format!("{p}_LIGHTNING_ENABLED")).as_deref() {
         None | Some("false") => None,
         Some("true") => Some(lightning_config(network, var)?),
@@ -941,6 +954,7 @@ fn network_config(
         esplora,
         electrum,
         mempool,
+        nodes,
         lightning,
         bark,
         arkade,
@@ -1166,6 +1180,19 @@ mod tests {
         v.pop();
         v.push(("SIGNET_MEMPOOL_ENABLED", "off"));
         assert!(parse(&v).unwrap_err().contains("SIGNET_MEMPOOL_ENABLED"));
+    }
+
+    #[test]
+    fn peer_observation_requires_opt_in_and_history_storage() {
+        let mut v = signet();
+        assert!(!parse(&v).unwrap().networks[0].nodes);
+        v.push(("SIGNET_NODES_ENABLED", "yes"));
+        assert!(parse(&v).unwrap_err().contains("SIGNET_NODES_ENABLED"));
+        v.pop();
+        v.push(("SIGNET_NODES_ENABLED", "true"));
+        assert!(parse(&v).unwrap_err().contains("DATA_DIR"));
+        v.push(("DATA_DIR", "data"));
+        assert!(parse(&v).unwrap().networks[0].nodes);
     }
 
     #[test]

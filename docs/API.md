@@ -1286,6 +1286,16 @@ Values and their differences from the reference:
 
 Single requests reached 3 to 11 ms while other builds loaded the machine; the least is the code's own cost. Two changes brought it there. The index keeps both nodes' places for every channel, so a list reads each channel's peer and funding time directly: looking each up by binary search had cost ACINQ's lists 1 to 4.5 ms. And a node's closes are read through `0017`'s partial indexes on closed rows, one per end, instead of through the node indexes, which read every open row too (1.4 to 2 ms for ACINQ, now 0.4). The index with funding times, places and ends builds in 25 to 28 ms, as before.
 
+## Bitcoin nodes
+
+`GET /app/nodes?page=1` reads the latest observations on the selected network. The [operator enables it](CONFIG.md#bitcoin-nodes) separately for each network. It measures connections to that one node. Multiple connections can belong to one machine, and a connected peer need not accept incoming connections.
+
+Once a minute, after the [chain check](STORE.md#chain), the server asks the configured node for `getpeerinfo`. It counts sessions with a nonzero protocol version. It discards a reply over 1,024 sessions in full. On a failed read or [history write](STORE.md#tables) it keeps the previous snapshot with its original time. The server prepares all pages together in memory. A visitor never causes a node call, a connection to a peer or a store read.
+
+- `summary` includes `time` (Unix seconds), `total`, the number using `v2` transport, counts by `clients`, `versions` (six largest groups and a remainder) and `networks`, and six `ages` counts split at 5, 30, 120, 720 and 1,440 whole minutes. A boundary starts the next group. The `history` array gives `time`, `inbound` and `outbound`, oldest first.
+- `peers` lists up to 25 connections, oldest first, each with `client`, `release` (a short numeric version or null), `network`, `transport`, `inbound` and rounded-down `minutes`. The software is self-reported. Only known names and numeric versions leave the server. It omits addresses, identifiers and free text.
+- `page` and `pages` start at one, including an empty directory. Omit the query for the first page. An invalid page returns `400`. A page past the end returns the last page, since connections can change between requests. The route returns `404` when off and `503` before the first successful observation.
+
 ## Decoding
 
 `POST /app/decode`, served once for the whole server (like `/app/config`, never under a network's prefix), says what a pasted payment string is and which network it names. The string is the body, as plain text: in no URL, so in no log line or proxy's access log (the request event names the route only, [`LOGGING.md`](LOGGING.md#rules)). It is trimmed; a `lightning:` (or `lightning://`) prefix and upper case are accepted, as QR codes carry them. Nothing is fetched for it: an LNURL or a Lightning address answers the URL a wallet would ask, and the server never asks it; the page asks it from the visitor's browser ([`FRONTEND.md`](FRONTEND.md#decoder)). The page is `/decode` ([`FRONTEND.md`](FRONTEND.md#routing)).

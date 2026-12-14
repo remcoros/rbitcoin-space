@@ -15,6 +15,7 @@ const NAV = [
   { href: "/blocks", label: "Blocks", match: (p: string) => /^\/blocks?(\/|$)/.test(p) },
   { href: "/mempool", label: "Mempool", match: (p: string) => /^\/(mempool|rbf)(\/|$)/.test(p) },
   { href: "/mining", label: "Mining", match: (p: string) => /^\/mining(\/|$)/.test(p) },
+  { href: "/nodes", label: "Nodes", match: (p: string) => p === "/nodes" },
   { href: "/lightning", label: "Lightning", match: (p: string) => /^\/lightning(\/|$)/.test(p) },
   { href: "/ark", label: "Ark", match: (p: string) => /^\/ark(\/|$)/.test(p) },
 ];
@@ -27,9 +28,11 @@ export function tabs(
   network: Network,
   lightning: readonly Network[] | undefined,
   ark: Partial<Record<Network, string[]>> | undefined,
+  nodes?: readonly Network[],
 ) {
   return NAV.filter(
     (item) =>
+      (item.href !== "/nodes" || nodes?.includes(network) === true) &&
       (item.href !== "/lightning" || (lightning?.includes(network) ?? false)) &&
       (item.href !== "/ark" || (ark?.[network]?.length ?? 0) > 0),
   );
@@ -41,11 +44,13 @@ export function Header(props: {
   ark: Accessor<Partial<Record<Network, string[]>> | undefined>;
   /** The networks with Lightning switched on, from the server. */
   lightning: Accessor<readonly Network[] | undefined>;
+  nodes: Accessor<readonly Network[] | undefined>;
 }) {
   const location = useLocation();
   const isRouting = useIsRouting();
   const page = () => stripNetwork(location.pathname);
-  const nav = () => tabs(networkFromPath(location.pathname), props.lightning(), props.ark());
+  const nav = () =>
+    tabs(networkFromPath(location.pathname), props.lightning(), props.ark(), props.nodes());
   let search: HTMLInputElement | undefined;
   /** The search's text while it has focus: the palette opened from it starts there. */
   const typed = () =>

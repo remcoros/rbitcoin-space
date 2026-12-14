@@ -510,6 +510,17 @@ pub struct SmartFee {
     pub errors: Vec<String>,
 }
 
+/// Public observations from `getpeerinfo`. Never decode addresses, permissions or session IDs.
+#[derive(Deserialize)]
+pub struct PeerInfo {
+    pub inbound: bool,
+    pub network: String,
+    pub transport_protocol_type: String,
+    pub subver: String,
+    pub version: u32,
+    pub conntime: u64,
+}
+
 /// `getnetworkinfo`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct NetworkInfo {

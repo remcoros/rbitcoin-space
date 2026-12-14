@@ -232,6 +232,7 @@ describe("createSearch and Lightning", () => {
         version: "",
         ark: {},
         lightning: on ? [...NETWORKS] : [],
+        nodes: [],
         broadcast: true,
       });
     const app: Get = (_network, path, signal) => {
@@ -358,6 +359,7 @@ describe("createSearch, for a scanned code", () => {
       version: "",
       ark: {},
       lightning: [...NETWORKS],
+      nodes: [],
       broadcast: true,
     });
   const ADDRESS = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";

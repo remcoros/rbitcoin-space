@@ -115,7 +115,10 @@ async fn start(limits: Limits) -> String {
 }
 
 async fn start_with(config: Config) -> String {
-    let app = App::with_routes(&config, probes());
+    start_app(App::with_routes(&config, probes())).await
+}
+
+async fn start_app(app: App) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(app.serve(listener, std::future::pending()));
@@ -225,7 +228,7 @@ async fn backend_info_says_the_version_and_revision_and_nothing_about_the_host()
 
 #[tokio::test]
 async fn app_config_lists_enabled_networks_at_the_root_only() {
-    let addr = start(limits()).await;
+    let addr = start_app(App::new(&config(limits()))).await;
     let r = get_path(&addr, "/app/config").await;
     assert_eq!(r.status, 200, "{r:?}");
     assert!(r.head.contains("content-type: application/json"));
@@ -238,6 +241,8 @@ async fn app_config_lists_enabled_networks_at_the_root_only() {
     // No network has an Ark implementation configured.
     assert_eq!(json["ark"], serde_json::json!({}));
     assert_eq!(json["lightning"], serde_json::json!([]));
+    assert_eq!(json["nodes"], serde_json::json!([]));
+    assert_json_error(&get_path(&addr, "/app/nodes").await, 404, "not found");
     assert_eq!(json["broadcast"], true);
     // MCP is off by default; the docs pages show its actions only where it is on.
     assert_eq!(json["mcp"], false);

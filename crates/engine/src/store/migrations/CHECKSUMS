@@ -22,3 +22,4 @@
 0020_lightning_blocks.sql ef1b71c089090a34
 0021_replacement_outputs.sql a00b75d36c5c6293
 0022_lightning_closes_by_height.sql 05a96b93fedaa634
+0023_peer_counts.sql c7e05d125840e001

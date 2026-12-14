@@ -50,7 +50,7 @@ So the explorer writes every Esplora scripthash, of a public key, of `/api/scrip
 |---|---|---|
 | Esplora REST | `--esplora-listen` | Blocks, transactions, addresses, outspends, broadcast, fee estimates, block listings (`/block/:hash/txs/summary`) |
 | Electrum TCP | `--electrum-listen` | Push: new headers, tracked scripthashes, tracked outpoints |
-| JSON-RPC | `--rpc-listen` | Mempool listing, cluster chunks, block template, block stats, block listings of a block the listing route fails on (`getblock` verbosity 2) |
+| JSON-RPC | `--rpc-listen` | Mempool listing, cluster chunks, block template, block stats, block listings of a block the listing route fails on (`getblock` verbosity 2), optional peer observations (`getpeerinfo`) |
 | Address index | `--sh-index` | Address and scripthash routes. Off by default in rbitcoin; required for address pages |
 
 RPC accepts a Bearer token or a Core-style cookie over HTTP Basic. There is no `--rpcuser` / `--rpcpassword`.

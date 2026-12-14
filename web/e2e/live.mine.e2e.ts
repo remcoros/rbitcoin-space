@@ -7,7 +7,7 @@
 // tests count on the scenario's mempool.
 import type { APIRequestContext, Page, WebSocketRoute } from "@playwright/test";
 import { TOPIC_WAIT_MS } from "../src/lib/replacements";
-import { chain, expect, PROJECTION_LAG_MS, test } from "./fixtures";
+import { chain, expect, PROJECTION_LAG_MS, test, waitForBlockList } from "./fixtures";
 import { block, coinbase, freshAddress, gate, keep, MINER_SCRIPT, pay, spending } from "./regtest";
 
 const MINER = chain.addresses.miner;
@@ -144,6 +144,8 @@ test.describe("home page's block strip", () => {
 
   test("a block found before the page follows shows", async ({ page, rpc, request }) => {
     const tip = await rpc<string>("getbestblockhash");
+    // With the socket held, nothing can correct a cached list from the previous test.
+    await waitForBlockList(request, tip);
     const g = await holdSocket(page);
     await page.goto("/regtest/");
     await expect(newest(page)).toHaveAttribute("data-id", tip);

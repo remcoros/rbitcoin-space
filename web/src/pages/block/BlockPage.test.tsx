@@ -19,6 +19,7 @@ vi.mock(import("../../lib/config"), () => ({
       networks: ["mainnet" as const],
       version: "",
       ark: {},
+      nodes: [],
       broadcast: false,
       ...config,
     }),

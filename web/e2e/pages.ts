@@ -142,6 +142,44 @@ export const PAGES: SweptPage[] = [
   { path: "/regtest/mining", stub: stubRetargets, ready: table },
   { path: "/regtest/mining/pool/unknown", ready: table },
   { path: "/regtest/mempool", ready: (p) => p.getByRole("slider") },
+  {
+    path: "/regtest/nodes",
+    stub: async (page) => {
+      const time = Math.floor(Date.now() / 1000);
+      await page.route("**/regtest/app/nodes?*", (route) =>
+        route.fulfill({
+          json: {
+            page: 1,
+            pages: 1,
+            summary: {
+              time,
+              total: 1,
+              v2: 1,
+              ages: [0, 0, 0, 0, 0, 1],
+              clients: { "Bitcoin Knots": 1 },
+              versions: { "Bitcoin Knots 29.1.0": 1 },
+              networks: { IPv6: 1 },
+              history: [
+                { time: time - 300, inbound: 1, outbound: 1 },
+                { time, inbound: 0, outbound: 1 },
+              ],
+            },
+            peers: [
+              {
+                network: "IPv6",
+                client: "Bitcoin Knots",
+                release: "29.1.0",
+                inbound: false,
+                transport: "v2",
+                minutes: 2879,
+              },
+            ],
+          },
+        }),
+      );
+    },
+    ready: (p) => p.getByRole("slider"),
+  },
   // Regtest's own answer, then mainnet's recorded week: every level with its share and meter.
   { path: "/regtest/fees/score" },
   {

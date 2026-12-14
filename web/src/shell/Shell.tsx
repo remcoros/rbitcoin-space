@@ -108,6 +108,7 @@ export function Shell(props: { children?: JSX.Element }) {
           networks={networks}
           ark={() => config()?.ark}
           lightning={() => config()?.lightning}
+          nodes={() => config()?.nodes}
         />
       </Show>
       <main id="main" class={["site-main", { "site-main--bare": bare() }]} tabindex="-1" ref={main}>

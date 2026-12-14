@@ -33,6 +33,10 @@ A network is enabled when all six of its variables are set, and disabled when no
 
 **Turn it off when you share a node.** With it on, every running server polls its node continuously: on mainnet 120 to 200 MB a minute of RPC answers, measured over a day with 39,000 to 63,000 transactions in the mempool (about 45 tracker cycles a minute, 2.6 to 4.3 MB each, [`DEPLOY.md`](DEPLOY.md#one-day-on-mainnet)), plus an initial sync of about 250 MB and 10 s. Several developers each running a server against the same node multiply that. Leave it on only on the server that serves the mempool, or while you work on it.
 
+### Bitcoin nodes
+
+Set `{NET}_NODES_ENABLED=true` to publish the [peer directory and statistics](API.md#bitcoin-nodes) for this network. The default is `false`. It requires `DATA_DIR` and works with the mempool engine off. Only enable it if you are comfortable sharing the composition of your connections. A rare combination of software, direction and age can make a peer recognizable even without an address.
+
 ### Lightning
 
 The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered.

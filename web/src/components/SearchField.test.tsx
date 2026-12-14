@@ -15,6 +15,7 @@ vi.mock(import("../lib/config"), () => ({
     version: "",
     ark: {},
     lightning: config.lightning,
+    nodes: [],
     broadcast: false,
   }),
 }));

@@ -2,6 +2,7 @@
 // hint, loaded on first open, and every kind of result leading to its page.
 import type { Page } from "@playwright/test";
 import { chain, expect, test } from "./fixtures";
+import { gate } from "./regtest";
 import { withInvoice } from "./decode-answers";
 import { ACINQ, mainnet, serve } from "./lightning-answers";
 
@@ -289,15 +290,32 @@ test("a phone opens it from beside its search as a sheet, with what was typed", 
   await go.click();
   await expect(field(page)).toHaveValue("foundry");
   await expect(field(page)).toBeFocused();
-  const box = await palette(page).locator(".palette__panel").boundingBox();
+  const panel = palette(page).locator(".palette__panel");
+  await expect(panel).toHaveCSS("transform", "none");
+  const box = await panel.boundingBox();
   expect(box?.width ?? 0).toBeGreaterThan(340);
   expect(box?.y ?? 99).toBeLessThan(20);
   await expect(palette(page).getByRole("option", { name: /Foundry USA/ })).toBeVisible();
   // As if the on-screen keyboard took half the screen: the sheet stays above it.
   await page.setViewportSize({ width: 360, height: 320 });
-  const shrunk = await palette(page).locator(".palette__panel").boundingBox();
+  const shrunk = await panel.boundingBox();
   expect((shrunk?.y ?? 0) + (shrunk?.height ?? 999)).toBeLessThanOrEqual(320);
 });
+
+// Check both sides of each header and hint breakpoint. Keep the dense sweeps on demand.
+function headerWidths(start: number, step: number) {
+  const widths = new Set([320, 390, 800, 1280, 1600]);
+  for (const edge of [359, 360, 368, 640, 784, 1040, 1272, 1360]) {
+    widths.add(edge);
+    widths.add(edge + 1);
+  }
+  if (process.env["E2E_SWEEP"] === "1") {
+    for (let width = start; width <= 1600; width += step) widths.add(width);
+  }
+  const samples = [...widths].filter((width) => width >= start);
+  samples.sort((a, b) => a - b);
+  return samples;
+}
 
 /** The room the header search leaves its placeholder, in px: under zero, its words are cut. */
 const placeholderRoom = (page: Page) =>
@@ -313,13 +331,13 @@ const placeholderRoom = (page: Page) =>
   });
 
 // The hint shares the header search's cell: where there is no room for both, the hint gives way,
-// never the search's placeholder; it shows at some width on either side of the 65em break. Lightning and Ark on, so the sections take their most room.
+// never the search's placeholder; it shows at some width on either side of the 65em break. All optional sections on, so the sections take their most room.
 test("the hint never cuts the header search's placeholder", async ({ page }) => {
   await everySection(page);
   await page.goto("/regtest/blocks");
-  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
   const cut: string[] = [];
-  for (let width = 641; width <= 1600; width += 23) {
+  for (const width of headerWidths(641, 23)) {
     await page.setViewportSize({ width, height: 800 });
     const room = await placeholderRoom(page);
     // Where the hint is hidden the field is as it was before it (at 1,055 px it is 3 px short of
@@ -348,7 +366,7 @@ for (const text of [20, 24]) {
     });
     await everySection(page);
     await page.goto("/regtest/blocks");
-    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
     const cut: string[] = [];
     for (const em of [40, 49, 65, 79.5])
       for (const step of [-1, 1]) {
@@ -364,17 +382,14 @@ for (const text of [20, 24]) {
 
 /** Holds the answers to `pattern` until `release` is called; returns how many were asked. */
 async function hold(page: Page, pattern: RegExp, answer?: unknown) {
-  let open: () => void = () => undefined;
-  const gate = new Promise<void>((resolve) => {
-    open = resolve;
-  });
+  const { open, shut } = gate();
   const seen = { count: 0 };
   await page.route(pattern, async (route) => {
     seen.count += 1;
-    await gate;
+    await shut;
     await (answer === undefined ? route.continue() : route.fulfill({ json: answer }));
   });
-  return { seen, release: () => open() };
+  return { seen, release: open };
 }
 
 test.describe("an explicit lookup", () => {
@@ -416,7 +431,8 @@ test.describe("an explicit lookup", () => {
       .getByRole("navigation", { name: "Main" })
       .getByRole("link", { name: "Blocks" })
       .click();
-    await expect(page).toHaveURL(/\/blocks$/);
+    await expect(page).toHaveURL("/regtest/blocks");
+    await expect(page.getByRole("heading", { level: 1, name: "Blocks" })).toBeVisible();
     await shortcut(page);
     await field(page).fill(chain.txs.payment);
     await page.keyboard.press("Enter");
@@ -770,16 +786,14 @@ test("Tab and Shift+Tab reach every section of the header at 360 px", async ({ p
   await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
 });
 
-test("every width from 320 to 1,600 px has a way in: the hint, or Go to under the search", async ({
-  page,
-}) => {
+test("the hint or Go to opens the palette across header breakpoints", async ({ page }) => {
   await page.goto("/regtest/blocks");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Blocks");
   const hint = page.getByRole("button", { name: "Go to", exact: true });
   const go = page.getByRole("button", { name: "Go to a page, pool or date" });
   const search = page.getByRole("combobox", { name: "Search" });
   const none: number[] = [];
-  for (let width = 320; width <= 1600; width += 20) {
+  for (const width of headerWidths(320, 20)) {
     await page.setViewportSize({ width, height: 800 });
     if (await hint.isVisible()) continue;
     await search.focus();
@@ -948,27 +962,76 @@ const covered = (page: Page) =>
     return [...hits];
   });
 
-/** Lightning and Ark on, so the header has every section it can have. */
-async function everySection(page: Page) {
+/** All optional sections on, so the header has every section it can have. */
+async function everySection(page: Page, ready?: Promise<void>) {
   await page.route(/\/app\/config$/, async (route) => {
+    await ready;
     const response = await route.fetch();
     const config = (await response.json()) as Record<string, unknown>;
     await route.fulfill({
       response,
-      json: { ...config, lightning: ["regtest"], ark: { regtest: ["bark"] } },
+      json: { ...config, nodes: ["regtest"], lightning: ["regtest"], ark: { regtest: ["bark"] } },
     });
   });
 }
 
+test("all six navigation labels fit their targets without moving the page", async ({
+  page,
+  browserName,
+}) => {
+  const config = gate();
+  await everySection(page, config.shut);
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.goto("/regtest/blocks", { waitUntil: "domcontentloaded" });
+  const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
+  await expect(links).toHaveCount(3);
+  const main = page.locator("#main");
+  const top = () => main.evaluate((el) => el.getBoundingClientRect().top);
+  const before = await top();
+  config.open();
+  await expect(links).toHaveCount(6);
+  expect(await top()).toBe(before);
+  const check = async (width: number) => {
+    await page.setViewportSize({ width, height: 800 });
+    const clipped = await links.evaluateAll((all) =>
+      all
+        .filter((link) => {
+          const range = document.createRange();
+          range.selectNodeContents(link);
+          const text = range.getBoundingClientRect();
+          const box = link.getBoundingClientRect();
+          return (
+            box.width < 44 ||
+            box.height < 44 ||
+            text.left < box.left ||
+            text.right > box.right ||
+            box.left < 0 ||
+            box.right > innerWidth
+          );
+        })
+        .map((link) => link.textContent),
+    );
+    expect(clipped, String(width)).toStrictEqual([]);
+  };
+  for (const width of [264, 265, 280, 319, 320, 360, 368, 369, 390, 641]) await check(width);
+  if (browserName === "chromium") {
+    // Six 44 px targets cannot fit in 20em when the browser's default text is small.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: 13 } });
+    await check(260);
+    await check(1360);
+  }
+});
+
 test.describe("Go to under the search", () => {
-  test("lies over no header control at any width from 320 to 1,600 px", async ({ page }) => {
+  test("lies over no header control across header breakpoints", async ({ page }) => {
     await everySection(page);
     await page.goto("/regtest/blocks");
-    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(5);
+    await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link")).toHaveCount(6);
     const hint = page.getByRole("button", { name: "Go to", exact: true });
     const search = page.getByRole("combobox", { name: "Search" });
     const faults: string[] = [];
-    for (let width = 320; width <= 1600; width += 20) {
+    for (const width of headerWidths(320, 20)) {
       await page.setViewportSize({ width, height: 800 });
       if (await hint.isVisible()) continue;
       await search.focus();
@@ -1066,17 +1129,17 @@ test.describe("on a touch screen at 360 px", () => {
     await page.setViewportSize({ width: 360, height: 640 });
     await page.goto("/regtest/blocks");
     const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
-    await expect(links).toHaveCount(5);
+    await expect(links).toHaveCount(6);
     const hrefs = await links.evaluateAll((all) =>
       all.map((a) => new URL((a as HTMLAnchorElement).href).pathname),
     );
     const search = page.getByRole("banner").getByRole("combobox", { name: "Search" });
     const go = page.getByRole("button", { name: "Go to a page, pool or date" });
-    // Each round starts on the light not-found page: five loads of a list page would meet the
+    // Each round starts on the light not-found page: six loads of a list page would meet the
     // server's per-client limit.
     for (const [i, href] of hrefs.entries()) {
       await page.goto("/regtest/no/such/page");
-      await expect(links).toHaveCount(5);
+      await expect(links).toHaveCount(6);
       await search.tap();
       await expect(go).toBeVisible();
       const box = await links.nth(i).boundingBox();

@@ -4,6 +4,11 @@ import { tabs } from "./Header";
 const labels = (...args: Parameters<typeof tabs>) => tabs(...args).map((t) => t.label);
 
 describe("tabs", () => {
+  it("offers Nodes only on networks publishing peer observations", () => {
+    expect(labels("signet", [], {}, ["signet"])).toContain("Nodes");
+    expect(labels("mainnet", [], {}, ["signet"])).not.toContain("Nodes");
+  });
+
   it("offers Lightning only on the networks the server has it on", () => {
     expect(labels("testnet4", ["mainnet", "signet"], {})).toStrictEqual([
       "Blocks",

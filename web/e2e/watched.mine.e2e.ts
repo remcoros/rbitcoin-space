@@ -1,6 +1,6 @@
 // Mines on the run's node, so it runs after every other test (the `mines` project). Named to run
 // after the other mining files: home.mine.e2e.ts counts on what address.mine.e2e.ts leaves waiting.
-import { expect, PROJECTION_LAG_MS, test } from "./fixtures";
+import { expect, PROJECTION_LAG_MS, test, waitForBlockList } from "./fixtures";
 import { tablesFit, tapRow } from "./rows";
 
 // A new block's facts are computed on first ask; the page retries a busy answer quietly.
@@ -11,6 +11,9 @@ test("a block the server watched arrive shows its audit, and its match rate in t
   mine,
 }) => {
   const [hash] = await mine(1);
+  if (hash === undefined) throw new Error("the harness did not mine a block");
+  // The block strip can cache the previous tip in the browser before the list page opens.
+  await waitForBlockList(page.request, hash);
   await page.goto(`/regtest/block/${hash}`);
   const audit = page.getByRole("region", { name: "Audit" });
   await expect(audit.getByText("Match rate", { exact: true })).toBeVisible();

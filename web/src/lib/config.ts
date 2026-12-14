@@ -10,6 +10,7 @@ export interface AppConfig {
   ark: Partial<Record<Network, string[]>>;
   /** The networks whose operator switched Lightning on; the Lightning tab shows on these alone. */
   lightning: Network[];
+  nodes: Network[];
   /** Whether the server sends transactions (`BROADCAST_ENABLED`); the broadcast page needs it. */
   broadcast: boolean;
 }
@@ -35,8 +36,16 @@ export function parseConfig(body: unknown): AppConfig | null {
   const ark = parseArk("ark" in body ? body.ark : undefined);
   const lightning = "lightning" in body && Array.isArray(body.lightning) ? body.lightning : [];
   const known = (list: unknown[]) => list.filter((n) => isNetwork(n));
+  const nodes = "nodes" in body && Array.isArray(body.nodes) ? body.nodes : [];
   const broadcast = "broadcast" in body && body.broadcast === true;
-  return { networks: known(networks), version, ark, lightning: known(lightning), broadcast };
+  return {
+    networks: known(networks),
+    version,
+    ark,
+    lightning: known(lightning),
+    nodes: known(nodes),
+    broadcast,
+  };
 }
 
 /**

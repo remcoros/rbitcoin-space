@@ -10,6 +10,7 @@ describe("parseConfig", () => {
       version: "0.6.0",
       ark: {},
       lightning: [],
+      nodes: [],
       broadcast: false,
     });
   });
@@ -22,6 +23,7 @@ describe("parseConfig", () => {
       networks: [],
       version: "",
       ark: {},
+      nodes: [],
       lightning: [],
       broadcast: false,
     });

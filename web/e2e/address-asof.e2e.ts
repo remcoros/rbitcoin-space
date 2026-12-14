@@ -441,6 +441,12 @@ test.describe("in the wide stand-in font", () => {
   });
 });
 
+// The form takes focus on the next frame, which can redirect a fill meant for the header.
+async function openDateField(page: Page) {
+  await page.getByRole("button", { name: "As of a block" }).click();
+  await expect(page.getByLabel("Block height or date")).toBeFocused();
+}
+
 test("a date's lookup still running when the reader moves to another address is dropped", async ({
   page,
 }) => {
@@ -453,7 +459,7 @@ test("a date's lookup still running when the reader moves to another address is 
     },
   );
   await page.goto(`/regtest/address/${chain.addresses.p2tr}`);
-  await page.getByRole("button", { name: "As of a block" }).click();
+  await openDateField(page);
   await page.getByLabel("Block height or date").fill("2026-01-01");
   await page.getByLabel("Block height or date").press("Enter");
   await expect(page.getByRole("button", { name: "Looking up…" })).toBeVisible();
@@ -585,7 +591,7 @@ test("a date's lookup is dropped by any move the reader makes after it, even to 
   });
   const address = chain.addresses.p2tr;
   await page.goto(`/regtest/address/${address.toUpperCase()}`);
-  await page.getByRole("button", { name: "As of a block" }).click();
+  await openDateField(page);
   await page.getByLabel("Block height or date").fill("2026-01-01 17:35");
   // The move below ends the lookup itself, before any answer is let through.
   const dropped = page.waitForEvent("requestfailed", (r) => stamp(new URL(r.url())));
@@ -890,6 +896,7 @@ test("a link followed while a date is looked up is where the reader lands, not t
   });
   await band(page).getByRole("button", { name: "Another block" }).click();
   const field = page.getByLabel("Block height or date");
+  await expect(field).toBeFocused();
   const asked = page.waitForRequest((r) => stamp(new URL(r.url())));
   await field.fill("2026-01-01 17:35");
   await field.press("Enter");
@@ -937,7 +944,7 @@ async function dateAndSearch(page: Page, first: "date" | "search") {
   const search = page.getByRole("search").getByRole("combobox", { name: "Search" });
   const date = async () => {
     if (!(await field.isVisible())) {
-      await page.getByRole("button", { name: "As of a block" }).click();
+      await openDateField(page);
     }
     const asked = page.waitForRequest((r) => stamp(new URL(r.url())));
     await field.fill("2026-01-01 17:35");
@@ -951,7 +958,7 @@ async function dateAndSearch(page: Page, first: "date" | "search") {
     await asked;
   };
   // The field opened before either choice, so the order below is the order of the choices.
-  await page.getByRole("button", { name: "As of a block" }).click();
+  await openDateField(page);
   await (first === "date" ? date() : find());
   await (first === "date" ? find() : date());
   // The older choice's answer comes first, in full, and moves nothing.

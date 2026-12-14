@@ -221,7 +221,8 @@ jobs:
       - run: bun install --frozen-lockfile
         working-directory: web
       # Four workers on the runner's four cores: the tests mostly wait on the page and the node.
-      - run: bun run e2e --workers=4 --reporter=list,junit
+      # Keep the JUnit reports. The runner discards Playwright traces without uploading them.
+      - run: bun run e2e --workers=4 --reporter=list,junit --trace=off
         working-directory: web
         env:
           PLAYWRIGHT_JUNIT_OUTPUT_NAME: ${{ runner.temp }}/e2e-junit.xml

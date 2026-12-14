@@ -491,6 +491,11 @@ impl Rpc {
 
     // Node.
 
+    /// The configured node's sessions, including connections still negotiating.
+    pub async fn peer_info(&self) -> Result<Vec<model::PeerInfo>, Error> {
+        self.call("getpeerinfo", NO_PARAMS).await
+    }
+
     /// `getnetworkinfo`.
     pub async fn network_info(&self) -> Result<NetworkInfo, Error> {
         self.call("getnetworkinfo", NO_PARAMS).await
