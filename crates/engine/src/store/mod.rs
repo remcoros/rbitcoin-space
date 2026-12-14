@@ -110,6 +110,7 @@ pub enum Read {
     LightningFunding,
     /// The rows that show which chain a file from before `chain` was written for.
     Chain,
+    AddressBook,
     /// The address ledger's totals, rows and chart.
     Ledger,
 }
@@ -133,6 +134,7 @@ impl Read {
             Self::LightningIndex => "lightning_index",
             Self::LightningFunding => "lightning_funding",
             Self::Chain => "chain",
+            Self::AddressBook => "address_book",
             Self::Ledger => "ledger",
         }
     }

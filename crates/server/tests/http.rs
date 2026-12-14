@@ -227,6 +227,83 @@ async fn backend_info_says_the_version_and_revision_and_nothing_about_the_host()
 }
 
 #[tokio::test]
+async fn address_book_reports_survive_a_restart_with_the_node_offline() {
+    let mut c = config(limits());
+    let dir = c.web_dir.take().unwrap().join("data");
+    c.data_dir = Some(dir.clone());
+    c.networks.retain(|n| n.network.name() == "signet");
+    c.networks[0].observatory = true;
+    c.networks[0].nodes = true;
+    c.networks[0].mempool = false;
+    let opts = engine::store::Options {
+        genesis: Some(rbitcoin_space::blocks::genesis(c.networks[0].network)),
+        ..engine::store::Options::default()
+    };
+    let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
+    store.set_gate(engine::store::Gate::Open);
+    let counts = engine::peers::BookCounts {
+        ipv4: 5,
+        ipv6: 2,
+        connected: 1,
+    };
+    engine::peers::record_book(&store, store.generation(), 900, counts)
+        .await
+        .unwrap();
+    store.close().await;
+
+    let addr = start_app(App::new(&c)).await;
+    let report = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let r = get_path(&addr, "/signet/app/nodes/address-book").await;
+            if r.status != 503 {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.status, 200);
+    assert_eq!(report.header("cache-control"), Some("no-store"));
+    let data: serde_json::Value = serde_json::from_str(&report.body).unwrap();
+    assert_eq!(
+        data["points"],
+        serde_json::json!([{"time":900,"ipv4":5,"ipv6":2,"connected":1}])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn address_book_reports_require_collection_and_publication_on_the_same_network() {
+    let mut c = config(limits());
+    c.networks[0].observatory = true;
+    c.networks[1].nodes = true;
+    c.networks[2].nodes = true;
+    c.networks[2].observatory = true;
+    let addr = start_app(App::new(&c)).await;
+    let config: serde_json::Value =
+        serde_json::from_str(&get_path(&addr, "/app/config").await.body).unwrap();
+    assert_eq!(config["observatory"], serde_json::json!(["testnet4"]));
+    for prefix in ["", "/signet", "/testnet5"] {
+        let path = format!("{prefix}/app/nodes/address-book");
+        assert_json_error(&get_path(&addr, &path).await, 404, "not found");
+    }
+    let base = "/testnet4/app/nodes/address-book";
+    assert_json_error(
+        &get_path(&addr, base).await,
+        503,
+        "address book unavailable",
+    );
+    for invalid in ["period=1h", "period=7d&period=24h", "page=1"] {
+        assert_json_error(
+            &get_path(&addr, &format!("{base}?{invalid}")).await,
+            400,
+            "invalid period",
+        );
+    }
+}
+
+#[tokio::test]
 async fn app_config_lists_enabled_networks_at_the_root_only() {
     let addr = start_app(App::new(&config(limits()))).await;
     let r = get_path(&addr, "/app/config").await;

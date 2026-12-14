@@ -1,6 +1,7 @@
 //! Observations of the configured node's connections. Only counts reach disk.
 mod daily;
 pub(crate) mod observatory;
+pub(crate) mod reports;
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;

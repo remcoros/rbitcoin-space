@@ -7,6 +7,38 @@ use crate::store::{self, Sql, params};
 const STEP: u64 = 5 * MINUTE;
 
 pub const BOOK_INTERVAL: u64 = 15 * MINUTE;
+const BOOK_LIMIT: i64 = (30 * DAY / BOOK_INTERVAL) as i64;
+
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct BookPoint {
+    pub time: u64,
+    pub ipv4: u32,
+    pub ipv6: u32,
+    pub connected: u32,
+}
+
+/// The observer prepares all report periods from one bounded, committed snapshot.
+pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store::Error> {
+    store
+        .read(store::Read::AddressBook, move |sql| {
+            let mut stmt = sql.prepare(
+                "SELECT observed, ipv4, ipv6, connected FROM address_book_counts
+                 WHERE observed >= 0 ORDER BY bucket DESC LIMIT ?1",
+            )?;
+            let rows = stmt.query_map([BOOK_LIMIT], |r| {
+                Ok(BookPoint {
+                    time: r.get::<_, i64>(0)? as u64,
+                    ipv4: r.get(1)?,
+                    ipv6: r.get(2)?,
+                    connected: r.get(3)?,
+                })
+            })?;
+            let mut points = rows.collect::<Result<Vec<_>, _>>()?;
+            points.reverse();
+            Ok(points)
+        })
+        .await
+}
 
 /// Known IP endpoints, including ones the node may never have connected to.
 pub struct BookCounts {
@@ -22,7 +54,6 @@ pub async fn record_book(
     counts: BookCounts,
 ) -> Result<(), store::Error> {
     let bucket = time / BOOK_INTERVAL as i64;
-    let keep = (30 * DAY / BOOK_INTERVAL) as i64;
     store.try_write_from(generation, move |sql| {
         sql.prepare("INSERT INTO address_book_counts (bucket, observed, ipv4, ipv6, connected)
                      VALUES (?1, ?2, ?3, ?4, ?5)
@@ -31,7 +62,7 @@ pub async fn record_book(
                      WHERE excluded.observed >= observed")?
             .execute(params![bucket, time, counts.ipv4, counts.ipv6, counts.connected])?;
         sql.prepare("DELETE FROM address_book_counts WHERE bucket <=
-                     (SELECT MAX(bucket) FROM address_book_counts) - ?1")?.execute([keep])?;
+                     (SELECT MAX(bucket) FROM address_book_counts) - ?1")?.execute([BOOK_LIMIT])?;
         Ok(())
     }).await
 }
@@ -159,18 +190,19 @@ mod tests {
         store.set_gate(store::Gate::Held);
         store.set_gate(store::Gate::Open);
         assert!(matches!(write(end + 1).await, Err(store::Error::Held)));
-        let times = store
-            .write(|sql| {
-                let mut stmt =
-                    sql.prepare("SELECT observed FROM address_book_counts ORDER BY bucket")?;
-                let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?)
-            })
-            .await
-            .unwrap();
+        let rows = book_history(&store).await.unwrap();
         assert_eq!(
-            times,
-            [(BOOK_INTERVAL + 1) as i64, (end - 1) as i64, end as i64]
+            rows.iter().map(|p| p.time).collect::<Vec<_>>(),
+            [BOOK_INTERVAL + 1, end - 1, end]
+        );
+        assert_eq!(
+            rows.last().unwrap(),
+            &BookPoint {
+                time: end,
+                ipv4: 2,
+                ipv6: 1,
+                connected: 1
+            }
         );
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();

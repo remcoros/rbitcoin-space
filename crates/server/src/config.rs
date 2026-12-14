@@ -131,7 +131,7 @@ pub struct NetworkConfig {
     pub nodes: bool,
     /// Count distinct outbound IP endpoints within each UTC day.
     pub node_history: bool,
-    /// Record aggregate counts from this node's address book.
+    /// Record aggregate address book counts and publish them if nodes is enabled.
     pub observatory: bool,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
@@ -139,6 +139,12 @@ pub struct NetworkConfig {
     pub bark: Option<bark::Endpoint>,
     /// The Arkade server whose indexer the VTXO page asks, when `{NET}_ARKADE_URL` is set.
     pub arkade: Option<arkade::Endpoint>,
+}
+
+impl NetworkConfig {
+    pub(crate) fn publishes_book(&self) -> bool {
+        self.nodes && self.observatory
+    }
 }
 
 /// The network's Lightning gossip peer (docs/LIGHTNING.md). Its files live in

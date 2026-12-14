@@ -105,6 +105,9 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
         let result = sample(&table.store, read(&rpc, ctx.config.network)).await;
         match result {
             Ok(observed) => {
+                if ctx.config.publishes_book() {
+                    ctx.books.committed();
+                }
                 if first || failures > 0 {
                     logging::emit(&ObservatoryReady { network, failures });
                     first = false;
