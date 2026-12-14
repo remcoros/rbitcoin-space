@@ -52,6 +52,26 @@ async function replacements(page: Page) {
   await page.route(/\/regtest\/api\/v1\/replacements$/, (route) => route.fulfill({ json: all }));
 }
 
+export async function stubAddressBook(page: Page) {
+  const time = Math.floor(Date.now() / 900_000) * 900;
+  const point = { time, ipv4: 10542, ipv6: 3200, connected: 16 };
+  await page.route("**/regtest/app/nodes?*", (route) =>
+    route.fulfill({ status: 503, json: { error: "peer observations unavailable" } }),
+  );
+  await page.route("**/regtest/app/nodes/address-book?*", (route) =>
+    route.fulfill({
+      json: {
+        from: time - 95 * 900,
+        expected: 96,
+        interval: 900,
+        points: [{ ...point, time: time - 900, ipv4: 10540 }, point],
+        day_ago: { ...point, time: time - 86400, ipv4: 10200 },
+        week_ago: null,
+      },
+    }),
+  );
+}
+
 const table = (page: Page) => page.getByRole("table").first();
 const outputs = (page: Page) => page.getByRole("list", { name: "Outputs" });
 const balance = (page: Page) => page.getByRole("button", { name: /^Copy the exact balance/ });
@@ -178,6 +198,11 @@ export const PAGES: SweptPage[] = [
         }),
       );
     },
+    ready: (p) => p.getByRole("slider"),
+  },
+  {
+    path: "/regtest/nodes?view=address-book",
+    stub: stubAddressBook,
     ready: (p) => p.getByRole("slider"),
   },
   // Regtest's own answer, then mainnet's recorded week: every level with its share and meter.

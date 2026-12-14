@@ -655,6 +655,8 @@ How often this server's recommended fees … were mined in time, against an 85% 
 
 The [node page](API.md#bitcoin-nodes) names its local vantage point next to the title. The count and age distribution share one panel. The six age groups have equal space and a common zero baseline, with horizontal bars on phones. Software and network shares use all current sessions. The directory shows one row per connection without identifiers. The history chart labels five-minute intervals by their start in UTC. After three minutes without an update the last observation stays visible with a warning.
 
+The Address book view pairs a single bar split by IPv4 and IPv6 with exact counts, outbound connections in the book and changes over a day and a week. It names the time of the latest reading and warns after 30 minutes without one. The history chart shows the full selected period, with gaps for missing observations and a dot for a single reading. Figures and CSV are available from the first reading.
+
 ### Lightning (not in the prototype)
 
 ```text

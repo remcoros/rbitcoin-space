@@ -68,12 +68,23 @@ test.describe("transaction page", () => {
   }) => {
     const txid = await pay(rpc, freshAddress(), 50_000n);
     const g = await holdSocket(page);
-    await page.goto(`/regtest/tx/${txid}`);
-    await expect(badge(page)).toHaveText("Unconfirmed");
-    await block(rpc, MINER, [txid]);
-    // Left before anyone followed it: the topic's first word is `unknown`.
-    await leftMempool(request, txid);
-    g.open();
+    // A tip change during a strip history read returns 503. Let it read after indexing.
+    await page.route(/\/regtest\/api\/v1\/blocks\/\d+$/, async (route) => {
+      await g.shut;
+      await route.continue();
+    });
+    try {
+      await page.goto(`/regtest/tx/${txid}`);
+      await expect(badge(page)).toHaveText("Unconfirmed");
+      const hash = await block(rpc, MINER, [txid]);
+      await expect
+        .poll(async () => (await request.get(`/regtest/api/v1/block/${hash}`)).status(), SERVER)
+        .toBe(200);
+      // Left before anyone followed it: the topic's first word is `unknown`.
+      await leftMempool(request, txid);
+    } finally {
+      g.open();
+    }
     await expect(badge(page)).toHaveText("Confirmed");
   });
 

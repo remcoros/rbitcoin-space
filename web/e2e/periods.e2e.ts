@@ -7,6 +7,8 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { mainnet, recorded, serve } from "./lightning-answers";
+import { stubAddressBook } from "./pages";
+import { gate } from "./regtest";
 
 /** A day of the network's ten-minute samples with three missing: the overview's longest note. */
 function gappyDay() {
@@ -125,3 +127,33 @@ for (const { path, charts } of PAGES) {
     expect(found).toStrictEqual([]);
   });
 }
+
+test("late Network discovery leaves the address book and period links in place", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 280, height: 900 });
+  await stubAddressBook(page);
+  const peers = gate();
+  await page.route("**/regtest/app/nodes?*", async (route) => {
+    await peers.shut;
+    await route.fulfill({ json: { summary: { observation: {} }, page: 1, pages: 1, peers: [] } });
+  });
+  const positions = () =>
+    page.locator(".nodes__views [aria-current=page], .periods").evaluateAll((els) =>
+      els.map((el) => {
+        const { x, y } = el.getBoundingClientRect();
+        return [x, y];
+      }),
+    );
+  try {
+    await page.goto("/regtest/nodes?view=address-book");
+    await expect(page.getByRole("slider")).toBeVisible();
+    const before = await positions();
+    expect(before).toHaveLength(2);
+    peers.open();
+    await expect(page.locator(".nodes__views a[href$='view=network']")).toBeVisible();
+    expect(await positions()).toStrictEqual(before);
+  } finally {
+    peers.open();
+  }
+});

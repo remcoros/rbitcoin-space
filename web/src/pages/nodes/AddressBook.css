@@ -1,0 +1,100 @@
+@layer pages {
+  .book__pending {
+    min-height: 36rem;
+  }
+  .book__snapshot {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr);
+    align-items: center;
+    gap: var(--space-6);
+    font-variant-numeric: tabular-nums;
+  }
+  .book__snapshot strong {
+    font-size: var(--text-3xl);
+    line-height: var(--leading-tight);
+    letter-spacing: var(--tracking-tight);
+  }
+  .book__split {
+    display: flex;
+    gap: 2px;
+    height: 1rem;
+    margin-block: var(--space-3) var(--space-2);
+    border-radius: var(--radius-s);
+    overflow: hidden;
+    background: var(--color-surface-sunken);
+  }
+  .book__split span {
+    flex: var(--count);
+    min-width: 2px;
+    background: var(--series-1);
+  }
+  .book__split .book__v6 {
+    background: var(--series-2);
+  }
+  .book__key,
+  .book__snapshot dl > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+  }
+  .book__key span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .book__key span::before {
+    content: "";
+    height: 0.625rem;
+    width: 0.625rem;
+    border-radius: var(--radius-s);
+    background: var(--series-1);
+  }
+  .book__key span:last-child::before {
+    background: var(--series-2);
+  }
+  .book__snapshot dl {
+    margin: 0;
+    border-inline-start: 1px solid var(--color-line);
+    padding-inline-start: var(--space-6);
+  }
+  .book__snapshot dl > div {
+    padding-block: var(--space-2);
+  }
+  .book__snapshot dl > div + div {
+    border-top: 1px solid var(--color-line);
+  }
+  .book__snapshot dd,
+  .book__key b {
+    margin: 0;
+    color: var(--color-text);
+    font-weight: var(--weight-medium);
+  }
+  .book__history .section__meta {
+    min-width: 0;
+  }
+  .book__history .periods__item {
+    margin-block: 0;
+  }
+  .book__history > p {
+    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+    margin: var(--space-3) 0 0;
+  }
+  .book__history .state--loading {
+    min-height: 21rem;
+  }
+  @media (max-width: 48em) {
+    .book__snapshot {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-3);
+    }
+    .book__snapshot dl {
+      padding: 0;
+      border: none;
+    }
+  }
+}

@@ -2,6 +2,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { mount, waitFor } from "../../components/test-utils";
 import NodesPage from "./NodesPage";
 
+vi.mock(import("../../lib/config"), () => ({
+  loadConfig: async () => null,
+}));
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

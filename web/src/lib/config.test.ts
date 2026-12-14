@@ -11,6 +11,7 @@ describe("parseConfig", () => {
       ark: {},
       lightning: [],
       nodes: [],
+      observatory: [],
       broadcast: false,
     });
   });
@@ -24,6 +25,7 @@ describe("parseConfig", () => {
       version: "",
       ark: {},
       nodes: [],
+      observatory: [],
       lightning: [],
       broadcast: false,
     });
@@ -48,6 +50,14 @@ describe("parseConfig", () => {
       signet: ["bark", "arkade"],
       mainnet: ["arkade"],
     });
+  });
+
+  it("keeps only known networks for address book reports", () => {
+    const networks = ["signet"];
+    expect(
+      parseConfig({ networks, observatory: ["signet", "liquid", 1] })?.observatory,
+    ).toStrictEqual(networks);
+    expect(parseConfig({ networks, observatory: true })?.observatory).toStrictEqual([]);
   });
 
   it("keeps the known networks with Lightning on", () => {

@@ -12,6 +12,9 @@ import { useNow } from "../../lib/clock";
 import { formatInterval, formatUtc, groupDigits } from "../../lib/format";
 import type { Network } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
+import { loadConfig } from "../../lib/config";
+import { AddressBook } from "./AddressBook";
+import { endpointChange } from "./endpoints";
 import "./NodesPage.css";
 
 const Chart = lazy(() => import("../../components/chart/Chart"));
@@ -101,16 +104,21 @@ export default function NodesPage() {
 
 function Observations(props: { network: Network }) {
   const [search] = useSearchParams();
+  const [config] = createRequest(() => true, loadConfig);
+  const offersBook = () => config.latest?.observatory?.includes(props.network) === true;
+  const book = () => search["view"] === "address-book";
   const [page, setPage] = createSignal(1);
-  const [request, { refetch }] = createRequest(page, (n, signal) =>
-    fetchApp<Snapshot>(props.network, `/nodes?page=${n}`, { signal }),
+  // A direct address book visit needs one peer snapshot to discover the Network tab.
+  const [request, { refetch }] = createRequest(
+    () => [page(), book()] as const,
+    ([n, once], signal) => fetchApp<Snapshot>(props.network, `/nodes?page=${n}`, { signal, once }),
   );
   const now = useNow();
   const daily = () =>
     search["view"] === "network" ? request.latest?.summary.observation : undefined;
   onSettled(() => {
     const refresh = () => {
-      if (document.hidden || request.loading || isNotFound(request.error)) return;
+      if (book() || document.hidden || request.loading || isNotFound(request.error)) return;
       // The server may have clamped a page that disappeared between observations.
       const shown = request.latest?.page;
       if (request.state === "ready" && shown !== undefined && shown !== page()) setPage(shown);
@@ -129,21 +137,54 @@ function Observations(props: { network: Network }) {
         <div>
           <h1>Bitcoin nodes</h1>
           <p>
-            {daily()
-              ? "Distinct outbound IP endpoints sampled by this node. Short connections can be missed."
-              : "Peers connected to this explorer’s node. Each connection counts once."}
+            {book()
+              ? "IP addresses and ports known to this node. Some may be unreachable."
+              : daily()
+                ? "Distinct outbound IP endpoints sampled by this node. Short connections can be missed."
+                : "Peers connected to this explorer’s node. Each connection counts once."}
           </p>
         </div>
-        <Show when={request.latest}>
+        <Show when={!book() && request.latest}>
           {(data) => <p>Observed {formatUtc(data().summary.time)}</p>}
         </Show>
       </header>
+      <Show when={offersBook() || book() || request.latest?.summary.observation !== undefined}>
+        <nav class="nodes__views" aria-label="Bitcoin node views">
+          <Link href="/nodes" aria-current={!daily() && !book() ? "page" : "false"}>
+            Connected peers
+          </Link>
+          <Show when={offersBook() || book()}>
+            <Link href="/nodes?view=address-book" aria-current={book() ? "page" : "false"}>
+              Address book
+            </Link>
+          </Show>
+          <Show
+            when={request.latest?.summary.observation}
+            fallback={
+              <Show when={book()}>
+                <span aria-hidden="true">Network</span>
+              </Show>
+            }
+          >
+            <Link href="/nodes?view=network" aria-current={daily() ? "page" : "false"}>
+              Network
+            </Link>
+          </Show>
+        </nav>
+      </Show>
       <Show
-        when={!isNotFound(request.error)}
+        when={!book() && !isNotFound(request.error)}
         fallback={
-          <Empty title="Peer observations are off">
-            This server does not publish connections on this network.
-          </Empty>
+          <Show
+            when={book()}
+            fallback={
+              <Empty title="Peer observations are off">
+                This server does not publish connections on this network.
+              </Empty>
+            }
+          >
+            <AddressBook network={props.network} />
+          </Show>
         }
       >
         <Show when={request.state === "errored"}>
@@ -167,16 +208,6 @@ function Observations(props: { network: Network }) {
                 <p class="nodes__stale" role="status">
                   Updates delayed. Showing the last successful observation.
                 </p>
-              </Show>
-              <Show when={data().summary.observation}>
-                <nav class="nodes__views" aria-label="Bitcoin node views">
-                  <Link href="/nodes" aria-current={daily() ? "false" : "page"}>
-                    Connected peers
-                  </Link>
-                  <Link href="/nodes?view=network" aria-current={daily() ? "page" : "false"}>
-                    Network
-                  </Link>
-                </nav>
               </Show>
               <Show
                 when={daily()}
@@ -433,13 +464,7 @@ function DailyHistory(props: { days: Day[] }) {
   const change = (day: Day, interval: number) => {
     const base = props.days.find((p) => p.start === day.start - interval * DAY);
     if (!base) return "—";
-    const delta = total(day) - total(base);
-    const sign = delta > 0 ? "+" : delta < 0 ? "−" : "";
-    const count = sign + groupDigits(Math.abs(delta));
-    if (total(base) === 0) return count;
-    const percent = (100 * Math.abs(delta)) / total(base);
-    if (percent > 0 && percent < 0.05) return `${count} (<0.1%)`;
-    return `${count} (${sign}${percent.toFixed(1)}%)`;
+    return endpointChange(total(day), total(base));
   };
   return (
     <section>

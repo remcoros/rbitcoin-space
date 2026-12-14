@@ -1,0 +1,177 @@
+import { afterEach, expect, test, vi } from "vitest";
+import { mount, waitFor } from "../../components/test-utils";
+import NodesPage from "./NodesPage";
+
+vi.mock(import("../../lib/config"), () => ({
+  loadConfig: async () => ({
+    networks: ["mainnet", "signet"],
+    version: "",
+    ark: {},
+    nodes: ["mainnet", "signet"],
+    lightning: [],
+    broadcast: false,
+    observatory: ["signet"],
+  }),
+}));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const time = Math.floor(Date.now() / 900_000) * 900 - 3600;
+const point = { time, ipv4: 8, ipv6: 2, connected: 3 };
+const report = {
+  from: time - 95 * 900,
+  interval: 900,
+  expected: 96,
+  day_ago: { ...point, time: time - 86400, ipv4: 6 },
+  week_ago: null,
+  points: [{ ...point, time: time - 1800 + 23, ipv4: 7 }, point],
+};
+function serve(reply: (url: string) => Response) {
+  const book = vi.fn<typeof reply>(reply);
+  vi.stubGlobal("fetch", async (url: string) =>
+    url.includes("address-book") ? book(url) : Response.json({ error: "offline" }, { status: 502 }),
+  );
+  return book;
+}
+
+test("advertises reports on the configured network even when peers are offline, without fetching them", async () => {
+  const request = serve(() => Response.json(report));
+  const signet = mount(() => <NodesPage />, "/signet/nodes");
+  const main = mount(() => <NodesPage />, "/nodes");
+  await waitFor(() =>
+    expect(signet.querySelector("a[href='/signet/nodes?view=address-book']")).not.toBeNull(),
+  );
+  await waitFor(() => expect(main.textContent).toContain("Could not update peer observations"));
+  expect(main.textContent).not.toContain("Address book");
+  expect(request).not.toHaveBeenCalled();
+});
+
+test("uses known endpoints, the exact comparisons and only sampled quarter hours", async () => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+  const request = serve(() => Response.json(report));
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book&period=unknown");
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(request).toHaveBeenCalledWith("/signet/app/nodes/address-book?period=24h");
+  expect(el.textContent).not.toContain("Could not update peer observations");
+  expect(el.textContent).toContain("Updates delayed");
+  expect(el.textContent).toContain("2 of 96");
+  expect(el.querySelector(".book strong")?.textContent).toBe("10");
+  expect(Array.from(el.querySelectorAll(".book dd"), (n) => n.textContent)).toStrictEqual([
+    "3",
+    "+2 (+25.0%)",
+    "—",
+  ]);
+  expect(el.querySelector(".periods a[href$='30d']")?.getAttribute("href")).toBe(
+    "/signet/nodes?view=address-book&period=30d",
+  );
+  const ticks = Array.from(el.querySelectorAll(".chart__tick text"), (n) => n.textContent);
+  expect(ticks.length).toBeGreaterThan(1);
+  expect(new Set(ticks).size).toBe(ticks.length);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+});
+
+test("exports the first zero reading and omits the percentage against a zero baseline", async () => {
+  const zero = { ...point, ipv4: 0, ipv6: 0, connected: 0 };
+  const request = serve(() =>
+    Response.json({
+      ...report,
+      from: time - 671 * 900,
+      expected: 672,
+      points: [zero],
+      day_ago: zero,
+    }),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book&period=7d");
+  await waitFor(() => expect(el.querySelector(".chart__figures")).not.toBeNull());
+  expect(request).toHaveBeenCalledWith("/signet/app/nodes/address-book?period=7d");
+  expect(el.querySelector(".book strong")?.textContent).toBe("0");
+  expect(el.querySelector(".book__split")?.childElementCount).toBe(0);
+  expect(el.textContent).toContain("1 of 672");
+  expect(el.textContent).not.toContain("%");
+  expect(el.querySelector(".chart__csv")).not.toBeNull();
+});
+
+test("distinguishes a disabled report from a retryable failure", async () => {
+  let status = 503;
+  serve(() => Response.json({ error: "address book unavailable" }, { status }));
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+  await waitFor(() => expect(el.textContent).toContain("Waiting for an address book report"));
+  expect(el.querySelector('[role="status"]')?.textContent).toContain(
+    "Waiting for an address book report",
+  );
+  status = 404;
+  el.querySelector<HTMLButtonElement>(".state--empty button")?.click();
+  await waitFor(() => expect(el.textContent).toContain("reports are off"));
+  expect(el.querySelector(".book")).toBeNull();
+});
+
+test("keeps the period controls with the summary and pauses peer polling while reading the book", async () => {
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const peers = vi.fn<() => Response>(() => Response.json({ error: "offline" }, { status: 502 }));
+  vi.stubGlobal("fetch", async (url: string) =>
+    url.includes("address-book") ? pending.then(() => Response.json(report)) : peers(),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+  await waitFor(() => expect(el.textContent).toContain("Loading address book history"));
+  expect(el.querySelector(".periods")).toBeNull();
+  release();
+  await waitFor(() => expect(el.querySelector(".periods")).not.toBeNull());
+  expect(el.querySelector(".book strong")?.textContent).toBe("10");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  expect(peers).toHaveBeenCalledOnce();
+  el.querySelector<HTMLAnchorElement>(".nodes__views a")?.click();
+  await waitFor(() => expect(el.textContent).toContain("Could not update peer observations"));
+  expect(peers).toHaveBeenCalledTimes(2);
+});
+
+test("checks the actual time on tab return even before the shared clock ticks", async () => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue((time + 300) * 1000);
+  const request = serve(() => Response.json(report));
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+  await waitFor(() => expect(el.querySelector(".book strong")).not.toBeNull());
+  clock.mockReturnValue((time + 900) * 1000);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+});
+
+test.each([429, 503])(
+  "keeps a busy response (%i) distinct from a missing first report",
+  async (status) => {
+    serve(() => Response.json({ error: "server busy" }, { status }));
+    const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+    await waitFor(() =>
+      expect(el.querySelector('[role="status"]')?.textContent).toContain("server is busy"),
+    );
+    expect(el.textContent).not.toContain("Waiting for an address book report");
+    expect(el.querySelector(".book__history")).toBeNull();
+  },
+);
+
+test("shows a failed period beside the choices without offering the previous CSV", async () => {
+  serve((url) =>
+    url.endsWith("period=7d")
+      ? Response.json({ error: "unavailable" }, { status: 502 })
+      : Response.json(report),
+  );
+  const el = mount(() => <NodesPage />, "/signet/nodes?view=address-book");
+  await waitFor(() => expect(el.querySelector(".chart__csv")).not.toBeNull());
+  el.querySelector<HTMLAnchorElement>(".periods a[href$='7d']")?.click();
+  await waitFor(() =>
+    expect(el.querySelector('.book__history [role="alert"]')?.textContent).toContain(
+      "Could not update the address book",
+    ),
+  );
+  expect(el.querySelector(".book strong")?.textContent).toBe("10");
+  expect(el.querySelector(".periods a[aria-current='page']")?.getAttribute("href")).toContain(
+    "period=7d",
+  );
+  expect(el.querySelector(".chart__csv")).toBeNull();
+});
