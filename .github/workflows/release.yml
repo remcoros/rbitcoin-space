@@ -24,6 +24,7 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/**
+      - data/geoip/**
       - web/**
       - design/**
       - deploy/**
@@ -82,7 +83,7 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --build-arg "SOURCE_REVISION=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" \
-            --label org.opencontainers.image.licenses=MIT \
+            --label org.opencontainers.image.licenses="MIT AND CC-BY-4.0" \
             -t rbitcoin-space .
           echo "$ARCH: built in $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: Check the contents
@@ -163,7 +164,7 @@ jobs:
             --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --arg revision "$GITHUB_SHA" --arg version "$VERSION" \
             '{schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: $m, annotations: {
               "org.opencontainers.image.source": $source, "org.opencontainers.image.revision": $revision,
-              "org.opencontainers.image.version": $version, "org.opencontainers.image.licenses": "MIT",
+              "org.opencontainers.image.version": $version, "org.opencontainers.image.licenses": "MIT AND CC-BY-4.0",
               "org.opencontainers.image.description": "rbitcoin.space, a block explorer for rbitcoin"}}' > index.json
           digest=sha256:$(sha256sum index.json | cut -d' ' -f1)
           cp index.json "layout/blobs/sha256/${digest#sha256:}"

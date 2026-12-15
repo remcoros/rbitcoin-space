@@ -27,3 +27,4 @@
 0025_address_book_counts.sql 51ac7a5a226b0373
 0026_observer_coverage.sql f38b339b21b1fefd
 0027_endpoint_versions.sql 25a074c308263391
+0028_geography.sql 7465408b10860940

@@ -8,6 +8,9 @@ use serde::{Deserialize, Deserializer};
 
 use super::{Error, Rpc};
 
+mod geography;
+pub use geography::Geography;
+
 const MAX_ROWS: usize = 16_384;
 
 /// Deliberately neither serializable nor printable. Raw addresses stay in the RPC client.

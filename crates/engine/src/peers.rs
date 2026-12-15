@@ -93,6 +93,7 @@ pub struct BookCounts {
     pub connected: u32,
     pub coverage: Coverage,
     pub versions: Versions,
+    pub geography: Option<node::rpc::Geography>,
 }
 
 pub async fn record_book(
@@ -106,18 +107,21 @@ pub async fn record_book(
         let c = counts.coverage;
         let versions = serde_json::to_string(&counts.versions)
             .map_err(|e| SqlError::ToSqlConversionFailure(Box::new(e)))?;
+        let geography = counts.geography.as_ref().map(serde_json::to_string).transpose()
+            .map_err(|e| SqlError::ToSqlConversionFailure(Box::new(e)))?;
         sql.prepare("INSERT INTO address_book_counts
                      (bucket, observed, ipv4, ipv6, connected, observers, reporting, known,
-                      reached_v4, reached_v6, shared, matched, versions)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                      reached_v4, reached_v6, shared, matched, versions, geography)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                      ON CONFLICT(bucket) DO UPDATE SET observed=excluded.observed, ipv4=excluded.ipv4,
                          ipv6=excluded.ipv6, connected=excluded.connected, observers=excluded.observers,
                          reporting=excluded.reporting, known=excluded.known, reached_v4=excluded.reached_v4,
                          reached_v6=excluded.reached_v6, shared=excluded.shared, matched=excluded.matched,
-                         versions=excluded.versions
+                         versions=excluded.versions,
+                         geography=excluded.geography
                      WHERE excluded.observed >= observed")?
             .execute(params![bucket, time, counts.ipv4, counts.ipv6, counts.connected,
-                c.observers, c.reporting, c.known, c.reached_v4, c.reached_v6, c.shared, c.matched, versions])?;
+                c.observers, c.reporting, c.known, c.reached_v4, c.reached_v6, c.shared, c.matched, versions, geography])?;
         sql.prepare("DELETE FROM address_book_counts WHERE bucket <=
                      (SELECT MAX(bucket) FROM address_book_counts) - ?1")?.execute([BOOK_LIMIT])?;
         Ok(())
@@ -245,6 +249,11 @@ mod tests {
                     connected: 1,
                     coverage: coverage(),
                     versions: versions(time),
+                    geography: Some(node::rpc::Geography {
+                        edition: time.to_string(),
+                        known: Default::default(),
+                        reached: Default::default(),
+                    }),
                 },
             )
         };
@@ -262,6 +271,27 @@ mod tests {
         store.set_gate(store::Gate::Held);
         store.set_gate(store::Gate::Open);
         assert!(matches!(write(end + 1).await, Err(store::Error::Held)));
+        let editions = store
+            .read(store::Read::AddressBook, |sql| {
+                let mut stmt =
+                    sql.prepare("SELECT geography FROM address_book_counts ORDER BY bucket")?;
+                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+            .unwrap();
+        let times: Vec<_> = editions
+            .iter()
+            .map(|raw| {
+                serde_json::from_str::<node::rpc::Geography>(raw)
+                    .unwrap()
+                    .edition
+            })
+            .collect();
+        assert_eq!(
+            times,
+            [BOOK_INTERVAL + 1, end - 1, end].map(|t| t.to_string())
+        );
         let rows = book_history(&store).await.unwrap();
         assert_eq!(
             rows.iter().map(|p| p.time).collect::<Vec<_>>(),

@@ -81,12 +81,14 @@ impl Snapshot {
         let reached_v4 = self.reached.keys().filter(|a| a.is_ipv4()).count() as u32;
         let matched = matched(&self);
         let reached_v6 = self.reached.len() as u32 - reached_v4;
+        let geography = node::rpc::Geography::measure(&self.book, self.reached.keys());
         let mut versions = Versions::default();
         for profile in self.reached.into_values() {
             *versions.software.entry(profile.software).or_default() += 1;
             *versions.protocol.entry(profile.protocol).or_default() += 1;
         }
         BookCounts {
+            geography,
             versions: Versions {
                 software: ranked_versions(versions.software, 8),
                 protocol: ranked_versions(versions.protocol, 8),
@@ -169,7 +171,11 @@ async fn collect(
             source.failures = 0;
         }
     }
-    Ok(primary.counts(extra, others.len() as u32 + 1))
+    // The union can need over 100,000 local lookups. Keep it off the async workers.
+    let observers = others.len() as u32 + 1;
+    tokio::task::spawn_blocking(move || primary.counts(extra, observers))
+        .await
+        .map_err(|_| "observer_task")
 }
 
 async fn sample(
@@ -295,6 +301,7 @@ mod tests {
             assert_eq!(sample(&store, std::future::pending()).await, Err("timeout"));
             let write = sample(&store, async {
                 Ok(BookCounts {
+                    geography: None,
                     versions: Versions::default(),
                     ipv4: 2,
                     ipv6: 1,
@@ -383,6 +390,9 @@ mod tests {
                 matched: 3
             }
         );
+        let geo = sample.geography.unwrap();
+        assert_eq!(geo.known.unknown_country, 5);
+        assert_eq!(geo.reached.unknown_network, 4);
         assert_eq!((sample.ipv4, sample.ipv6, sample.connected), (3, 0, 1));
         assert_eq!(
             serde_json::to_value(sample.versions).unwrap(),

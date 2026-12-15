@@ -27,6 +27,8 @@ bytes = "1.12.2"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
+# Read bundled DB-IP Lite MMDBs. No mmap or unchecked UTF-8.
+maxminddb = { version = "0.34.0", default-features = false }
 # The cards' PNG compression: deflate only, without its SIMD checksum.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # LDK, for the gossip-only Lightning peer (docs/LIGHTNING.md). No default features: drops

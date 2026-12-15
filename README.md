@@ -78,4 +78,4 @@ Read [`AGENTS.md`](AGENTS.md) before opening a pull request.
 
 ## License
 
-[MIT](LICENSE).
+The code is [MIT](LICENSE). The embedded [country and ASN databases](data/geoip/README.md) are by [DB-IP](https://db-ip.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

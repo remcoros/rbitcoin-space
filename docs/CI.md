@@ -45,7 +45,7 @@ Make room in the same pull request; never raise a limit to pass. In order: shrin
 | Job | Runs when | Does |
 |---|---|---|
 | `changes` | always | Decides which jobs below run. Pull requests run only the jobs their paths need; a `master` push runs every job when it touches code and none when it touches only docs |
-| `rust` | Rust (`crates/`, the cards' pictures in `fixtures/cards/`, and the load generator in `dev/load/`), lockfile, `.config/nextest.toml` or workflow changes | Format check, clippy with warnings denied, tests with nextest, doc tests |
+| `rust` | Bundled IP data and its updater, Rust (`crates/`, the cards' pictures in `fixtures/cards/`, and the load generator in `dev/load/`), lockfile, `.config/nextest.toml` or workflow changes | Format check, clippy with warnings denied, tests with nextest, doc tests |
 | `web` | `web/`, the files the frontend imports from `design/` (`tokens.css`, `logo.svg`, `fonts/`) or workflow changes | Type check (both tsconfigs), `oxlint` with type-aware rules and the `oxfmt` format check, unit tests, production build, bundle-size check |
 | `e2e` | anything `rust` or `web` runs for, or `dev/regtest/` | `bun run e2e` ([`FRONTEND.md`](FRONTEND.md#browser-tests)): the server and frontend built from the PR, a regtest node with the known chain, Playwright in headless Chromium. Five shards, each on a runner of its own |
 | `image` | anything `web` runs for, any `Cargo.toml`, `rust-toolchain.toml`, `Dockerfile` or `.dockerignore`; pull requests only | Builds the Docker image's frontend stage, so a Dockerfile that cannot build the frontend fails before merge. The Rust stage is left to the post-merge build, so [`.github/image-inputs.py`](../.github/image-inputs.py) checks what that build needs first: every workspace member is let into the build, copied and touched, and the image's Rust and Bun are the versions `rust-toolchain.toml` and `web/package.json` pin |
@@ -108,6 +108,12 @@ python3 -I dev/audit/audit.py   # exit 0: clean; 1: the issue's Markdown on stdo
 ```
 
 `CARGO_LOCK=<file>` and `WEB_DIR=<directory with package.json and bun.lock>` point it at a temporary copy, for trying a change to the script.
+
+## Offline IP database updates
+
+On the sixth of each month at 06:17 UTC, [Refresh DB-IP Lite](../.github/workflows/geoip.yml) checks both [data files](../data/geoip/README.md) on `master` and proposes a single PR for a new edition. The repository must allow GitHub Actions to create pull requests. A maintainer with write access selects **Approve workflows to run** on the bot PR. GitHub [requires this approval](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow) for pull requests opened by `GITHUB_TOKEN`. The workflow does not merge it. CI checks the SHA-256 manifest and exercises IPv4 and IPv6 lookups in both files. A data change on `master` triggers a release image build.
+
+To retry, dispatch the workflow on `master`, or run `python3 -I .github/update-geoip.py` locally and submit the `data/geoip/` changes together. Both uncompressed files must match the publisher's SHA-1 digests for the current UTC month before either is written. If an edition is late or validation fails, the existing pair stays in service.
 
 ## Other browsers
 

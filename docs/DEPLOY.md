@@ -986,12 +986,12 @@ Without the argument it reports `revision` `unknown`, since `.git` is not in the
 |---|---|---|
 | `web` | `oven/bun` | `bun install --frozen-lockfile` and `bun run build`, on the build platform only: the output is the same on every architecture |
 | `server` | `rust` (Debian 13) | `cargo build --release --locked -p rbitcoin-space`, with the registry and `target/` as BuildKit cache mounts. Every source is touched first: cargo trusts cached output newer than its sources, and a context's times can be older (`git archive` gives each file its commit's time), which once left a new migration out of an image silently. The Rust tag repeats the version in `rust-toolchain.toml`, which is not copied in; the `image` job fails when they differ ([`CI.md`](CI.md#jobs)) |
-| final | `gcr.io/distroless/cc-debian13:nonroot` | The binary at `/usr/local/bin/rbitcoin-space`, the frontend at `/srv/web`. No shell, no package manager |
+| final | `gcr.io/distroless/cc-debian13:nonroot` | The binary at `/usr/local/bin/rbitcoin-space`, the DB-IP notice at `/usr/share/doc/rbitcoin-space/DB-IP.md` and the frontend at `/srv/web`. No shell, no package manager |
 
 - Defaults inside: `LISTEN_ADDR=0.0.0.0:8080` and `WEB_DIR=/srv/web`; `WEB_DIR=` runs it as API only. No `DATA_DIR`: without it the server keeps no store.
 - It runs as uid and gid 65532 with no capabilities and writes only to `/data`, so it runs with a read-only root filesystem. **It needs no writable `/tmp`:** SQLite keeps temporary data in memory ([`STORE.md`](STORE.md#temporary-data)), so do not add a tmpfs. Releases before 2026-11-14 needed one at mainnet's size.
 - Its health check is the binary: `rbitcoin-space healthcheck` asks `/healthz` at `LISTEN_ADDR` and exits 0 on a 200. Do not use port 0 in a container: there is nothing to check.
-- [`.dockerignore`](../.dockerignore) is an allow-list: `Cargo.toml`, `Cargo.lock`, `crates/`, `dev/load/` (a workspace member), `web/` (without `node_modules/` and `dist/`), and `design/`'s `tokens.css`, `logo.svg` and `fonts/`. `.env`, `target/` and the rest stay out.
+- [`.dockerignore`](../.dockerignore) is an allow-list: `Cargo.toml`, `Cargo.lock`, `crates/`, [`data/geoip/`](../data/geoip/README.md) (the embedded databases and their notice), `dev/load/` (a workspace member), `web/` (without `node_modules/` and `dist/`), and `design/`'s `tokens.css`, `logo.svg` and `fonts/`. `.env`, `target/` and the rest stay out.
 - Measured: 57.9 MB unpacked for arm64 (2026-11-13); 16.6 MB compressed for amd64 and 17.0 MB for arm64 (2026-11-12). A cold build takes about 2 minutes on GitHub's runners, 18 s on an Apple Silicon Mac with the base images pulled. The [release workflow](CI.md#releases) builds and publishes both architectures.
 
 Check those claims on any image:

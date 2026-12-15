@@ -242,6 +242,7 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
     let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
     store.set_gate(engine::store::Gate::Open);
     let counts = engine::peers::BookCounts {
+        geography: None,
         versions: engine::peers::Versions {
             software: [("Bitcoin Core 30.0".into(), 2), ("Mixed".into(), 1)].into(),
             protocol: [("70016".into(), 3)].into(),

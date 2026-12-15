@@ -222,6 +222,7 @@ mod tests {
                 store.generation(),
                 time as i64,
                 BookCounts {
+                    geography: None,
                     versions: peers::Versions::default(),
                     ipv4,
                     ipv6: 0,

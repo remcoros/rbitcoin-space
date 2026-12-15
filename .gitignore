@@ -17,7 +17,14 @@ node_modules/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
-/data/
+/data/*
+!/data/geoip/
+/data/geoip/*
+!/data/geoip/asn.mmdb
+!/data/geoip/country.mmdb
+!/data/geoip/README.md
+!/data/geoip/SHA256SUMS
+!/data/geoip/EDITION
 
 .DS_Store
 

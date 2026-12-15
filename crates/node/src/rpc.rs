@@ -14,7 +14,7 @@
 mod address_book;
 pub mod model;
 
-pub use address_book::AddressBook;
+pub use address_book::{AddressBook, Geography};
 
 use std::fmt;
 use std::sync::Arc;

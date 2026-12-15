@@ -30,6 +30,7 @@ ARG SOURCE_REVISION=unknown
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY data/geoip/ data/geoip/
 # A workspace member: cargo reads every member's manifest even to build one package.
 COPY dev/load/ dev/load/
 # Cached target/ and registry: a change recompiles our own crates, never the dependency tree.
@@ -37,7 +38,7 @@ COPY dev/load/ dev/load/
 # be newer (`git archive` stamps every file with its commit's time), so they are made new here.
 RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=cargo-target-$TARGETPLATFORM,target=/src/target \
-    find Cargo.toml Cargo.lock crates dev -exec touch {} + \
+    find Cargo.toml Cargo.lock crates data dev -exec touch {} + \
     && cargo build --release --locked -p rbitcoin-space \
     && cp target/release/rbitcoin-space /rbitcoin-space \
     && mkdir /data
@@ -46,6 +47,7 @@ FROM ${RUNTIME_IMAGE}
 ARG SOURCE_REVISION=unknown
 LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
 COPY --from=server /rbitcoin-space /usr/local/bin/rbitcoin-space
+COPY data/geoip/README.md /usr/share/doc/rbitcoin-space/DB-IP.md
 COPY --from=web /src/web/dist /srv/web
 # The one writable place, for the SQLite store. A volume mounted here starts with this owner.
 COPY --from=server --chown=65532:65532 /data /data

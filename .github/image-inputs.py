@@ -125,6 +125,10 @@ def main() -> None:
             faults.append(f".dockerignore keeps {file} out of the build: add `!{file}`")
         if file not in copied:
             faults.append(f"Dockerfile's server stage does not copy {file}: `cargo build --locked` needs it")
+    for name in ("country.mmdb", "asn.mmdb", "EDITION"):
+        path = f"data/geoip/{name}"
+        if ignored(path, rules) or not under(path, copied) or not under(path, touched):
+            faults.append(f"The image must copy and touch {path} before compiling the server")
     for member in members():
         fix = f"cargo reads every member's manifest, so the image cannot build without {member}/"
         if ignored(f"{member}/Cargo.toml", rules):
