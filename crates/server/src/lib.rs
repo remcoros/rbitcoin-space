@@ -287,6 +287,7 @@ pub fn network_routes() -> Router<Arc<NetworkContext>> {
         .route("/app/ws", get(ws::handle))
         .route("/app/nodes", get(nodes::route))
         .route("/app/nodes/address-book", get(nodes::reports::route))
+        .route("/app/nodes/geography", get(nodes::reports::geography))
         .route("/api/v1/ws", get(ws::v1::handle))
         .route("/app/block/{hash}/summary", get(summary::facts))
         .route("/app/block/{hash}/txs", get(summary::txs))

@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer};
 use super::{Error, Rpc};
 
 mod geography;
-pub use geography::Geography;
+pub use geography::{Distribution, Geography};
 
 const MAX_ROWS: usize = 16_384;
 

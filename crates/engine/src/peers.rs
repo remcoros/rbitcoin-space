@@ -21,6 +21,15 @@ pub struct BookPoint {
     pub coverage: Option<Coverage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub versions: Option<Versions>,
+    #[serde(skip)]
+    geography: Option<String>,
+}
+
+impl BookPoint {
+    /// Decode one ranking at a time, outside the SQLite reader's deadline.
+    pub fn geography(&self) -> Option<node::rpc::Geography> {
+        serde_json::from_str(self.geography.as_deref()?).ok()
+    }
 }
 
 /// Two independent distributions over the same reached endpoints.
@@ -48,7 +57,7 @@ pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store:
         .read(store::Read::AddressBook, move |sql| {
             let mut stmt = sql.prepare(
                 "SELECT observed, ipv4, ipv6, connected, observers, reporting, known,
-                        reached_v4, reached_v6, shared, matched, versions FROM address_book_counts
+                        reached_v4, reached_v6, shared, matched, versions, geography FROM address_book_counts
                  WHERE observed >= 0 ORDER BY bucket DESC LIMIT ?1",
             )?;
             let rows = stmt.query_map([BOOK_LIMIT], |r| {
@@ -57,6 +66,7 @@ pub async fn book_history(store: &store::Store) -> Result<Vec<BookPoint>, store:
                     ipv4: r.get(1)?,
                     ipv6: r.get(2)?,
                     connected: r.get(3)?,
+                    geography: r.get(12)?,
                     versions: r
                         .get::<_, Option<String>>(11)?
                         .map(|json| {
@@ -238,6 +248,11 @@ mod tests {
             software: [("Bitcoin Core 30.0".into(), 3)].into(),
             protocol: [(time.to_string(), 3)].into(),
         };
+        let geography = |time: u64| node::rpc::Geography {
+            edition: time.to_string(),
+            known: Default::default(),
+            reached: Default::default(),
+        };
         let write = |time: u64| {
             record_book(
                 &store,
@@ -249,11 +264,7 @@ mod tests {
                     connected: 1,
                     coverage: coverage(),
                     versions: versions(time),
-                    geography: Some(node::rpc::Geography {
-                        edition: time.to_string(),
-                        known: Default::default(),
-                        reached: Default::default(),
-                    }),
+                    geography: Some(geography(time)),
                 },
             )
         };
@@ -271,28 +282,10 @@ mod tests {
         store.set_gate(store::Gate::Held);
         store.set_gate(store::Gate::Open);
         assert!(matches!(write(end + 1).await, Err(store::Error::Held)));
-        let editions = store
-            .read(store::Read::AddressBook, |sql| {
-                let mut stmt =
-                    sql.prepare("SELECT geography FROM address_book_counts ORDER BY bucket")?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                Ok(rows.collect::<Result<Vec<_>, _>>()?)
-            })
-            .await
-            .unwrap();
-        let times: Vec<_> = editions
-            .iter()
-            .map(|raw| {
-                serde_json::from_str::<node::rpc::Geography>(raw)
-                    .unwrap()
-                    .edition
-            })
-            .collect();
-        assert_eq!(
-            times,
-            [BOOK_INTERVAL + 1, end - 1, end].map(|t| t.to_string())
-        );
         let rows = book_history(&store).await.unwrap();
+        for point in &rows {
+            assert_eq!(point.geography().unwrap().edition, point.time.to_string());
+        }
         assert_eq!(
             rows.iter().map(|p| p.time).collect::<Vec<_>>(),
             [BOOK_INTERVAL + 1, end - 1, end]
@@ -310,6 +303,7 @@ mod tests {
                 connected: 1,
                 coverage: Some(coverage()),
                 versions: Some(versions(end)),
+                geography: Some(serde_json::to_string(&geography(end)).unwrap()),
             }
         );
         store.close().await;

@@ -41,7 +41,7 @@ To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABL
 
 ### Address book observatory
 
-Set `{NET}_OBSERVATORY_ENABLED=true` to record [address book counts](STORE.md#address_book_counts) for this network. It defaults to off and requires `DATA_DIR`. It runs independently of the mempool and both peer observation switches. Collection alone keeps the counts private. With `{NET}_NODES_ENABLED=true` on the same network, the server also publishes [address book reports](API.md#address-book-reports). Daily history is optional.
+Set `{NET}_OBSERVATORY_ENABLED=true` to record [address book counts](STORE.md#address_book_counts) for this network. It defaults to off and requires `DATA_DIR`. It runs independently of the mempool and both peer observation switches. Collection alone keeps the counts private. With `{NET}_NODES_ENABLED=true` on the same network, the server also publishes [address book reports](API.md#address-book-reports) and [geography reports](API.md#geography-reports). Daily history is optional.
 
 The same switch includes offline country and autonomous system counts. The server embeds both [DB-IP Lite files](../data/geoip/README.md) at build time and sends no addresses to a lookup service. They estimate the network and location of an IP address. A network operator need not be a hosting provider.
 

@@ -1,4 +1,6 @@
 //! Serve only the aggregate reports prepared by the address book worker.
+mod geography;
+
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Bytes;
@@ -20,9 +22,19 @@ pub(crate) struct Reports {
 }
 
 struct Periods {
-    day: Bytes,
-    week: Bytes,
-    month: Bytes,
+    day: Bodies,
+    week: Bodies,
+    month: Bodies,
+}
+
+struct Bodies {
+    book: Bytes,
+    geography: Bytes,
+}
+
+enum View {
+    Book,
+    Geography,
 }
 
 #[derive(Serialize)]
@@ -35,7 +47,13 @@ struct Report<'a> {
     points: &'a [BookPoint],
 }
 
-fn encode(points: &[BookPoint], last: u64, days: u64) -> Result<Bytes, serde_json::Error> {
+fn encode(
+    points: &[BookPoint],
+    history: &geography::History,
+    as_of: u64,
+    days: u64,
+) -> Result<Bodies, serde_json::Error> {
+    let last = as_of / BOOK_INTERVAL;
     let expected = days * DAY / BOOK_INTERVAL;
     let start = last.saturating_sub(expected - 1);
     let bucket = |p: &BookPoint| p.time / BOOK_INTERVAL;
@@ -52,7 +70,10 @@ fn encode(points: &[BookPoint], last: u64, days: u64) -> Result<Bytes, serde_jso
         week_ago: before(7),
         points: points.get(first..).unwrap_or_default(),
     };
-    serde_json::to_vec(&report).map(Bytes::from)
+    Ok(Bodies {
+        book: Bytes::from(serde_json::to_vec(&report)?),
+        geography: history.encode(report.from, expected, as_of)?,
+    })
 }
 
 impl Reports {
@@ -66,7 +87,10 @@ impl Reports {
         loop {
             let wait = match self.refresh(store, unix_now()).await {
                 Ok(None) => return,
-                Ok(Some(seconds)) => seconds.min(BOOK_INTERVAL),
+                Ok(Some(seconds)) => {
+                    delay = 30;
+                    seconds.min(BOOK_INTERVAL)
+                }
                 Err(_) => {
                     let wait = delay;
                     delay = (delay * 2).min(BOOK_INTERVAL);
@@ -85,22 +109,27 @@ impl Reports {
         let rows = peers::book_history(store).await.map_err(|e| e.label())?;
         let first_future = rows.partition_point(|point| point.time <= now);
         let next = rows.get(first_future).map(|p| p.time.saturating_sub(now));
-        let points = rows.get(..first_future).unwrap_or_default();
-        let Some(latest) = points.last() else {
-            return Ok(next);
-        };
-        let last = latest.time / BOOK_INTERVAL;
-        let period = |days| encode(points, last, days).map_err(|_| "encode");
-        let reports = Periods {
-            day: period(1)?,
-            week: period(7)?,
-            month: period(30)?,
-        };
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = Some(reports);
+        // A month of rankings can be several MiB. Keep parsing and encoding off async workers.
+        let reports = tokio::task::spawn_blocking(move || {
+            let points = rows.get(..first_future).unwrap_or_default();
+            let Some(latest) = points.last() else {
+                return Ok(None);
+            };
+            let history = geography::History::new(points);
+            let period = |days| encode(points, &history, latest.time, days).map_err(|_| "encode");
+            Ok::<_, &'static str>(Some(Periods {
+                day: period(1)?,
+                week: period(7)?,
+                month: period(30)?,
+            }))
+        })
+        .await
+        .map_err(|_| "report_task")??;
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = reports;
         Ok(next)
     }
 
-    fn body(&self, query: Option<&str>) -> Result<Bytes, ApiError> {
+    fn body(&self, view: View, query: Option<&str>) -> Result<Bytes, ApiError> {
         let guard = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         let reports = guard.as_ref();
         let body = match query {
@@ -109,10 +138,14 @@ impl Reports {
             Some("period=30d") => reports.map(|r| &r.month),
             _ => return Err(ApiError::bad_request("invalid period")),
         };
-        body.cloned().ok_or(ApiError::new(
+        let bodies = body.ok_or(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "address book unavailable",
-        ))
+        ))?;
+        Ok(match view {
+            View::Book => bodies.book.clone(),
+            View::Geography => bodies.geography.clone(),
+        })
     }
 }
 
@@ -128,10 +161,23 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     }
 }
 
+type Response = Result<([(header::HeaderName, &'static str); 2], Bytes), ApiError>;
+
+pub(crate) async fn geography(
+    State(ctx): State<Arc<NetworkContext>>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    serve(&ctx, View::Geography, query.as_deref())
+}
+
 pub(crate) async fn route(
     State(ctx): State<Arc<NetworkContext>>,
     RawQuery(query): RawQuery,
-) -> Result<([(header::HeaderName, &'static str); 2], Bytes), ApiError> {
+) -> Response {
+    serve(&ctx, View::Book, query.as_deref())
+}
+
+fn serve(ctx: &NetworkContext, view: View, query: Option<&str>) -> Response {
     if !ctx.config.publishes_book() {
         return Err(ApiError::NOT_FOUND);
     }
@@ -140,7 +186,7 @@ pub(crate) async fn route(
             (header::CONTENT_TYPE, "application/json"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        ctx.books.body(query.as_deref())?,
+        ctx.books.body(view, query)?,
     ))
 }
 
@@ -203,9 +249,13 @@ mod tests {
             store.set_gate(Gate::Waiting);
             publish.await;
         }
-        let day: Value = serde_json::from_slice(&reports.body(None).unwrap()).unwrap();
+        let day: Value = serde_json::from_slice(&reports.body(View::Book, None).unwrap()).unwrap();
         assert_eq!(day["points"][0]["ipv4"], 5);
         assert!(day["points"][0].get("coverage").is_none());
+        let geo: Value =
+            serde_json::from_slice(&reports.body(View::Geography, None).unwrap()).unwrap();
+        assert_eq!(geo["points"], json!([]));
+        assert_eq!(geo["latest"], Value::Null);
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -222,7 +272,15 @@ mod tests {
                 store.generation(),
                 time as i64,
                 BookCounts {
-                    geography: None,
+                    geography: Some(node::rpc::Geography {
+                        edition: "test".into(),
+                        known: node::rpc::Distribution {
+                            unknown_country: ipv4,
+                            unknown_network: ipv4,
+                            ..Default::default()
+                        },
+                        reached: Default::default(),
+                    }),
                     versions: peers::Versions::default(),
                     ipv4,
                     ipv6: 0,
@@ -239,16 +297,18 @@ mod tests {
                 },
             )
         };
-        let read = |query| serde_json::from_slice::<Value>(&reports.body(query).unwrap()).unwrap();
+        let read = |query| {
+            serde_json::from_slice::<Value>(&reports.body(View::Book, query).unwrap()).unwrap()
+        };
         reports.refresh(&store, last).await.unwrap();
         assert_eq!(
-            reports.body(None).unwrap_err().status(),
+            reports.body(View::Book, None).unwrap_err().status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
         observe(last + 1, 22).await.unwrap();
         observe(last, 17).await.unwrap();
         assert_eq!(reports.refresh(&store, last).await.unwrap(), Some(1));
-        assert!(reports.body(None).is_err());
+        assert!(reports.body(View::Book, None).is_err());
         observe(last - 7 * DAY + 1, 0).await.unwrap();
         observe(last - DAY - 1, 8).await.unwrap();
         observe(last - DAY + BOOK_INTERVAL, 10).await.unwrap();
@@ -273,6 +333,34 @@ mod tests {
         let month = read(Some("period=30d"));
         assert_eq!(month["expected"], 2880);
         assert_eq!(month["points"].as_array().unwrap().len(), 4);
+        let geo = |query| {
+            serde_json::from_slice::<Value>(&reports.body(View::Geography, query).unwrap()).unwrap()
+        };
+        let today = geo(None);
+        assert_eq!(today["as_of"], last + 1);
+        assert_eq!(today["latest"]["time"], last + 1);
+        assert_eq!(today["day_ago"], Value::Null);
+        assert_eq!(today["week_ago"]["time"], last - 7 * DAY + 1);
+        assert_eq!(today["points"].as_array().unwrap().len(), 2);
+        assert_eq!(today["points"][1]["reached"]["total"], 0);
+        let all = geo(Some("period=30d"));
+        assert_eq!(all["points"].as_array().unwrap().len(), 4);
+        assert_eq!(all["points"][0]["known"]["total"], 0);
+        // A later legacy row anchors the period, but cannot serve as a measurement.
+        store
+            .write(|sql| {
+                sql.prepare("UPDATE address_book_counts SET geography = NULL WHERE observed > ?1")?
+                    .execute([(30 * DAY - 1) as i64])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        reports.refresh(&store, last + 1).await.unwrap();
+        assert_eq!(geo(None)["latest"]["time"], last - DAY + BOOK_INTERVAL);
+        assert_eq!(geo(None)["as_of"], last + 1);
+        reports.refresh(&store, 0).await.unwrap();
+        assert!(reports.body(View::Geography, None).is_err());
+        reports.refresh(&store, last + 1).await.unwrap();
         observe(last + 2, 24).await.unwrap();
         assert_eq!(read(None), day);
         reports.refresh(&store, last + 2).await.unwrap();

@@ -241,8 +241,16 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
     };
     let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
     store.set_gate(engine::store::Gate::Open);
+    let geo = serde_json::json!({
+        "edition":"2026-12",
+        "known":{"countries":{"BR":1,"US":4,"CA":2,"FR":1,"DE":2,"NL":1},
+                 "unknown_country":1,"networks":[{"asn":64496,"organization":null,"count":9}],
+                 "other_networks":0,"unknown_network":3},
+        "reached":{"countries":{},"unknown_country":3,"networks":[],
+                   "other_networks":0,"unknown_network":3}
+    });
     let counts = engine::peers::BookCounts {
-        geography: None,
+        geography: Some(serde_json::from_value(geo.clone()).unwrap()),
         versions: engine::peers::Versions {
             software: [("Bitcoin Core 30.0".into(), 2), ("Mixed".into(), 1)].into(),
             protocol: [("70016".into(), 3)].into(),
@@ -284,6 +292,24 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
         data["points"],
         serde_json::json!([{"time":900,"versions":{"software":{"Bitcoin Core 30.0":2,"Mixed":1},"protocol":{"70016":3}},"ipv4":5,"ipv6":2,"connected":1,"coverage":{"observers":3,"reporting":2,"known":12,"reached_v4":2,"reached_v6":1,"shared":1,"matched":2}}])
     );
+    let geography = get_path(&addr, "/signet/app/nodes/geography?period=7d").await;
+    assert_eq!(geography.status, 200);
+    assert_eq!(geography.header("cache-control"), Some("no-store"));
+    let data: serde_json::Value = serde_json::from_str(&geography.body).unwrap();
+    assert_eq!(data["latest"]["known"], geo["known"]);
+    assert_eq!(data["latest"]["reached"], geo["reached"]);
+    assert_eq!(data["latest"]["reporting"], 2);
+    assert_eq!(data["expected"], 672);
+    assert_eq!(
+        data["points"],
+        serde_json::json!([{
+            "time":900,"edition":"2026-12","observers":3,"reporting":2,
+            "known":{"total":12,"countries":6,"unknown_country":1,"unknown_network":3,
+                     "top_country":4,"top_five_countries":10,"top_network":9,"top_five_networks":9},
+            "reached":{"total":3,"countries":0,"unknown_country":3,"unknown_network":3,
+                       "top_country":0,"top_five_countries":0,"top_network":0,"top_five_networks":0}
+        }])
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -298,22 +324,24 @@ async fn address_book_reports_require_collection_and_publication_on_the_same_net
     let config: serde_json::Value =
         serde_json::from_str(&get_path(&addr, "/app/config").await.body).unwrap();
     assert_eq!(config["observatory"], serde_json::json!(["testnet4"]));
-    for prefix in ["", "/signet", "/testnet5"] {
-        let path = format!("{prefix}/app/nodes/address-book");
-        assert_json_error(&get_path(&addr, &path).await, 404, "not found");
-    }
-    let base = "/testnet4/app/nodes/address-book";
-    assert_json_error(
-        &get_path(&addr, base).await,
-        503,
-        "address book unavailable",
-    );
-    for invalid in ["period=1h", "period=7d&period=24h", "page=1"] {
+    for route in ["address-book", "geography"] {
+        for prefix in ["", "/signet", "/testnet5"] {
+            let path = format!("{prefix}/app/nodes/{route}");
+            assert_json_error(&get_path(&addr, &path).await, 404, "not found");
+        }
+        let base = format!("/testnet4/app/nodes/{route}");
         assert_json_error(
-            &get_path(&addr, &format!("{base}?{invalid}")).await,
-            400,
-            "invalid period",
+            &get_path(&addr, &base).await,
+            503,
+            "address book unavailable",
         );
+        for invalid in ["period=1h", "period=7d&period=24h", "page=1"] {
+            assert_json_error(
+                &get_path(&addr, &format!("{base}?{invalid}")).await,
+                400,
+                "invalid period",
+            );
+        }
     }
 }
 
