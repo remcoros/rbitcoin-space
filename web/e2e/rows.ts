@@ -9,21 +9,26 @@ import { expect } from "./fixtures";
 export async function tapRow(page: Page, table: Locator, label: string) {
   const row = table.locator("tbody tr").first();
   await expect(row).toBeVisible({ timeout: 30_000 });
-  const href = await row.locator(".table__rowlink").getAttribute("href");
+  const link = row.locator(".table__rowlink");
+  const href = await link.getAttribute("href");
   expect(href, `${label}: the row leads somewhere`).not.toBeNull();
   // A point on the row that only the row's link answers: right to left, as a thumb on its figures.
   await row.scrollIntoViewIfNeeded();
-  const spot = await row.evaluate((tr) => {
+  const position = await row.evaluate((tr) => {
     const box = tr.getBoundingClientRect();
-    const link = tr.querySelector(".table__rowlink");
+    const target = tr.querySelector(".table__rowlink");
+    if (!target) return null;
+    const origin = target.getBoundingClientRect();
     const y = box.top + box.height / 2;
     for (let x = Math.min(box.right, window.innerWidth) - 6; x > box.left; x -= 6) {
-      if (document.elementFromPoint(x, y) === link) return { x, y };
+      if (document.elementFromPoint(x, y) === target)
+        return { x: x - origin.left, y: y - origin.top };
     }
     return null;
   });
-  expect(spot, `${label}: some of the row is not a link or a button`).not.toBeNull();
-  await page.mouse.click(spot?.x ?? 0, spot?.y ?? 0);
+  if (!position) throw new Error(`${label}: no exposed point on the row link`);
+  // Let Playwright follow the link if the page shifts between the hit test and the click.
+  await link.click({ position });
   await expect(page, label).toHaveURL(new URL(href ?? "", page.url()).href);
 }
 
