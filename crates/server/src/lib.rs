@@ -36,6 +36,8 @@ pub mod request_log;
 mod serve;
 pub mod statistics;
 pub mod summary;
+#[cfg(test)]
+mod test_dir;
 mod transactions;
 mod tx_check;
 mod v1_blocks;
@@ -129,6 +131,7 @@ pub struct NetworkContext {
     /// The mining routes' answers, kept current by [`mining::run`].
     pub mining: mining::Mining,
     nodes: nodes::Snapshots,
+    sampling_files: Option<nodes::SamplingFiles>,
     books: nodes::reports::Reports,
     /// What the last node check found, for `/readyz`; kept by [`health::watch`].
     pub node: health::NodeCheck,
@@ -258,6 +261,11 @@ impl NetworkContext {
             difficulty: difficulty::Difficulty::default(),
             mining: mining::Mining::default(),
             nodes: nodes::Snapshots::default(),
+            sampling_files: config
+                .node_history_key_dir
+                .as_deref()
+                .zip(all.data_dir.as_deref())
+                .map(|(keys, data)| nodes::SamplingFiles::new(keys, data, config.network.name())),
             books: nodes::reports::Reports::default(),
             node: health::NodeCheck::default(),
             address_index: health::AddressIndex::default(),
@@ -505,7 +513,7 @@ impl App {
                         assets.oneshot(req).await.map(IntoResponse::into_response)
                     }
                 });
-                // ServeDir rejects `..` and absolute components, so nothing outside web_dir is reachable.
+                // ServeDir rejects `..` and absolute components but follows filesystem links.
                 // A path that is no file, `/` included, is a page: the shell with its head ([`pages`]).
                 let files = ServeDir::new(dir)
                     .precompressed_br()

@@ -103,6 +103,8 @@ struct Checks {
     failures: u32,
     /// `store_chain_unverified` was written.
     unverified: bool,
+    /// The key was invalidated for the current hold.
+    revoked: bool,
 }
 
 /// One RPC check of [`watch`].
@@ -162,6 +164,21 @@ async fn check(ctx: &NetworkContext, checks: &mut Checks) {
             Rpc::Unreachable(error)
         }
     };
+    if now == Rpc::WrongNetwork
+        || store.is_some_and(|s| matches!(s.gate(), Gate::Held | Gate::Refused))
+    {
+        // A restart can precede the sampler's next wakeup.
+        if !checks.revoked
+            && let Some(files) = &ctx.sampling_files
+        {
+            checks.revoked = files.revoke().await.is_ok();
+            if !checks.revoked {
+                ctx.nodes.failed(network, "sampling_revoke");
+            }
+        }
+    } else {
+        checks.revoked = false;
+    }
     ctx.node.set(now);
 }
 
@@ -500,8 +517,15 @@ mod tests {
     async fn writers_wait_for_the_first_check_and_stop_while_the_node_is_elsewhere() {
         let n = Arc::new(Node::default());
         n.down.store(true, Ordering::SeqCst);
-        let dir = temp("moves");
-        let ctx = context(node(Arc::clone(&n), "regtest").await, &dir);
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = root.0.join("store");
+        let mut ctx = context(node(Arc::clone(&n), "regtest").await, &dir);
+        let keys = root.0.join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let key = keys.join("regtest.sampling-key");
+        std::fs::write(&key, [0u8; 40]).unwrap();
+        Arc::get_mut(&mut ctx).unwrap().sampling_files =
+            Some(crate::nodes::SamplingFiles::new(&keys, &dir, "regtest"));
         let s = store(&ctx);
         let mut checks = Checks::default();
 
@@ -524,6 +548,7 @@ mod tests {
         *n.chain.lock().unwrap() = "main";
         check(&ctx, &mut checks).await;
         assert_eq!(s.gate(), Gate::Held);
+        assert!(!key.exists());
         let held = pending(&s).await;
         check(&ctx, &mut checks).await;
         assert!(!held.is_finished());
@@ -531,7 +556,29 @@ mod tests {
         check(&ctx, &mut checks).await;
         assert!(matches!(held.await.unwrap(), Err(StoreError::Held)));
         s.write(|_| Ok(())).await.unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn revocation_retries_while_both_volumes_are_unavailable() {
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = root.0.join("store");
+        let keys = root.0.join("detached");
+        let data = root.0.join("bindings");
+        let mut ctx = context(node(Arc::new(Node::default()), "main").await, &dir);
+        Arc::get_mut(&mut ctx).unwrap().sampling_files =
+            Some(crate::nodes::SamplingFiles::new(&keys, &data, "regtest"));
+        let mut checks = Checks::default();
+        for _ in 0..3 {
+            check(&ctx, &mut checks).await;
+            assert!(!checks.revoked);
+            assert_eq!(store(&ctx).gate(), Gate::Held);
+        }
+        std::fs::create_dir(&data).unwrap();
+        let binding = data.join("regtest.sampling-binding");
+        std::fs::write(&binding, [0u8; 32]).unwrap();
+        check(&ctx, &mut checks).await;
+        assert!(checks.revoked);
+        assert!(!binding.exists());
     }
 
     #[tokio::test]

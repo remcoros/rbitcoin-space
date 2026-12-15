@@ -28,3 +28,4 @@
 0026_observer_coverage.sql f38b339b21b1fefd
 0027_endpoint_versions.sql 25a074c308263391
 0028_geography.sql 7465408b10860940
+0029_peer_sampling.sql f06dfc484111755b

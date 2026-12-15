@@ -37,7 +37,13 @@ A network is enabled when all six of its variables are set, and disabled when no
 
 Set `{NET}_NODES_ENABLED=true` to publish the [peer directory and statistics](API.md#bitcoin-nodes) for this network. The default is `false`. It requires `DATA_DIR` and works with the mempool engine off. Only enable it if you are comfortable sharing the composition of your connections. A rare combination of software, direction and age can make a peer recognizable even without an address.
 
-To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABLED=true` alongside `{NET}_NODES_ENABLED=true`. History defaults to off. It uses the same configured node and adds one read of `getblockchaininfo` per minute. The server keeps the outbound IP addresses and ports it samples in memory to deduplicate them within a UTC day. Only aggregate counts go to disk. Restarting clears the in-progress count. See [what the count measures](API.md#bitcoin-nodes).
+To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABLED=true` alongside `{NET}_NODES_ENABLED=true`. History defaults to off. It uses the same configured node and adds one read of `getblockchaininfo` per minute. By default the server deduplicates outbound endpoints in memory. Only counts go to disk and a restart clears the in-progress count. See [what the count measures](API.md#bitcoin-nodes).
+
+To resume after a restart, also set `{NET}_NODES_HISTORY_KEY_DIR` to a persistent, dedicated directory. Use an absolute path outside both `DATA_DIR` and `WEB_DIR`, writable only by the server (mode `0700`). The directory must already exist. Networks on one server can share it. Each has a separate daily key. Keep these keys out of backups and restrict access to the [checkpoint](STORE.md#peer-sampling-checkpoints). Someone with both the key and the database can test guesses about which endpoints the node connected to.
+
+With recovery enabled, the server checks the built frontend at startup. Every directory in `WEB_DIR` must be readable and every symbolic link must resolve inside that tree. Keep the frontend read-only while the server runs and restart after replacing it. For an API-only server, set `WEB_DIR=`.
+
+The server resumes only with the same key, [binding file](STORE.md#peer-sampling-checkpoints), network, UTC day and configured RPC host and port. Credential changes are fine. If you replace the node behind the same listener, stop the server and remove that network's `<network>.sampling-key` file before restarting. A missing key starts a fresh count. A key access error pauses sampling. To return to memory-only sampling, unset the directory variable, remove the key and binding file with the server stopped and restart. See [deployment](DEPLOY.md#the-data-directory).
 
 ### Address book observatory
 

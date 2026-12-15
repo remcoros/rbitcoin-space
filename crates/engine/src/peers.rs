@@ -1,4 +1,6 @@
 //! Aggregate observations from the operator's node. Each interval keeps its latest sample.
+pub mod sampling;
+
 use rusqlite::types::Type;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -145,7 +147,7 @@ pub struct Count {
     pub outbound: i64,
 }
 
-/// One complete UTC day. No endpoint identifiers enter the store.
+/// One complete UTC day. Only totals enter the daily history.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Day {
     pub start: i64,
@@ -165,10 +167,12 @@ pub async fn observe(
     point: Count,
     daily: bool,
     completed: Option<Day>,
+    checkpoint: Option<sampling::Checkpoint>,
 ) -> Result<History, store::Error> {
     store
         .try_write_from(generation, move |sql| {
             let today = point.time / DAY as i64 * DAY as i64;
+            sampling::save(sql, checkpoint)?;
             let days = if daily {
                 record_days(sql, today, completed)?
             } else {
@@ -355,6 +359,7 @@ mod tests {
                 } else {
                     None
                 },
+                None,
             )
             .await
             .unwrap();
@@ -383,6 +388,7 @@ mod tests {
                     outbound: 2,
                 },
                 false,
+                None,
                 None,
             )
             .await

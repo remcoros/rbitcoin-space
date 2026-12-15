@@ -132,6 +132,8 @@ pub struct NetworkConfig {
     pub nodes: bool,
     /// Count distinct outbound IP endpoints within each UTC day.
     pub node_history: bool,
+    /// A separate, persistent private directory opts into daily sampling checkpoints.
+    pub node_history_key_dir: Option<PathBuf>,
     /// Record aggregate address book counts and publish them if nodes is enabled.
     pub observatory: bool,
     /// Additional operator-owned RPC listeners for this chain's coverage measurements.
@@ -520,8 +522,24 @@ impl Config {
                         network.env_prefix()
                     ));
                 }
+                if let Some(dir) = &n.node_history_key_dir
+                    && !private_directory(dir, data_dir.iter().chain(web_dir.iter()))
+                {
+                    return Err(format!(
+                        "{}_NODES_HISTORY_KEY_DIR needs a private absolute directory outside DATA_DIR and WEB_DIR",
+                        network.env_prefix()
+                    ));
+                }
                 networks.push(n);
             }
+        }
+        if networks.iter().any(|n| n.node_history_key_dir.is_some())
+            && let Some(web) = &web_dir
+        {
+            check_web_tree(web).map_err(|_| {
+                "With sampling recovery, WEB_DIR must be readable and all links must resolve inside it"
+                    .to_owned()
+            })?;
         }
 
         let d = Limits::default();
@@ -873,6 +891,51 @@ where
     }
 }
 
+// Static files are served as the key owner. Check the immutable build once before listening.
+fn check_web_tree(dir: &std::path::Path) -> std::io::Result<()> {
+    let root = dir.canonicalize()?;
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_symlink() && !entry.path().canonicalize()?.starts_with(&root) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn private_directory<'a>(dir: &std::path::Path, roots: impl Iterator<Item = &'a PathBuf>) -> bool {
+    if !dir.is_absolute() {
+        return false;
+    }
+    let Ok(path) = dir.canonicalize() else {
+        return false;
+    };
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
+        return false;
+    }
+    meta.is_dir()
+        && roots
+            .filter_map(|root| root.canonicalize().ok())
+            // A symlink inside the web root also exposes a key stored outside it.
+            .all(|root| {
+                !path.starts_with(&root)
+                    && !dir
+                        .ancestors()
+                        .skip(1)
+                        .any(|parent| parent.canonicalize().is_ok_and(|p| p.starts_with(&root)))
+            })
+}
+
 /// `Ok(None)` when none of the network's variables are set; an error when only some are.
 fn network_config(
     network: Network,
@@ -896,7 +959,13 @@ fn network_config(
         .map(|(n, _)| n.as_str())
         .collect();
     let extra = var(&format!("{p}_OBSERVERS"));
+    let node_history_key_dir = var(&format!("{p}_NODES_HISTORY_KEY_DIR")).map(PathBuf::from);
     if missing.len() == names.len() {
+        if node_history_key_dir.is_some() {
+            return Err(format!(
+                "{p}_NODES_HISTORY_KEY_DIR needs a configured network"
+            ));
+        }
         if extra.is_some() {
             return Err(format!("{p}_OBSERVERS needs a configured network"));
         }
@@ -958,6 +1027,11 @@ fn network_config(
         Some("true") => return Err(format!("{p}_NODES_HISTORY_ENABLED needs {p}_NODES_ENABLED")),
         Some(_) => return Err(format!("{p}_NODES_HISTORY_ENABLED must be true or false")),
     };
+    if node_history_key_dir.is_some() && !node_history {
+        return Err(format!(
+            "{p}_NODES_HISTORY_KEY_DIR needs {p}_NODES_HISTORY_ENABLED"
+        ));
+    }
     let observatory = match var(&format!("{p}_OBSERVATORY_ENABLED")).as_deref() {
         None | Some("false") => false,
         Some("true") => true,
@@ -1028,6 +1102,7 @@ fn network_config(
         mempool,
         nodes,
         node_history,
+        node_history_key_dir,
         observatory,
         observers,
         lightning,
@@ -1301,6 +1376,63 @@ mod tests {
             let error = parse(&bad).unwrap_err();
             assert!(error.contains("SIGNET_OBSERVERS") && !error.contains("private-value"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_keys_require_a_private_directory_outside_web_and_store() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = &root.0;
+        let key = dir.join("keys");
+        std::fs::DirBuilder::new().mode(0o700).create(&key).unwrap();
+        let web = dir.join("web");
+        std::fs::create_dir(&web).unwrap();
+        let alias = web.join("alias");
+        symlink(&key, &alias).unwrap();
+        let mut v = signet();
+        v.extend([
+            ("DATA_DIR", "data"),
+            ("WEB_DIR", ""),
+            ("SIGNET_NODES_ENABLED", "true"),
+            ("SIGNET_NODES_HISTORY_KEY_DIR", alias.to_str().unwrap()),
+        ]);
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("needs SIGNET_NODES_HISTORY_ENABLED")
+        );
+        v.push(("SIGNET_NODES_HISTORY_ENABLED", "true"));
+        assert!(parse(&v).is_ok());
+        for (root, path) in [("DATA_DIR", dir), ("WEB_DIR", dir), ("WEB_DIR", &web)] {
+            v.push((root, path.to_str().unwrap()));
+            assert!(
+                parse(&v)
+                    .unwrap_err()
+                    .contains("SIGNET_NODES_HISTORY_KEY_DIR")
+            );
+            v.pop();
+        }
+        v.push(("WEB_DIR", web.to_str().unwrap()));
+        v.push(("SIGNET_NODES_HISTORY_KEY_DIR", key.to_str().unwrap()));
+        assert!(parse(&v).unwrap_err().contains("WEB_DIR"));
+        std::fs::remove_file(&alias).unwrap();
+        let assets = web.join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let link = assets.join("nested");
+        symlink(key.join("signet.sampling-key"), &link).unwrap();
+        assert!(parse(&v).unwrap_err().contains("WEB_DIR"));
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(web.join("index.html"), "test").unwrap();
+        symlink(web.join("index.html"), &link).unwrap();
+        assert!(parse(&v).is_ok());
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("SIGNET_NODES_HISTORY_KEY_DIR")
+        );
     }
 
     #[test]

@@ -652,11 +652,14 @@ One SQLite file per network, `<network>.sqlite`, with `-wal` and `-shm` beside i
 | Block audits: what we expected against what was mined | No: observed as each block arrived |
 | Mempool history, a sample a minute, rolled into hours and days | No |
 | The replacement record: what replaced what, and when it was first seen | No |
+| Peer counts and optional [daily checkpoints](STORE.md#peer-sampling-checkpoints) | No |
 | With Lightning on: channels opened and closed, and in `lightning/<network>/` the peer's node key and graph | The graph by a fresh sync of a few minutes; the closed channels no |
 
 Deleting it costs the backfill's time and loses the audits, the mempool chart's past and the replacement history for good. The node is untouched.
 
 **Size on mainnet:** 547 MB [measured](#one-day-on-mainnet) after the backfill and a day recorded. Estimated by table: block rows about 220 bytes a block, 215 MB for the whole chain; audits about 150 MB a year; mempool history under 3 MB; replacements about 2 MB; the write-ahead log up to 64 MB. The measured file is larger than those add up to; it was not split by table.
+
+**Optional daily peer counts across restarts.** For [restart recovery](CONFIG.md#bitcoin-nodes), create a dedicated `sampling-keys` directory beside the Compose file, owned by uid `65532`, mode `0700`. Add `./sampling-keys:/sampling-keys` to the server's volumes and set `{NET}_NODES_HISTORY_KEY_DIR=/sampling-keys` for each network using it. Keep this mount across upgrades and exclude it from backups. Use one server per store and key directory. A lost key costs the in-progress count. Closed days stay in SQLite.
 
 **Back up while it runs,** with SQLite's own backup from a throwaway container (the image has no shell or `sqlite3`). Copying the `.sqlite` file alone can give a corrupt copy, since recent writes live in `-wal`:
 
@@ -989,7 +992,7 @@ Without the argument it reports `revision` `unknown`, since `.git` is not in the
 | final | `gcr.io/distroless/cc-debian13:nonroot` | The binary at `/usr/local/bin/rbitcoin-space`, the DB-IP notice at `/usr/share/doc/rbitcoin-space/DB-IP.md` and the frontend at `/srv/web`. No shell, no package manager |
 
 - Defaults inside: `LISTEN_ADDR=0.0.0.0:8080` and `WEB_DIR=/srv/web`; `WEB_DIR=` runs it as API only. No `DATA_DIR`: without it the server keeps no store.
-- It runs as uid and gid 65532 with no capabilities and writes only to `/data`, so it runs with a read-only root filesystem. **It needs no writable `/tmp`:** SQLite keeps temporary data in memory ([`STORE.md`](STORE.md#temporary-data)), so do not add a tmpfs. Releases before 2026-11-14 needed one at mainnet's size.
+- It runs as uid and gid 65532 with no capabilities and by default writes only to `/data`, so it runs with a read-only root filesystem. **It needs no writable `/tmp`:** SQLite keeps temporary data in memory ([`STORE.md`](STORE.md#temporary-data)), so do not add a tmpfs. Releases before 2026-11-14 needed one at mainnet's size.
 - Its health check is the binary: `rbitcoin-space healthcheck` asks `/healthz` at `LISTEN_ADDR` and exits 0 on a 200. Do not use port 0 in a container: there is nothing to check.
 - [`.dockerignore`](../.dockerignore) is an allow-list: `Cargo.toml`, `Cargo.lock`, `crates/`, [`data/geoip/`](../data/geoip/README.md) (the embedded databases and their notice), `dev/load/` (a workspace member), `web/` (without `node_modules/` and `dist/`), and `design/`'s `tokens.css`, `logo.svg` and `fonts/`. `.env`, `target/` and the rest stay out.
 - Measured: 57.9 MB unpacked for arm64 (2026-11-13); 16.6 MB compressed for amd64 and 17.0 MB for arm64 (2026-11-12). A cold build takes about 2 minutes on GitHub's runners, 18 s on an Apple Silicon Mac with the base images pulled. The [release workflow](CI.md#releases) builds and publishes both architectures.

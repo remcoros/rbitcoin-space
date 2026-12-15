@@ -3,13 +3,30 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 
 use engine::history::{DAY, HOUR, MINUTE};
-use engine::peers::Day;
+use engine::peers::{
+    Day,
+    sampling::{self, CAPACITY, Checkpoint, Endpoint},
+};
+use engine::store::Store;
 use node::rpc::model::PeerSample;
 use serde::Serialize;
 
 use super::software;
 
-const CAPACITY: usize = 65_536;
+pub(super) mod key;
+use key::{Key, SamplingFiles};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Identity {
+    Socket(SocketAddr),
+    Tag([u8; 32]),
+}
+
+struct Recovery {
+    key: Key,
+    reset: bool,
+    changed: HashMap<[u8; 32], Endpoint>,
+}
 
 #[derive(Default)]
 pub(super) struct Window {
@@ -17,8 +34,9 @@ pub(super) struct Window {
     pub pending: Option<Day>,
     first: u64,
     last: Option<u64>,
-    hours: [u8; 24],
-    seen: HashMap<SocketAddr, &'static str>,
+    minutes: [u64; 24],
+    recovery: Option<Recovery>,
+    seen: HashMap<Identity, &'static str>,
     ipv4: u32,
     clients: BTreeMap<&'static str, u32>,
 }
@@ -47,6 +65,112 @@ impl Window {
         }
     }
 
+    pub async fn prepare(
+        &mut self,
+        store: &Store,
+        files: &SamplingFiles,
+        observer: &str,
+        time: u64,
+    ) -> Result<(), &'static str> {
+        if self.recovery.is_some() {
+            return Ok(());
+        }
+        let generation = self.generation;
+        let files = files.clone();
+        let observer = observer.to_owned();
+        let key =
+            tokio::task::spawn_blocking(move || files.open(&observer, time / DAY, generation != 0))
+                .await
+                .map_err(|_| "sampling_key")?
+                .map_err(|_| "sampling_key")?;
+        let saved = sampling::load(store, key.binding)
+            .await
+            .map_err(|e| e.label())?;
+        let restored =
+            tokio::task::spawn_blocking(move || saved.and_then(|s| Self::restore(s, time)))
+                .await
+                .map_err(|_| "sampling_restore")?;
+        let reset = restored.is_none();
+        let pending = self.pending;
+        *self = restored.unwrap_or_else(|| Self {
+            first: time,
+            ..Self::default()
+        });
+        self.generation = generation;
+        self.pending = pending;
+        self.recovery = Some(Recovery {
+            key,
+            reset,
+            changed: HashMap::new(),
+        });
+        Ok(())
+    }
+
+    fn restore(saved: Checkpoint, time: u64) -> Option<Self> {
+        let first = u64::try_from(saved.first).ok()?;
+        if first / DAY != time / DAY || saved.endpoints.len() > CAPACITY {
+            return None;
+        }
+        let mut day = Self {
+            first,
+            minutes: saved.minutes,
+            ..Self::default()
+        };
+        for (hour, mask) in day.minutes.iter().enumerate() {
+            if mask >> 60 != 0 {
+                return None;
+            }
+            if *mask == 0 {
+                continue;
+            }
+            let start = first / DAY * (DAY / MINUTE) + hour as u64 * 60;
+            if day.last.is_none() && start + u64::from(mask.trailing_zeros()) != first / MINUTE {
+                return None;
+            }
+            day.last = Some(start + 63 - u64::from(mask.leading_zeros()));
+        }
+        day.last?;
+        for row in saved.endpoints {
+            // Only known labels can enter a response, even from an operator-supplied backup.
+            let client = [
+                "Bitcoin Core",
+                "Bitcoin Knots",
+                "btcd",
+                "rbitcoin",
+                "Other",
+                "Unknown",
+            ]
+            .into_iter()
+            .find(|&name| name == row.client)?;
+            day.seen.insert(Identity::Tag(row.tag), client);
+            day.ipv4 += u32::from(row.ipv4);
+            *day.clients.entry(client).or_default() += 1;
+        }
+        (day.counts() == (saved.ipv4, saved.ipv6)).then_some(day)
+    }
+
+    pub fn checkpoint(&self) -> Option<Checkpoint> {
+        let recovery = self.recovery.as_ref()?;
+        let (ipv4, ipv6) = self.counts();
+        Some(Checkpoint {
+            binding: recovery.key.binding,
+            first: self.first as i64,
+            minutes: self.minutes,
+            ipv4,
+            ipv6,
+            endpoints: recovery.changed.values().cloned().collect(),
+            reset: recovery.reset,
+        })
+    }
+
+    pub fn committed(&mut self) {
+        self.pending = None;
+        if let Some(recovery) = &mut self.recovery {
+            recovery.reset = false;
+            recovery.changed.clear();
+        }
+    }
+
     pub fn add(
         &mut self,
         generation: u64,
@@ -56,6 +180,13 @@ impl Window {
         let slot = time / MINUTE;
         let start = time / DAY * DAY;
         self.expire(generation, time);
+        // A restart can refresh the directory within an already committed minute.
+        if self.recovery.is_some() && self.last == Some(slot) && time >= self.first {
+            for row in rows {
+                super::outbound(row)?;
+            }
+            return Ok(());
+        }
         if self.last.is_some_and(|last| slot <= last) {
             return Err("clock");
         }
@@ -65,7 +196,11 @@ impl Window {
             let Some(addr) = super::outbound(row)? else {
                 continue;
             };
-            sample.insert(addr, software(&p.subver).0);
+            let id = match &self.recovery {
+                Some(r) => Identity::Tag(r.key.tag(addr)),
+                None => Identity::Socket(addr),
+            };
+            sample.insert(id, (addr.is_ipv4(), software(&p.subver).0));
         }
         let new = sample
             .keys()
@@ -75,17 +210,17 @@ impl Window {
             return Err("peer_capacity");
         }
         let hour = self
-            .hours
+            .minutes
             .get_mut(((time - start) / HOUR) as usize)
             .ok_or("clock")?;
-        *hour += 1;
+        *hour |= 1 << (slot % 60);
         if self.last.is_none() {
             self.first = time;
         }
         self.last = Some(slot);
         // A reconnect can change client. Update the totals only after validating the whole sample.
-        for (addr, client) in sample {
-            match self.seen.insert(addr, client) {
+        for (id, (ipv4, client)) in sample {
+            match self.seen.insert(id, client) {
                 Some(old) if old == client => continue,
                 Some(old) => {
                     if let Some(n) = self.clients.get_mut(old) {
@@ -95,11 +230,21 @@ impl Window {
                         }
                     }
                 }
-                None => self.ipv4 += u32::from(addr.is_ipv4()),
+                None => self.ipv4 += u32::from(ipv4),
+            }
+            if let (Some(r), Identity::Tag(tag)) = (&mut self.recovery, id) {
+                r.changed.insert(
+                    tag,
+                    Endpoint {
+                        tag,
+                        ipv4,
+                        client: client.to_owned(),
+                    },
+                );
             }
             *self.clients.entry(client).or_default() += 1;
         }
-        if !self.hours.iter().all(|&n| n == 60) {
+        if !self.minutes.iter().all(|n| n.count_ones() == 60) {
             return Ok(());
         }
         let (ipv4, ipv6) = self.counts();
@@ -119,7 +264,7 @@ impl Window {
         let (ipv4, ipv6) = self.counts();
         Report {
             first: self.first,
-            hours: self.hours,
+            hours: self.minutes.map(|n| n.count_ones() as u8),
             ipv4,
             ipv6,
             clients: self.clients.clone(),
@@ -149,6 +294,8 @@ mod tests {
             },
         }
     }
+
+    mod restart;
 
     #[test]
     fn reconnects_count_once_and_only_totals_leave_the_window() {

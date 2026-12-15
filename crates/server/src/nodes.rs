@@ -1,4 +1,4 @@
-//! Observations of the configured node's connections. Only counts reach disk.
+//! Observations of the configured node's connections. Only counts reach disk by default.
 mod daily;
 pub(crate) mod observatory;
 mod payload;
@@ -12,7 +12,8 @@ use std::time::Duration;
 use axum::extract::{RawQuery, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use engine::history::{MINUTE, unix_now};
+pub(super) use daily::key::SamplingFiles;
+use engine::history::{DAY, MINUTE, unix_now};
 use engine::peers::{self, Count};
 use engine::store::{self, Gate};
 use logging::events::{PeerSampleFailed, PeerSampleRecovered};
@@ -30,7 +31,56 @@ const MAX_SESSIONS: usize = 1024;
 const DEADLINE: u64 = 10;
 
 #[derive(Default)]
-pub(super) struct Snapshots(Mutex<Vec<Payload>>);
+pub(super) struct Snapshots {
+    pages: Mutex<Vec<Payload>>,
+    failures: Mutex<Failures>,
+}
+
+#[derive(Default)]
+struct Failures {
+    sampling: u32,
+    revocation: u32,
+}
+
+impl Failures {
+    fn record(&mut self, error: &str) -> u32 {
+        // An RPC outage must never suppress the first warning that a reset could be lost.
+        let n = if error == "sampling_revoke" {
+            &mut self.revocation
+        } else {
+            &mut self.sampling
+        };
+        *n = n.saturating_add(1);
+        *n
+    }
+}
+
+impl Snapshots {
+    pub(super) fn failed(&self, network: &'static str, error: &'static str) {
+        let failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(error);
+        if failures.is_power_of_two() {
+            logging::emit(&PeerSampleFailed {
+                network,
+                error,
+                failures,
+            });
+        }
+    }
+
+    fn publish(&self, network: &'static str, pages: Vec<Payload>) {
+        *self.pages.lock().unwrap_or_else(PoisonError::into_inner) = pages;
+        let counts =
+            std::mem::take(&mut *self.failures.lock().unwrap_or_else(PoisonError::into_inner));
+        let failures = counts.sampling.saturating_add(counts.revocation);
+        if failures > 0 {
+            logging::emit(&PeerSampleRecovered { network, failures });
+        }
+    }
+}
 
 pub(super) async fn route(
     State(ctx): State<Arc<NetworkContext>>,
@@ -49,7 +99,11 @@ pub(super) async fn route(
     let index = usize::from(page)
         .checked_sub(1)
         .ok_or(ApiError::bad_request("invalid page"))?;
-    let pages = ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let pages = ctx
+        .nodes
+        .pages
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     if pages.is_empty() {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -252,9 +306,9 @@ async fn sample(
     store: &store::Store,
     window: &mut Option<daily::Window>,
     started: u64,
+    generation: u64,
 ) -> Result<Vec<Payload>, &'static str> {
-    let generation = store.generation();
-    if store.gate() != Gate::Open {
+    if store.gate() != Gate::Open || store.generation() != generation {
         return Err("held");
     }
     let (rows, time) = if let Some(day) = window {
@@ -306,17 +360,24 @@ async fn save(
     window: Option<&mut daily::Window>,
 ) -> Result<peers::History, &'static str> {
     let Some(day) = window else {
-        return peers::observe(store, generation, point, false, None)
+        return peers::observe(store, generation, point, false, None, None)
             .await
             .map_err(|e| e.label());
     };
     // A store hold can otherwise keep yesterday's addresses in memory indefinitely.
-    let write = peers::observe(store, generation, point, true, day.pending);
+    let write = peers::observe(
+        store,
+        generation,
+        point,
+        true,
+        day.pending,
+        day.checkpoint(),
+    );
     let history = tokio::time::timeout(Duration::from_secs(DEADLINE), write)
         .await
         .map_err(|_| "peer_late")?
         .map_err(|e| e.label())?;
-    day.pending = None;
+    day.committed();
     Ok(history)
 }
 
@@ -334,35 +395,37 @@ async fn next_interval(started: u64, interval: u64, mut clock: impl FnMut() -> u
 pub(super) async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
     let network = ctx.config.network.name();
-    let mut failures = 0u32;
     let mut window = ctx.config.node_history.then(daily::Window::default);
+    let observer = format!("{}:{}", ctx.config.rpc.host, ctx.config.rpc.port);
     loop {
+        let now = unix_now();
+        let generation = table.store.generation();
         if let Some(day) = &mut window {
-            day.expire(table.store.generation(), unix_now());
+            day.expire(generation, now);
         }
-        if table.store.gate() != Gate::Open {
+        if matches!(table.store.gate(), Gate::Held | Gate::Refused) {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        }
+        let prepared = match (&mut window, &ctx.sampling_files) {
+            (Some(day), Some(files)) => day.prepare(&table.store, files, &observer, now).await,
+            _ => Ok(()),
+        };
+        if prepared.is_ok() && table.store.gate() != Gate::Open {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
         let started = unix_now();
-        match sample(&ctx, &table.store, &mut window, started).await {
-            Ok(pages) => {
-                *ctx.nodes.0.lock().unwrap_or_else(PoisonError::into_inner) = pages;
-                if failures > 0 {
-                    logging::emit(&PeerSampleRecovered { network, failures });
-                    failures = 0;
-                }
-            }
-            Err(error) => {
-                failures = failures.saturating_add(1);
-                if failures.is_power_of_two() {
-                    logging::emit(&PeerSampleFailed {
-                        network,
-                        error,
-                        failures,
-                    });
-                }
-            }
+        if started / DAY != now / DAY {
+            continue;
+        }
+        let result = match prepared {
+            Ok(()) => sample(&ctx, &table.store, &mut window, started, generation).await,
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(pages) => ctx.nodes.publish(network, pages),
+            Err(error) => ctx.nodes.failed(network, error),
         }
         if window.is_some() {
             next_interval(started, MINUTE, unix_now).await;
@@ -378,6 +441,16 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn revocation_warnings_start_at_one_even_after_an_outage() {
+        let mut failures = Failures::default();
+        assert_eq!(failures.record("rpc_unavailable"), 1);
+        assert_eq!(failures.record("rpc_unavailable"), 2);
+        assert_eq!(failures.record("sampling_revoke"), 1);
+        assert_eq!(failures.record("sampling_revoke"), 2);
+        assert_eq!(failures.record("peer_late"), 3);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn crossed_minute_is_due_now_and_early_wakes_recheck_the_clock() {
