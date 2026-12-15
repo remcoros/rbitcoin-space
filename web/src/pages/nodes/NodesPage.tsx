@@ -1,6 +1,6 @@
 import { useSearchParams } from "@solidjs/router";
 import { Link } from "../../components/Link";
-import { formatDay } from "../../components/chart/scale";
+import { describeSeries, formatDay } from "../../components/chart/scale";
 import { createMemo, createSignal, For, lazy, Loading as Pending, onSettled, Show } from "solid-js";
 import { type Column, DataTable } from "../../components/DataTable";
 import { More } from "../../components/More";
@@ -46,6 +46,8 @@ interface Observation extends Endpoints {
   hours: number[];
   clients: Record<string, number>;
   days: Day[];
+  partial_days?: (Day & { minutes: number })[];
+  recovery?: boolean;
 }
 interface Summary {
   observation?: Observation;
@@ -121,6 +123,7 @@ function Observations(props: { network: Network }) {
   const daily = () =>
     search["view"] === "network" ? request.latest?.summary.observation : undefined;
   onSettled(() => {
+    if (search["view"] === "network") void Chart.preload();
     const refresh = () => {
       if (reportView() || document.hidden || request.loading || isNotFound(request.error)) return;
       // The server may have clamped a page that disappeared between observations.
@@ -396,6 +399,7 @@ function Breakdown(props: {
 }
 
 const DAY = 86_400;
+const FULL_DAY = DAY / 60;
 const total = (point: Endpoints) => point.ipv4 + point.ipv6;
 
 const hourly = (hour: number, n: number) =>
@@ -412,6 +416,13 @@ function NetworkView(props: { report: Observation; time: number }) {
           <h2>Sampled endpoints</h2>
           <strong class="num">{groupDigits(count())}</strong>
           <p>Since {formatUtc(props.report.first, false)}</p>
+          <p>
+            {props.report.recovery === undefined
+              ? "Restart recovery status unknown"
+              : props.report.recovery
+                ? "Restart recovery enabled"
+                : "This count resets on restart"}
+          </p>
         </div>
         <div class="nodes__coverage">
           <SectionHeader title="Sampling coverage">{formatDay(props.time)} UTC</SectionHeader>
@@ -434,8 +445,8 @@ function NetworkView(props: { report: Observation; time: number }) {
             <span>24</span>
           </div>
           <p>
-            {groupDigits(minutes())} of {groupDigits(1440)} minutes sampled.{" "}
-            {missing() > 0 ? "Partial day. Excluded from daily comparisons." : "No gaps so far."}
+            {groupDigits(minutes())} of {groupDigits(FULL_DAY)} minutes sampled.{" "}
+            {missing() > 0 ? "Incomplete day. Excluded from daily comparisons." : "No gaps so far."}
           </p>
           <More label="Minutes sampled by hour">
             <ul class="nodes__hourly">
@@ -462,7 +473,7 @@ function NetworkView(props: { report: Observation; time: number }) {
           />
         </div>
       </Show>
-      <DailyHistory days={props.report.days} />
+      <DailyHistory report={props.report} />
       <More>
         <p>
           Every minute this node checks its outbound Bitcoin connections. Each IP address and port
@@ -474,64 +485,120 @@ function NetworkView(props: { report: Observation; time: number }) {
           One node’s connections cannot tell us how many Bitcoin nodes are reachable worldwide.
         </p>
         <p>
-          The strip shows the fraction of minutes sampled in each hour. A restart clears the current
-          sample. Only days with all 1,440 readings enter the chart. A dash means the comparison day
-          is missing.
+          The strip shows how much of each hour this node sampled.{" "}
+          <Show when={props.report.recovery !== undefined}>
+            {props.report.recovery === true
+              ? "After a restart the count can resume from a matching checkpoint. Missed minutes stay missing."
+              : "After a restart this node starts a fresh count."}
+          </Show>
+        </p>
+        <p>
+          A complete day has all 1,440 readings.{" "}
+          <Show when={props.report.partial_days} fallback="This server reports only complete days.">
+            Near complete means at least 99% of the day, with up to 14 minutes missing. Partial days
+            have fewer readings. Counts are never scaled up. If sampling starts over, daily history
+            keeps the count with the most sampled minutes.
+          </Show>{" "}
+          Missing dates leave gaps in the chart. A dash means there is no complete day on the exact
+          comparison date.
         </p>
       </More>
     </>
   );
 }
 
-function DailyHistory(props: { days: Day[] }) {
+const coverageLabel = (percent: number) => {
+  if (percent === 100) return "100% complete";
+  return `${percent.toFixed(2)}% ${percent >= 99 ? "near complete" : "partial"}`;
+};
+
+function DailyHistory(props: { report: Observation }) {
   const [range, setRange] = createSignal(30);
-  const latest = () => props.days.at(-1);
+  const complete = () => props.report.days.at(-1);
+  const days = createMemo(() => {
+    const all = props.report.days.map((day) => ({ ...day, minutes: FULL_DAY }));
+    all.push(...(props.report.partial_days ?? []));
+    all.sort((a, b) => a.start - b.start);
+    return all;
+  });
+  const latest = () => days().at(-1);
   const points = createMemo(() =>
-    props.days.filter((p) => p.start > (latest()?.start ?? 0) - range() * DAY),
+    days().filter((p) => p.start > (latest()?.start ?? 0) - range() * DAY),
   );
+  const times = createMemo(() => points().map((p) => p.start));
   const totals = createMemo(() => points().map((p) => total(p)));
+  const incomplete = createMemo(() => points().filter((p) => p.minutes < FULL_DAY).length);
+  const summary = () => {
+    if (incomplete() === 0) return describeSeries("Endpoints", times(), totals(), groupDigits);
+    const full = points().filter((p) => p.minutes === FULL_DAY);
+    const coverage = `${full.length} complete and ${incomplete()} incomplete. Only complete days count toward changes.`;
+    if (full.length === 0) return `Days sampled in this period. ${coverage}`;
+    const trend = describeSeries(
+      "Endpoints on complete days",
+      full.map((p) => p.start),
+      full.map((p) => total(p)),
+      groupDigits,
+    );
+    return `${trend} ${coverage}`;
+  };
   const change = (day: Day, interval: number) => {
-    const base = props.days.find((p) => p.start === day.start - interval * DAY);
+    const base = props.report.days.find((p) => p.start === day.start - interval * DAY);
     if (!base) return "—";
     return endpointChange(total(day), total(base));
   };
   return (
-    <section>
+    <section class="nodes__daily">
       <SectionHeader title="Daily endpoints">
-        <Show when={latest()}>
+        <Show when={complete()}>
           {(day) => <>Latest complete day · {formatDay(day().start)} UTC</>}
         </Show>
       </SectionHeader>
+      <Show when={complete()}>
+        {(day) => (
+          <dl class="nodes__changes">
+            <div>
+              <dt>Endpoints</dt>
+              <dd>{groupDigits(total(day()))}</dd>
+            </div>
+            <For each={[1, 7, 30, 90]}>
+              {(n) => (
+                <div>
+                  <dt>{n}-day change</dt>
+                  <dd>{change(day(), n)}</dd>
+                </div>
+              )}
+            </For>
+          </dl>
+        )}
+      </Show>
       <Show
         when={latest()}
-        fallback={<p>Daily history starts after the first full UTC day of sampling.</p>}
+        fallback={
+          <p>
+            {props.report.partial_days
+              ? "Today’s count enters daily history after midnight UTC."
+              : "Daily history starts after the first complete UTC day of sampling."}
+          </p>
+        }
       >
         {(day) => (
           <>
-            <dl class="nodes__changes">
-              <div>
-                <dt>Endpoints</dt>
-                <dd>{groupDigits(total(day()))}</dd>
-              </div>
-              <For each={[1, 7, 30, 90]}>
-                {(n) => (
-                  <div>
-                    <dt>{n}-day change</dt>
-                    <dd>{change(day(), n)}</dd>
-                  </div>
-                )}
-              </For>
-            </dl>
-            <Show when={points().length === 1}>
+            <Show when={incomplete() > 0}>
+              <p class="nodes__legend">
+                Diamonds mark incomplete days. Only complete days count toward changes.
+              </p>
+            </Show>
+            <Show when={points().length === 1 && incomplete() === 0}>
               <p>One complete day in this period. The trend needs two.</p>
             </Show>
             <Pending fallback={<Loading label="Loading the chart" />}>
               <Chart
                 label="Sampled outbound endpoints"
+                summary={summary()}
                 view={String(range())}
                 height={220}
                 domain={[day().start - (range() - 1) * DAY, day().start]}
-                x={points().map((p) => p.start)}
+                x={times()}
                 left={
                   Math.max(...totals()) < 4
                     ? { format: groupDigits, domain: [0, 4] }
@@ -544,20 +611,32 @@ function DailyHistory(props: { days: Day[] }) {
                     values: totals(),
                     draw: "line",
                     marks: true,
+                    partial: points().map((p) => p.minutes < FULL_DAY),
                     format: groupDigits,
                   },
                 ]}
                 notes={[
                   { name: "IPv4", values: points().map((p) => p.ipv4), format: groupDigits },
                   { name: "IPv6", values: points().map((p) => p.ipv6), format: groupDigits },
+                  {
+                    name: "Minutes sampled",
+                    values: points().map((p) => p.minutes),
+                    format: groupDigits,
+                  },
+                  {
+                    name: "Coverage",
+                    rawUnit: "%",
+                    values: points().map((p) => Math.round((10000 * p.minutes) / FULL_DAY) / 100),
+                    format: coverageLabel,
+                  },
                 ]}
               />
             </Pending>
-            <Show when={props.days.length > 1}>
+            <Show when={days().length > 1}>
               <div
                 class="nodes__range"
                 role="group"
-                aria-label="Days through the latest complete day"
+                aria-label="Days through the latest sampled day"
               >
                 <For each={[30, 90]}>
                   {(n) => (

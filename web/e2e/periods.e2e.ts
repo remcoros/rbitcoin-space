@@ -158,6 +158,41 @@ test("late Network discovery leaves the address book and period links in place",
   }
 });
 
+test("a partial zero leaves the previous complete zero visible at 90 days", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  const time = Math.floor(Date.now() / 1000);
+  const day = 86_400;
+  const today = time - (time % day);
+  const zero = { ipv4: 0, ipv6: 0 };
+  const observation = {
+    ...zero,
+    first: time,
+    hours: Array.from({ length: 24 }, (_, i) => Number(i === Math.floor((time - today) / 3600))),
+    recovery: false,
+    clients: {},
+    days: [{ ...zero, start: today - 2 * day }],
+    partial_days: [{ ...zero, start: today - day, minutes: 300 }],
+  };
+  await page.route("**/regtest/app/nodes?*", (route) =>
+    route.fulfill({ json: { summary: { time, observation }, page: 1, pages: 1, peers: [] } }),
+  );
+  await page.goto("/regtest/nodes?view=network");
+  const range = page.getByRole("button", { name: "90 days" });
+  await range.click();
+  await expect(range).toHaveAttribute("aria-pressed", "true");
+  const diamond = page.locator(".chart__partial");
+  await expect(diamond).toBeVisible();
+  await page.locator(".chart").scrollIntoViewIfNeeded();
+  const exposed = (selector: string) =>
+    page.locator(selector).evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === el;
+    });
+  expect(await exposed(".chart__line")).toBe(true);
+  await page.getByRole("slider").press("ArrowLeft");
+  expect(await exposed(".chart__dot")).toBe(true);
+});
+
 test("the selected country stays in sync when the rankings refresh", async ({ page }) => {
   await stubGeography(page);
   await page.goto("/regtest/nodes?view=geography");

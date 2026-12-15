@@ -126,6 +126,15 @@
     border-top: 2.5px dashed var(--series-2);
     border-radius: 0;
   }
+  .chart__key--partial::before {
+    content: "";
+    display: block;
+    width: 8px;
+    height: 8px;
+    margin: 1px auto;
+    border: 2px solid var(--series-2);
+    transform: rotate(45deg);
+  }
   .chart__key--band-1 {
     background: color-mix(in oklab, var(--series-1) 18%, transparent);
   }
@@ -287,6 +296,11 @@
   }
   .chart__mark--2 {
     fill: var(--series-2);
+  }
+  .chart__partial {
+    stroke: var(--series-2);
+    stroke-width: 2;
+    fill: var(--color-surface);
   }
   /* A lane of counts under the plot (ChartLane): its colours are the page's, by layer. */
   .chart__lane-at {

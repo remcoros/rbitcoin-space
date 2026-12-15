@@ -250,6 +250,30 @@ export const PAGES: SweptPage[] = [
     ready: (p) => p.getByRole("slider"),
   },
   {
+    path: "/regtest/nodes?view=network",
+    stub: async (page) => {
+      const time = Math.floor(Date.now() / 1000);
+      const day = 86_400;
+      const today = time - (time % day);
+      const observation = {
+        first: time,
+        hours: Array.from({ length: 24 }, (_, i) =>
+          Number(i === Math.floor((time - today) / 3600)),
+        ),
+        recovery: true,
+        ipv4: 12,
+        ipv6: 4,
+        clients: { "Bitcoin Core": 16 },
+        days: [4, 3, 2].map((n) => ({ start: today - n * day, ipv4: 1250 + n, ipv6: 320 })),
+        partial_days: [{ start: today - day, ipv4: 1182, ipv6: 287, minutes: 1439 }],
+      };
+      await page.route("**/regtest/app/nodes?*", (route) =>
+        route.fulfill({ json: { summary: { time, observation }, page: 1, pages: 1, peers: [] } }),
+      );
+    },
+    ready: (p) => p.getByRole("slider"),
+  },
+  {
     path: "/regtest/nodes?view=geography",
     stub: stubGeography,
     ready: (p) => p.getByRole("slider"),

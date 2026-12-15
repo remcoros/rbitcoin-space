@@ -655,6 +655,8 @@ How often this server's recommended fees … were mined in time, against an 85% 
 
 The [node page](API.md#bitcoin-nodes) names its local vantage point next to the title. The count and age distribution share one panel. The six age groups have equal space and a common zero baseline, with horizontal bars on phones. Software and network shares use all current sessions. The directory shows one row per connection without identifiers. The history chart labels five-minute intervals by their start in UTC. After three minutes without an update the last observation stays visible with a warning.
 
+The Network view keeps today's count and hourly coverage separate from daily history. The line connects consecutive complete UTC days. Hollow ochre diamonds mark incomplete counts at their observed values. The readout and figures label days with 1 to 14 missing minutes as near complete (at least 99% sampled) and shorter windows as partial. Both stay out of comparisons. A day with no readings leaves a gap, while a measured zero sits on the baseline.
+
 The Address book view pairs a single bar split by IPv4 and IPv6 with exact counts, outbound connections in the book and changes over a day and a week. It names the time of the latest reading and warns after 30 minutes without one. The history chart shows the full selected period, with gaps for missing observations and a dot for a single reading. Figures and CSV are available from the first reading.
 
 On Coverage, version adoption pairs a ranked list with the selected group’s share over time. The selected row has a leading line and a tinted background. Each row shows a count and percentage alongside its bar. The chart stacks below the list on smaller screens and uses a fixed 0–100% scale for comparisons.

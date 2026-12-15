@@ -88,6 +88,8 @@ export interface ChartSeries {
    * they stand {@link MARK_SPACING} px or more apart, so a line between two reads as two looks.
    */
   marks?: boolean;
+  /** Incomplete samples on a line keep their values but stand alone as hollow diamonds. */
+  partial?: readonly boolean[];
   /** A step holds its last value on to this time (a balance that has not changed since). */
   until?: number;
   /** Columns: each point's fee band (1–12), which fills its column; null for none (muted). */
@@ -267,6 +269,7 @@ export interface ChartProps {
 const TAP_SLOP = 22;
 /** Samples this far apart on screen, or farther, are each marked (`ChartSeries.marks`). */
 const MARK_SPACING = 24;
+const partialAt = (s: ChartSeries, i: number) => s.draw === "line" && s.partial?.[i] === true;
 
 const MARGIN = { top: 10, bottom: 26, left: 66, right: 14, rightAxis: 58 };
 /** A lane's height under the plot, px, with the room above it. */
@@ -566,16 +569,28 @@ export default function Chart(props: ChartProps) {
         const wide = Math.max(labelWidth([p.label], box), p.sub ? labelWidth([p.sub], box) : 0);
         return [{ ...p, x0, x1, named: x1 - x0 >= wide + 12 }];
       }),
-      lines: series().map((s) =>
-        s.draw === "columns"
-          ? ""
-          : linePath(xs, s.values, sx, yOf(s), gap, s.draw === "step" || s.draw === "step-area") +
-            held(s, yOf(s)),
+      lines: series().map((s) => {
+        if (s.draw === "columns") return "";
+        const values = s.partial ? s.values.map((v, i) => (partialAt(s, i) ? null : v)) : s.values;
+        return (
+          linePath(xs, values, sx, yOf(s), gap, s.draw === "step" || s.draw === "step-area") +
+          held(s, yOf(s))
+        );
+      }),
+      partialScale: Math.min(1, spread / 11),
+      partials: series().flatMap((s) =>
+        s.partial
+          ? xs.flatMap((x, i) => {
+              const v = s.values[i];
+              return partialAt(s, i) && typeof v === "number" ? [{ x: sx(x), y: yOf(s)(v) }] : [];
+            })
+          : [],
       ),
       marks: series().map((s) =>
         s.marks === true && spread >= MARK_SPACING
           ? xs.flatMap((x, i) => {
               const v = s.values[i];
+              if (partialAt(s, i)) return [];
               return typeof v === "number" ? [{ x: sx(x), y: yOf(s)(v) }] : [];
             })
           : [],
@@ -646,7 +661,7 @@ export default function Chart(props: ChartProps) {
       rare: false,
     })),
     ...series().map((s) => ({
-      kind: s.draw === "columns" ? "fee" : `line-${s.tone ?? 1}`,
+      kind: s.draw === "columns" ? "fee" : partialAt(s, i) ? "partial" : `line-${s.tone ?? 1}`,
       band: false,
       style: s.draw === "columns" ? columnStyle(s.fees?.[i]) : undefined,
       layer: -1,
@@ -1227,6 +1242,23 @@ export default function Chart(props: ChartProps) {
                   </For>
                 )}
               </For>
+              <line
+                class="chart__axis"
+                x1={f().left}
+                x2={f().right}
+                y1={f().bottom}
+                y2={f().bottom}
+              />
+              {/* On a dense plot a diamond must leave the next day's lone tick visible. */}
+              <For each={f().partials}>
+                {(p) => (
+                  <path
+                    class="chart__partial"
+                    transform={`translate(${p.x} ${p.y}) scale(${f().partialScale} 1)`}
+                    d="M0 -4l4 4-4 4-4-4Z"
+                  />
+                )}
+              </For>
               <For each={f().lines}>
                 {(d, k) => (
                   <path class={`chart__line chart__line--${series()[k()]?.tone ?? 1}`} d={d} />
@@ -1267,13 +1299,6 @@ export default function Chart(props: ChartProps) {
                   </g>
                 )}
               </For>
-              <line
-                class="chart__axis"
-                x1={f().left}
-                x2={f().right}
-                y1={f().bottom}
-                y2={f().bottom}
-              />
               <Show when={f().lane}>
                 {(l) => (
                   <g
@@ -1386,7 +1411,7 @@ export default function Chart(props: ChartProps) {
                   />
                   <For each={series()}>
                     {(s) => (
-                      <Show when={typeof s.values[index()] === "number"}>
+                      <Show when={typeof s.values[index()] === "number" && !partialAt(s, index())}>
                         <circle
                           class={`chart__dot chart__dot--${s.tone ?? 1}`}
                           cx={pointPx(f().slots, props.x, f().sx, index())}
