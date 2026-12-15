@@ -1300,9 +1300,16 @@ The peer directory, address book and geography reports keep plain JSON and prepa
 
 ### Network observations
 
-When daily history is enabled, `summary.observation` contains `first` (Unix time of the first valid reading in this window), `hours` (24 counts of sampled minutes by UTC hour), `ipv4`, `ipv6`, `clients` and `days`. The current window runs from `first` through `summary.time`. Each outbound IPv4 or IPv6 address and port counts once, using its last reported client. Private IPs qualify. Inbound connections, anonymous networks and unnegotiated sessions do not. Brief connections between readings can be missed. These figures describe one observer and cannot establish public reachability or network size.
+When daily history is enabled, `summary.observation` contains `first` (Unix time of the first valid reading in this window), `hours` (24 counts of sampled minutes by UTC hour), `ipv4`, `ipv6`, `clients`, `recovery`, `days` and `partial_days`. The current window runs from `first` through `summary.time`. Each outbound IPv4 or IPv6 address and port counts once, using its last reported client. Private IPs qualify. Inbound connections, anonymous networks and unnegotiated sessions do not. Brief connections between readings can be missed. These figures describe one observer and cannot establish public reachability or network size.
 
-Each read checks the configured chain and requires `initialblockdownload` to be false. A late read (ten seconds or a minute boundary), a malformed endpoint or exceeding 65,536 distinct endpoints invalidates that sample. A restart clears the count unless [restart recovery](CONFIG.md#bitcoin-nodes) is configured and a matching checkpoint exists. Reading again in an already sampled minute refreshes the directory without adding another minute. Minutes missed during downtime remain gaps. A change in the store's chain check resets the window. Only days with all 1,440 minutes sampled enter [daily history](STORE.md#tables). Each row has `start` (midnight UTC in Unix seconds), `ipv4` and `ipv6`, oldest first. A complete day can have zero endpoints. Missing days have no row. Comparisons use the exact earlier UTC date and omit percentage change from a zero baseline.
+Each read checks the configured chain and requires `initialblockdownload` to be false. A late read (ten seconds or a minute boundary), a malformed endpoint or exceeding 65,536 distinct endpoints invalidates that sample. A restart clears the count unless [restart recovery](CONFIG.md#bitcoin-nodes) is configured and a matching checkpoint exists. Reading again in an already sampled minute refreshes the directory without adding another minute. Minutes missed during downtime remain gaps. A change in the store's chain check resets the window. The `recovery` flag indicates whether the server checkpoints the current window. It does not tell you whether a restart occurred.
+
+Both [daily history](STORE.md#tables) arrays cover the previous 91 UTC dates, oldest first. They exclude today. Each row has `start` (midnight UTC in Unix seconds), `ipv4` and `ipv6`.
+
+- `days` contains only complete days with all 1,440 minutes sampled. Comparisons use the exact earlier complete UTC date and omit percentage change from a zero baseline.
+- `partial_days` adds `minutes` (1–1,439) for incomplete days. These are observed counts without extrapolation. If a reset splits a day, the window with the most sampled minutes wins. The latest partial commit breaks a tie. Independent windows can overlap, so their counts are never added.
+
+A sampled day can have zero endpoints. A day without a saved reading appears in neither array.
 
 ### Address book reports
 

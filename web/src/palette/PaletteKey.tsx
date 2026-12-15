@@ -4,7 +4,7 @@
 import { useBeforeLeave } from "@solidjs/router";
 import { dynamic } from "@solidjs/web";
 import { type Component, createSignal, For, onSettled, Show } from "solid-js";
-import { retryFiles } from "../lib/chunks";
+import { paletteStyle, retryFiles, retryStyle } from "../lib/chunks";
 import { createLoader, createOpener } from "./loader";
 import { IDLE, type Opener } from "./opener";
 import type { PaletteProps } from "./Palette";
@@ -24,6 +24,24 @@ export function isPaletteKey(e: KeyboardEvent, onApple: boolean): boolean {
   return k && (onApple ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
 }
 
+let incomplete = 0;
+
+async function retry(): Promise<void> {
+  // Vite replaces a failed stylesheet on import. A truncated one can fire load and stay cached.
+  if (incomplete > 0) {
+    const styles = document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]');
+    const link = [...styles].find((style) => paletteStyle.test(style.href));
+    if (link) {
+      const url = new URL(link.href);
+      url.searchParams.set("retry", String(incomplete));
+      await retryStyle(link, url.href);
+    }
+    return;
+  }
+  // Leave the page's failed files for the shell.
+  await retryFiles((href) => /\/Palette-[^/]*\.js$/.test(href));
+}
+
 /** Whether Palette.css is applied: it gives `.palette-probe` a custom property of its own. */
 function styled(): boolean {
   const probe = document.createElement("span");
@@ -31,6 +49,7 @@ function styled(): boolean {
   document.body.append(probe);
   const on = getComputedStyle(probe).getPropertyValue("--palette-styled").trim() === "1";
   probe.remove();
+  if (!on) incomplete++;
   return on;
 }
 
@@ -40,9 +59,7 @@ function styled(): boolean {
  * not leave the palette unstyled for the life of the page.
  */
 const load = createLoader<Component<PaletteProps>>({
-  // Its own files only (the chunk is named for Palette.tsx): a page's failed files stay on the
-  // list for the shell, which is waiting to ask for them and needs to hear what they proved.
-  retry: () => retryFiles((href) => /\/Palette-[^/]*\.(?:css|js)$/.test(href)),
+  retry,
   load: async () => (await import("./Palette")).default,
   styled,
 });
@@ -137,6 +154,7 @@ export function PaletteKey(props: {
           type="button"
           class="palette-hint"
           aria-label="Go to"
+          aria-busy={state().kind === "loading" ? "true" : "false"}
           aria-keyshortcuts={onApple ? "Meta+K" : "Control+K"}
           title={`Go to a page, pool, date or ID (${hint.join(onApple ? "" : " ")})`}
           onPointerEnter={warm}
@@ -153,6 +171,7 @@ export function PaletteKey(props: {
           ref={go}
           type="button"
           class="palette-go"
+          aria-busy={state().kind === "loading" ? "true" : "false"}
           onPointerDown={(e) => {
             // A press keeps focus in the search, so the control stays under the finger.
             e.preventDefault();

@@ -89,7 +89,7 @@ async fn restart_restores_the_last_commit_with_gaps_and_reconnects() {
         .unwrap();
     save(&store, &mut day, next).await.unwrap();
     let mut restored = resume(&store, &dir, next).await;
-    let report = restored.report(vec![]);
+    let report = restored.report(vec![], vec![]);
     assert_eq!(report.first, first);
     assert_eq!((report.ipv4, report.ipv6), (1, 1));
     assert_eq!(
@@ -125,6 +125,47 @@ async fn restart_restores_the_last_commit_with_gaps_and_reconnects() {
 }
 
 #[tokio::test]
+async fn a_restart_after_midnight_publishes_only_committed_minutes() {
+    let root = TempDir::new().unwrap();
+    let dir = root.0.join("store");
+    let open = || Store::open(&dir, "regtest", Default::default()).unwrap();
+    let store = open();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let first = DAY + HOUR;
+    let mut day = resume(&store, &dir, first).await;
+    day.add(0, first, &[row(addr)]).unwrap();
+    save(&store, &mut day, first).await.unwrap();
+    let next = first + 2 * MINUTE;
+    let mut day = resume(&store, &dir, next).await;
+    day.add(0, next, &[row(addr)]).unwrap();
+    let history = save(&store, &mut day, next).await.unwrap();
+    assert!(history.days.is_empty() && history.partial_days.is_empty());
+    assert!(day.report(vec![], vec![]).recovery);
+    store.close().await;
+
+    // A new window with no key has no way to identify reconnects to the old one.
+    let store = open();
+    let mut day = Window::default();
+    day.add(0, next + MINUTE, &[]).unwrap();
+    save(&store, &mut day, next + MINUTE).await.unwrap();
+    store.close().await;
+
+    let store = open();
+    let mut day = Window::default();
+    day.add(0, 3 * DAY, &[]).unwrap();
+    let history = save(&store, &mut day, 3 * DAY).await.unwrap();
+    let report = day.report(history.days, history.partial_days);
+    assert!(!report.recovery);
+    assert!(report.days.is_empty());
+    assert_eq!(
+        serde_json::to_value(report.partial_days).unwrap(),
+        serde_json::json!([{"start":DAY,"minutes":2,"ipv4":1,"ipv6":0}])
+    );
+    store.close().await;
+}
+
+#[tokio::test]
 async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
     let root = TempDir::new().unwrap();
     let dir = root.0.join("store");
@@ -151,8 +192,14 @@ async fn a_complete_day_can_span_restarts_and_only_totals_survive_midnight() {
         [Day {
             start: DAY as i64,
             ipv4: 1,
-            ipv6: 0
+            ipv6: 0,
+            minutes: 1440,
         }]
+    );
+    assert!(history.partial_days.is_empty());
+    assert_eq!(
+        serde_json::to_value(history.days).unwrap(),
+        serde_json::json!([{"start":DAY,"ipv4":1,"ipv6":0}])
     );
     assert!(sampling::load(&store, old).await.unwrap().is_none());
     assert_eq!(

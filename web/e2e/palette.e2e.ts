@@ -862,18 +862,21 @@ test.describe("an open after the palette's files failed to download", () => {
     await page.goto("/regtest/blocks");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Blocks");
     await shortcut(page);
-    await page.waitForTimeout(1000);
+    await expect.poll(() => refused).toBe(1);
+    await expect(page.locator(".palette-hint")).toHaveAttribute("aria-busy", "false");
     await expect(palette(page)).toHaveCount(0);
     await shortcut(page);
     await expect(palette(page)).toBeVisible();
     expect(await styledPanel(page)).toBe("16px");
     expect(refused).toBe(2);
+    await expect(page.locator('link[rel="stylesheet"][href*="/assets/Palette-"]')).toHaveCount(1);
   });
   test("a stylesheet that arrives cut short does not pass for a whole one", async ({ page }) => {
     let asked = 0;
-    await page.route(/\/assets\/Palette-[^/]+\.css$/, async (route) => {
+    await page.route(/\/assets\/Palette-[^/]+\.css(?:\?retry=\d+)?$/, async (route) => {
       asked++;
       if (asked === 1) return route.fulfill({ status: 503, body: "" });
+      if (asked > 2) return route.continue();
       // The second answer is the stylesheet's first half, cut at a rule's end so that it parses.
       const text = await (await route.fetch()).text();
       const cut = text.indexOf("}", Math.floor(text.length / 2)) + 1;
@@ -882,13 +885,23 @@ test.describe("an open after the palette's files failed to download", () => {
     await page.goto("/regtest/blocks");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Blocks");
     await shortcut(page);
-    await page.waitForTimeout(1000);
+    const hint = page.locator(".palette-hint");
+    await expect.poll(() => asked).toBe(1);
+    await expect(hint).toHaveAttribute("aria-busy", "false");
     await expect(palette(page)).toHaveCount(0);
     await shortcut(page);
     await expect.poll(() => asked).toBe(2);
-    await page.waitForTimeout(1000);
+    await expect(hint).toHaveAttribute("aria-busy", "false");
     // Half a stylesheet is applied, and the palette still does not open without the whole of it.
     await expect(palette(page)).toHaveCount(0);
+    const style = page.locator('link[rel="stylesheet"][href*="/assets/Palette-"]');
+    await expect(style).toHaveCount(1);
+    expect(asked).toBe(2);
+    await shortcut(page);
+    await expect(palette(page)).toBeVisible();
+    expect(await styledPanel(page)).toBe("16px");
+    await expect(style).toHaveCount(1);
+    expect(asked).toBe(3);
   });
 
   test("a press while another page's stylesheet is being recovered leaves that recovery whole", async ({

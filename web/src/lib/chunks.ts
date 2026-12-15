@@ -1,20 +1,23 @@
 // Code and styles loaded on demand, and what to do when they fail to download (docs/FRONTEND.md,
 // "When a page's files fail to load").
 
-/** Stylesheets whose download failed. Vite never asks for one again by itself. */
+/** Stylesheets the app needs to request again. */
 const failedStyles = new Set<HTMLLinkElement>();
 /** Scripts whose `<link rel="modulepreload">` failed: Vite preloads a page's code and its imports. */
 const failedScripts = new Set<string>();
+/** Vite retries failed palette styles on import. PaletteKey handles incomplete ones. */
+export const paletteStyle = /\/Palette-[^/?]+\.css(?:\?|$)/;
 
-/** Notes every stylesheet and script preload that fails from now on. Call once, before the first page loads. */
+/** Tracks failed downloads for the shell. Call once, before the first page loads. */
 export function watchFiles(): void {
   // Capture: a load error does not bubble.
   document.addEventListener(
     "error",
     (e) => {
       if (!(e.target instanceof HTMLLinkElement)) return;
-      if (e.target.rel === "stylesheet") failedStyles.add(e.target);
-      else if (e.target.rel === "modulepreload") failedScripts.add(e.target.href);
+      if (e.target.rel === "stylesheet") {
+        if (!paletteStyle.test(e.target.href)) failedStyles.add(e.target);
+      } else if (e.target.rel === "modulepreload") failedScripts.add(e.target.href);
     },
     true,
   );
@@ -26,6 +29,19 @@ export function watchFiles(): void {
  */
 export function noteFailedStyle(link: HTMLLinkElement): void {
   failedStyles.add(link);
+}
+
+/** Replace a stylesheet in place, keeping its position in the cascade. */
+export function retryStyle(old: HTMLLinkElement, href?: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const link = old.cloneNode() as HTMLLinkElement;
+    if (href !== undefined) link.href = href;
+    link.addEventListener("load", () => resolve(), { once: true });
+    link.addEventListener("error", () => reject(new Error(`Could not load ${link.href}`)), {
+      once: true,
+    });
+    old.replaceWith(link);
+  });
 }
 
 /**
@@ -45,17 +61,7 @@ export async function retryFiles(only?: (href: string) => boolean): Promise<{ sc
   for (const link of links) failedStyles.delete(link);
   for (const href of scripts) failedScripts.delete(href);
   const settled = await Promise.allSettled([
-    ...links.map(
-      (old) =>
-        new Promise<void>((resolve, reject) => {
-          const link = old.cloneNode() as HTMLLinkElement;
-          link.addEventListener("load", () => resolve(), { once: true });
-          link.addEventListener("error", () => reject(new Error(`Could not load ${link.href}`)), {
-            once: true,
-          });
-          old.replaceWith(link);
-        }),
-    ),
+    ...links.map((link) => retryStyle(link)),
     ...scripts.map(async (href) => {
       // Headers alone do not prove it: the whole body has to arrive.
       const ok = await fetch(href, { cache: "reload" })

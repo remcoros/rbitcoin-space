@@ -68,8 +68,8 @@ describe("retryFiles narrowed to a caller's own files", () => {
 
   it("asks only for those, and leaves the others on the list for the next call", async () => {
     const page = failedAt("page", "/assets/DecodePage-a1.css");
-    const own = failedAt("own", "/assets/Palette-b2.css");
-    const narrowed = retryFiles((href) => href.includes("/Palette-"));
+    const own = failedAt("own", "/assets/Scanner-b2.css");
+    const narrowed = retryFiles((href) => href.includes("/Scanner-"));
     // Its own was asked for again, through a new link; the page's was left as it failed.
     expect(current("own")).not.toBe(own);
     expect(current("page")).toBe(page);
@@ -80,6 +80,20 @@ describe("retryFiles narrowed to a caller's own files", () => {
     await expect(all).resolves.toStrictEqual({ scripts: false });
     current("own")?.dispatchEvent(new Event("load"));
     await expect(narrowed).resolves.toStrictEqual({ scripts: false });
+  });
+
+  it("leaves palette stylesheet errors to the import and the palette's own probe", async () => {
+    for (const query of ["", "?retry=1"]) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      Object.defineProperty(link, "href", { value: `/assets/Palette-b2.css${query}` });
+      document.head.append(link);
+      link.dispatchEvent(new Event("error"));
+      const all = retryFiles();
+      expect(link.isConnected).toBe(true);
+      await expect(all).resolves.toStrictEqual({ scripts: false });
+      link.remove();
+    }
   });
 
   it("leaves a failed script it was not asked about, so the next call still proves it", async () => {

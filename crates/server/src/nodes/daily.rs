@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 
 use engine::history::{DAY, HOUR, MINUTE};
 use engine::peers::{
-    Day,
+    DailySample, Day,
     sampling::{self, CAPACITY, Checkpoint, Endpoint},
 };
 use engine::store::Store;
@@ -31,7 +31,8 @@ struct Recovery {
 #[derive(Default)]
 pub(super) struct Window {
     generation: u64,
-    pub pending: Option<Day>,
+    pending: Option<Day>,
+    uncommitted: bool,
     first: u64,
     last: Option<u64>,
     minutes: [u64; 24],
@@ -48,15 +49,25 @@ pub(super) struct Report {
     ipv4: u32,
     ipv6: u32,
     clients: BTreeMap<&'static str, u32>,
-    pub days: Vec<Day>,
+    days: Vec<Day>,
+    partial_days: Vec<Day>,
+    recovery: bool,
 }
 
 impl Window {
     // Drop yesterday's sockets even if the node is now unreachable.
     pub fn expire(&mut self, generation: u64, time: u64) {
         if self.generation != generation || self.first / DAY != time / DAY {
-            // Only a completed aggregate can survive midnight for a failed write retry.
-            let pending = self.pending.filter(|_| self.generation == generation);
+            // Retain at most one failed aggregate across midnight, preferring a complete day.
+            let mut pending = self.pending;
+            if self.generation != generation {
+                pending = None;
+            } else if self.uncommitted {
+                let day = self.totals();
+                if pending.is_none_or(|prior| prior.minutes <= day.minutes) {
+                    pending = Some(day);
+                }
+            }
             *self = Self {
                 generation,
                 pending,
@@ -149,7 +160,7 @@ impl Window {
         (day.counts() == (saved.ipv4, saved.ipv6)).then_some(day)
     }
 
-    pub fn checkpoint(&self) -> Option<Checkpoint> {
+    fn checkpoint(&self) -> Option<Checkpoint> {
         let recovery = self.recovery.as_ref()?;
         let (ipv4, ipv6) = self.counts();
         Some(Checkpoint {
@@ -165,6 +176,7 @@ impl Window {
 
     pub fn committed(&mut self) {
         self.pending = None;
+        self.uncommitted = false;
         if let Some(recovery) = &mut self.recovery {
             recovery.reset = false;
             recovery.changed.clear();
@@ -244,23 +256,33 @@ impl Window {
             }
             *self.clients.entry(client).or_default() += 1;
         }
-        if !self.minutes.iter().all(|n| n.count_ones() == 60) {
-            return Ok(());
-        }
+        self.uncommitted = true;
+        Ok(())
+    }
+
+    fn totals(&self) -> Day {
         let (ipv4, ipv6) = self.counts();
-        self.pending = Some(Day {
-            start: i64::try_from(start).map_err(|_| "clock")?,
+        Day {
+            start: (self.first / DAY * DAY) as i64,
             ipv4,
             ipv6,
-        });
-        Ok(())
+            minutes: self.minutes.iter().map(|n| n.count_ones() as u16).sum(),
+        }
+    }
+
+    pub fn daily(&self) -> DailySample {
+        DailySample {
+            current: self.totals(),
+            pending: self.pending,
+            checkpoint: self.checkpoint(),
+        }
     }
 
     fn counts(&self) -> (u32, u32) {
         (self.ipv4, self.seen.len() as u32 - self.ipv4)
     }
 
-    pub fn report(&self, days: Vec<Day>) -> Report {
+    pub fn report(&self, days: Vec<Day>, partial_days: Vec<Day>) -> Report {
         let (ipv4, ipv6) = self.counts();
         Report {
             first: self.first,
@@ -269,6 +291,8 @@ impl Window {
             ipv6,
             clients: self.clients.clone(),
             days,
+            partial_days,
+            recovery: self.recovery.is_some(),
         }
     }
 }
@@ -315,7 +339,7 @@ mod tests {
         w.add(1, DAY + 2 * MINUTE, &[row(addr), row(other), row(v6)])
             .unwrap();
         assert_eq!(w.counts(), (2, 1));
-        let report = w.report(vec![]);
+        let report = w.report(vec![], vec![]);
         assert_eq!(report.clients.get("Bitcoin Core"), Some(&3));
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("private") && !json.contains(&addr.to_string()));
@@ -340,17 +364,38 @@ mod tests {
         w.add(1, DAY + MINUTE, &[row(addr), changed(addr), row(other)])
             .unwrap();
         let split = BTreeMap::from([("Bitcoin Core", 1), ("rbitcoin", 1)]);
-        assert_eq!(w.report(vec![]).clients, split);
+        assert_eq!(w.report(vec![], vec![]).clients, split);
         let mut bad = row(addr);
         bad.addr.clear();
         assert!(w.add(1, DAY + 2 * MINUTE, &[changed(other), bad]).is_err());
-        assert_eq!(w.report(vec![]).clients, split);
+        assert_eq!(w.report(vec![], vec![]).clients, split);
         w.add(1, DAY + 2 * MINUTE, &[changed(other)]).unwrap();
-        assert_eq!(w.report(vec![]).clients, BTreeMap::from([("rbitcoin", 2)]));
+        assert_eq!(
+            w.report(vec![], vec![]).clients,
+            BTreeMap::from([("rbitcoin", 2)])
+        );
         assert_eq!(w.counts(), (1, 1));
         w.expire(2, DAY + 3 * MINUTE);
-        assert!(w.report(vec![]).clients.is_empty());
+        assert!(w.report(vec![], vec![]).clients.is_empty());
         assert_eq!(w.counts(), (0, 0));
+    }
+
+    #[test]
+    fn retries_keep_one_aggregate_and_drop_it_on_a_chain_change() {
+        let mut w = Window::default();
+        w.add(0, DAY, &[]).unwrap();
+        w.add(0, DAY + MINUTE, &[]).unwrap();
+        let first = w.totals();
+        w.add(0, 2 * DAY, &[]).unwrap();
+        assert_eq!(w.pending, Some(first));
+        w.add(0, 3 * DAY, &[]).unwrap();
+        assert_eq!(w.pending, Some(first));
+        w.add(0, 3 * DAY + MINUTE, &[]).unwrap();
+        let later = w.totals();
+        w.expire(0, 4 * DAY);
+        assert_eq!(w.pending, Some(later));
+        w.expire(1, 4 * DAY);
+        assert_eq!(w.pending, None);
     }
 
     #[test]
@@ -364,19 +409,20 @@ mod tests {
         assert_eq!(w.counts(), (0, 0));
         for time in (MINUTE..DAY).step_by(60) {
             w.add(0, time, &[]).unwrap();
-            assert_eq!(w.pending, None);
+            assert!(w.totals().minutes < 1440);
         }
         assert!(w.add(0, DAY - 1, &[]).is_err());
         for time in (DAY..2 * DAY).step_by(60) {
             w.add(0, time, &[]).unwrap();
         }
         assert_eq!(
-            w.pending,
-            Some(Day {
+            w.totals(),
+            Day {
                 start: DAY as i64,
                 ipv4: 0,
-                ipv6: 0
-            })
+                ipv6: 0,
+                minutes: 1440,
+            }
         );
         w.expire(1, 2 * DAY);
         assert_eq!(w.pending, None);

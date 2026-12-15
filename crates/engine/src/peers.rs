@@ -147,17 +147,31 @@ pub struct Count {
     pub outbound: i64,
 }
 
-/// One complete UTC day. Only totals enter the daily history.
+/// Totals from one sampling window, never the sum of independent windows.
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Day {
     pub start: i64,
     pub ipv4: u32,
     pub ipv6: u32,
+    // Keep the existing complete-day response unchanged.
+    #[serde(skip_serializing_if = "complete")]
+    pub minutes: u16,
+}
+
+fn complete(minutes: &u16) -> bool {
+    u64::from(*minutes) == DAY / MINUTE
+}
+
+pub struct DailySample {
+    pub current: Day,
+    pub pending: Option<Day>,
+    pub checkpoint: Option<sampling::Checkpoint>,
 }
 
 pub struct History {
     pub counts: Vec<Count>,
     pub days: Vec<Day>,
+    pub partial_days: Vec<Day>,
 }
 
 /// Return a consistent series only once this observation commits.
@@ -165,47 +179,67 @@ pub async fn observe(
     store: &store::Store,
     generation: u64,
     point: Count,
-    daily: bool,
-    completed: Option<Day>,
-    checkpoint: Option<sampling::Checkpoint>,
+    daily: Option<DailySample>,
 ) -> Result<History, store::Error> {
     store
         .try_write_from(generation, move |sql| {
-            let today = point.time / DAY as i64 * DAY as i64;
-            sampling::save(sql, checkpoint)?;
-            let days = if daily {
-                record_days(sql, today, completed)?
+            let (days, partial_days) = if let Some(daily) = daily {
+                sampling::save(sql, daily.checkpoint)?;
+                record_days(sql, daily.current, daily.pending)?
             } else {
-                Vec::new()
+                sampling::save(sql, None)?;
+                (Vec::new(), Vec::new())
             };
             Ok(History {
                 counts: record(sql, point)?,
                 days,
+                partial_days,
             })
         })
         .await
 }
 
-fn record_days(sql: &Sql, today: i64, completed: Option<Day>) -> Result<Vec<Day>, store::Error> {
+fn record_days(
+    sql: &Sql,
+    current: Day,
+    pending: Option<Day>,
+) -> Result<(Vec<Day>, Vec<Day>), store::Error> {
+    let today = current.start;
     let first = today - 91 * DAY as i64;
-    if let Some(day) = completed {
-        sql.prepare("INSERT INTO peer_days (start, ipv4, ipv6) VALUES (?1, ?2, ?3) ON CONFLICT(start) DO NOTHING")?
-            .execute(params![day.start, day.ipv4, day.ipv6])?;
+    // A reset can start another window on the same date. Their endpoints may overlap.
+    let mut save = sql.prepare(
+        "INSERT INTO peer_days (start, ipv4, ipv6, minutes) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(start) DO UPDATE SET ipv4=excluded.ipv4, ipv6=excluded.ipv6, minutes=excluded.minutes
+         WHERE excluded.minutes >= peer_days.minutes AND peer_days.minutes < 1440",
+    )?;
+    for day in pending.into_iter().chain([current]) {
+        save.execute(params![day.start, day.ipv4, day.ipv6, day.minutes])?;
     }
     sql.prepare("DELETE FROM peer_days WHERE start < ?1")?
         .execute([first])?;
     // The last minute can commit before midnight. Publish only after the day ends.
     let mut stmt = sql.prepare(
-        "SELECT start, ipv4, ipv6 FROM peer_days WHERE start >= ?1 AND start < ?2 ORDER BY start",
+        "SELECT start, ipv4, ipv6, minutes FROM peer_days WHERE start >= ?1 AND start < ?2 ORDER BY start",
     )?;
     let rows = stmt.query_map(params![first, today], |r| {
         Ok(Day {
             start: r.get(0)?,
             ipv4: r.get(1)?,
             ipv6: r.get(2)?,
+            minutes: r.get(3)?,
         })
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut days = Vec::new();
+    let mut partial = Vec::new();
+    for row in rows {
+        let day = row?;
+        if complete(&day.minutes) {
+            days.push(day);
+        } else {
+            partial.push(day);
+        }
+    }
+    Ok((days, partial))
 }
 
 fn record(sql: &Sql, point: Count) -> Result<Vec<Count>, store::Error> {
@@ -318,52 +352,61 @@ mod tests {
     async fn only_closed_days_appear_and_expire_after_91_days() {
         let dir = std::env::temp_dir().join(format!("peer-days-{}", std::process::id()));
         let store = store::Store::open(&dir, "regtest", store::Options::default()).unwrap();
-        let day = Day {
+        let full = Day {
             start: 0,
             ipv4: 0,
             ipv6: 0,
+            minutes: 1440,
         };
-        for (time, expected) in [
-            (DAY - MINUTE, vec![]),
-            (DAY, vec![day]),
-            (91 * DAY, vec![day]),
-            (92 * DAY - MINUTE, vec![day]),
-            // After a restart in the last minute, no completed day is supplied again.
-            (92 * DAY - 1, vec![day]),
-            (
-                92 * DAY,
-                vec![Day {
-                    start: 91 * DAY as i64,
-                    ipv4: 4,
-                    ipv6: 2,
-                }],
-            ),
+        let partial = Day {
+            start: DAY as i64,
+            ipv4: 3,
+            ipv6: 2,
+            minutes: 1439,
+        };
+        let latest = Day {
+            start: 91 * DAY as i64,
+            ipv4: 4,
+            ipv6: 2,
+            minutes: 1440,
+        };
+        let one = |n: u64| Day {
+            start: (n * DAY) as i64,
+            minutes: 1,
+            ..full
+        };
+        for (current, days, partial_days) in [
+            (full, vec![], vec![]),
+            (Day { ipv4: 5, ..partial }, vec![full], vec![]),
+            // On equal coverage the later partial commit wins.
+            (partial, vec![full], vec![]),
+            // Losing a key can start a second window that day. Keep the better coverage.
+            (one(1), vec![full], vec![]),
+            (one(91), vec![full], vec![partial]),
+            (latest, vec![full], vec![partial]),
+            // A restart in the last minute cannot downgrade today's completed row.
+            (one(91), vec![full], vec![partial]),
+            (one(92), vec![latest], vec![partial]),
+            (one(93), vec![latest], vec![one(92)]),
         ] {
             let history = observe(
                 &store,
                 store.generation(),
                 Count {
-                    time: time as i64,
+                    time: current.start + DAY as i64 - 1,
                     inbound: 0,
                     outbound: 0,
                 },
-                true,
-                if time < DAY {
-                    Some(day)
-                } else if time == 92 * DAY - MINUTE {
-                    Some(Day {
-                        start: 91 * DAY as i64,
-                        ipv4: 4,
-                        ipv6: 2,
-                    })
-                } else {
-                    None
-                },
-                None,
+                Some(DailySample {
+                    current,
+                    pending: None,
+                    checkpoint: None,
+                }),
             )
             .await
             .unwrap();
-            assert_eq!(history.days, expected);
+            assert_eq!(history.days, days);
+            assert_eq!(history.partial_days, partial_days);
         }
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();
@@ -387,8 +430,6 @@ mod tests {
                     inbound: 1,
                     outbound: 2,
                 },
-                false,
-                None,
                 None,
             )
             .await

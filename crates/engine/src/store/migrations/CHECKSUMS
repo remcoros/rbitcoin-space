@@ -29,3 +29,4 @@
 0027_endpoint_versions.sql 25a074c308263391
 0028_geography.sql 7465408b10860940
 0029_peer_sampling.sql f06dfc484111755b
+0030_peer_day_minutes.sql 32a6c3ffd1e8751c

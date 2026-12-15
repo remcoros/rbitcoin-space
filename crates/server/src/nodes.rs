@@ -346,7 +346,9 @@ async fn sample(
         outbound: (peers.len() - inbound) as i64,
     };
     let history = save(store, generation, point, window.as_mut()).await?;
-    let observation = window.as_ref().map(|day| day.report(history.days));
+    let observation = window
+        .as_ref()
+        .map(|day| day.report(history.days, history.partial_days));
     tokio::task::spawn_blocking(move || encode(time, &peers, history.counts, observation))
         .await
         .map_err(|_| "encode")?
@@ -360,19 +362,12 @@ async fn save(
     window: Option<&mut daily::Window>,
 ) -> Result<peers::History, &'static str> {
     let Some(day) = window else {
-        return peers::observe(store, generation, point, false, None, None)
+        return peers::observe(store, generation, point, None)
             .await
             .map_err(|e| e.label());
     };
     // A store hold can otherwise keep yesterday's addresses in memory indefinitely.
-    let write = peers::observe(
-        store,
-        generation,
-        point,
-        true,
-        day.pending,
-        day.checkpoint(),
-    );
+    let write = peers::observe(store, generation, point, Some(day.daily()));
     let history = tokio::time::timeout(Duration::from_secs(DEADLINE), write)
         .await
         .map_err(|_| "peer_late")?
@@ -477,7 +472,8 @@ mod tests {
             inbound: 0,
             outbound: 0,
         };
-        let day = window.pending.unwrap();
+        let day = window.daily().current;
+        assert_eq!(day.minutes, 1440);
         store.write(|sql| {
             sql.prepare("CREATE TEMP TRIGGER fail_write BEFORE INSERT ON peer_counts BEGIN SELECT RAISE(ABORT, 'test'); END")?.execute([])?;
             Ok(())
@@ -498,13 +494,13 @@ mod tests {
             .await
             .unwrap();
         window.add(generation, 2 * DAY, &[]).unwrap();
-        assert_eq!(window.pending, Some(day));
+        assert_eq!(window.daily().pending, Some(day));
         let history = save(&store, generation, point(2 * DAY), Some(&mut window))
             .await
             .unwrap();
         assert_eq!(history.days, [day]);
         assert_eq!(history.counts.len(), 1);
-        assert_eq!(window.pending, None);
+        assert_eq!(window.daily().pending, None);
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();
     }
