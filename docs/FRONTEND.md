@@ -203,6 +203,10 @@ On networks listed in `observatory`, the Nodes page links to `/nodes?view=addres
 
 The Coverage view uses the same response for version adoption. It ranks software releases or protocol versions from the latest sample with reached endpoints and version counts in the period. Each row selects a trend. Its denominator is the number reached in each quarter hour. The chart and CSV skip legacy rows, empty samples and intervals where a group may be hidden in the remainder. A known absence counts as zero. Switching periods keeps the selected group when available and hides the previous trend while waiting.
 
+The Geography link on the same networks opens `/nodes?view=geography`. Its [report](API.md#geography-reports) uses the same periods, refresh schedule and one-time peer discovery as Coverage. Switching between known and reached endpoints, countries and autonomous systems, or comparison dates uses the loaded report. The chart and CSV show the top five countries’ and networks’ shares of all endpoints in each sample, including unclassified endpoints in the total. Zero totals have blank shares. Missing samples leave gaps. Comparisons use the exact prior snapshot. A missing ASN in a baseline with a remainder has an unknown count.
+
+Only Geography loads `pages/nodes/world.json`. The outlines are the public-domain [Natural Earth 1:110m countries](https://www.naturalearthdata.com/downloads/110m-cultural-vectors/110m-admin-0-countries/) grouped by `ISO_A2_EH`, excluding Antarctica, projected onto a 1000 × 456 grid and rounded to integer coordinates. The ranking and country menu use the report’s country codes even when the map lacks a shape. Country names come from `Intl.DisplayNames`. Map rendering and lookup make no external requests.
+
 #### Block summaries
 
 What the public API cannot give cheaply: a mined block's fee facts and every transaction's fee and size. Per network, under its `/app` (`crates/server/src/summary.rs`).

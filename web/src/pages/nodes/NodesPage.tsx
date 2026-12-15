@@ -17,6 +17,7 @@ import { AddressBook } from "./AddressBook";
 import { endpointChange } from "./endpoints";
 import "./NodesPage.css";
 
+const Geography = lazy(() => import("./Geography"));
 const Chart = lazy(() => import("../../components/chart/Chart"));
 const ages = ["Under 5 min", "5–30 min", "30 min–2 h", "2–12 h", "12–24 h", "1 day or more"];
 
@@ -107,11 +108,13 @@ function Observations(props: { network: Network }) {
   const [config] = createRequest(() => true, loadConfig);
   const offersBook = () => config.latest?.observatory?.includes(props.network) === true;
   const coverage = () => search["view"] === "coverage";
-  const book = () => coverage() || search["view"] === "address-book";
+  const geography = () => search["view"] === "geography";
+  const addressBook = () => search["view"] === "address-book";
+  const reportView = () => geography() || coverage() || addressBook();
   const [page, setPage] = createSignal(1);
-  // A direct address book visit needs one peer snapshot to discover the Network tab.
+  // A direct report visit needs one peer snapshot to discover the Network tab.
   const [request, { refetch }] = createRequest(
-    () => [page(), book()] as const,
+    () => [page(), reportView()] as const,
     ([n, once], signal) => fetchApp<Snapshot>(props.network, `/nodes?page=${n}`, { signal, once }),
   );
   const now = useNow();
@@ -119,7 +122,7 @@ function Observations(props: { network: Network }) {
     search["view"] === "network" ? request.latest?.summary.observation : undefined;
   onSettled(() => {
     const refresh = () => {
-      if (book() || document.hidden || request.loading || isNotFound(request.error)) return;
+      if (reportView() || document.hidden || request.loading || isNotFound(request.error)) return;
       // The server may have clamped a page that disappeared between observations.
       const shown = request.latest?.page;
       if (request.state === "ready" && shown !== undefined && shown !== page()) setPage(shown);
@@ -138,39 +141,43 @@ function Observations(props: { network: Network }) {
         <div>
           <h1>Bitcoin nodes</h1>
           <p>
-            {coverage()
-              ? "Outbound Bitcoin connections seen by the reporting nodes. Worldwide reachability is unknown."
-              : book()
-                ? "IP addresses and ports known to this node. Some may be unreachable."
-                : daily()
-                  ? "Distinct outbound IP endpoints sampled by this node. Short connections can be missed."
-                  : "Peers connected to this explorer’s node. Each connection counts once."}
+            {geography()
+              ? "Country and network estimates for endpoints seen by this explorer’s observers."
+              : coverage()
+                ? "Outbound Bitcoin connections seen by the reporting nodes. Worldwide reachability is unknown."
+                : addressBook()
+                  ? "IP addresses and ports known to this node. Some may be unreachable."
+                  : daily()
+                    ? "Distinct outbound IP endpoints sampled by this node. Short connections can be missed."
+                    : "Peers connected to this explorer’s node. Each connection counts once."}
           </p>
         </div>
-        <Show when={!book() && request.latest}>
+        <Show when={!reportView() && request.latest}>
           {(data) => <p>Observed {formatUtc(data().summary.time)}</p>}
         </Show>
       </header>
-      <Show when={offersBook() || book() || request.latest?.summary.observation !== undefined}>
+      <Show
+        when={offersBook() || reportView() || request.latest?.summary.observation !== undefined}
+      >
         <nav class="nodes__views" aria-label="Bitcoin node views">
-          <Link href="/nodes" aria-current={!daily() && !book() ? "page" : "false"}>
+          <Link href="/nodes" aria-current={!daily() && !reportView() ? "page" : "false"}>
             Connected peers
           </Link>
-          <Show when={offersBook() || book()}>
+          <Show when={offersBook() || reportView()}>
             <Link href="/nodes?view=coverage" aria-current={coverage() ? "page" : "false"}>
               Coverage
             </Link>
-            <Link
-              href="/nodes?view=address-book"
-              aria-current={book() && !coverage() ? "page" : "false"}
-            >
+            <Link href="/nodes?view=address-book" aria-current={addressBook() ? "page" : "false"}>
               Address book
+            </Link>
+            <Link href="/nodes?view=geography" aria-current={geography() ? "page" : "false"}>
+              Geography
             </Link>
           </Show>
           <Show
             when={request.latest?.summary.observation}
             fallback={
-              <Show when={book()}>
+              <Show when={reportView()}>
                 <span aria-hidden="true">Network</span>
               </Show>
             }
@@ -182,17 +189,30 @@ function Observations(props: { network: Network }) {
         </nav>
       </Show>
       <Show
-        when={!book() && !isNotFound(request.error)}
+        when={!reportView() && !isNotFound(request.error)}
         fallback={
           <Show
-            when={book()}
+            when={reportView()}
             fallback={
               <Empty title="Peer observations are off">
                 This server does not publish connections on this network.
               </Empty>
             }
           >
-            <AddressBook network={props.network} coverage={coverage()} />
+            <Show
+              when={geography()}
+              fallback={<AddressBook network={props.network} coverage={coverage()} />}
+            >
+              <Pending
+                fallback={
+                  <div class="book__pending">
+                    <Loading label="Loading geography" />
+                  </div>
+                }
+              >
+                <Geography network={props.network} />
+              </Pending>
+            </Show>
           </Show>
         }
       >

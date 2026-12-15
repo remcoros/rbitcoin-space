@@ -3,6 +3,7 @@ import { SectionHeader } from "../../components/SectionHeader";
 import { Loading } from "../../components/States";
 import { formatUtc, groupDigits } from "../../lib/format";
 import type { Report } from "./AddressBook";
+import { percent } from "./endpoints";
 import "./Adoption.css";
 
 const Chart = lazy(() => import("../../components/chart/Chart"));
@@ -11,12 +12,6 @@ const remaining = "Remaining versions";
 export interface Versions {
   software: Record<string, number>;
   protocol: Record<string, number>;
-}
-
-function percent(value: number) {
-  if (value > 0 && value < 0.05) return "<0.1%";
-  if (value < 100 && value >= 99.95) return ">99.9%";
-  return `${value.toFixed(1)}%`;
 }
 
 export function Adoption(props: { report: Report; period: string; current: boolean }) {

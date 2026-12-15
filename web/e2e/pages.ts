@@ -90,6 +90,37 @@ export async function stubAddressBook(page: Page) {
   );
 }
 
+export async function stubGeography(page: Page) {
+  await page.route("**/regtest/app/nodes?*", (route) =>
+    route.fulfill({ json: { summary: { observation: {} }, page: 1, pages: 1, peers: [] } }),
+  );
+  const time = Math.floor(Date.now() / 900_000) * 900;
+  const at = { time, edition: "2026-12", observers: 3, reporting: 2 };
+  const counts = {
+    countries: { US: 12, DE: 6, GB: 4, CA: 3, SG: 3, IN: 2, FR: 1 },
+    unknown_country: 1,
+    networks: [{ asn: 64496, organization: "Example", count: 32 }],
+    other_networks: 0,
+    unknown_network: 0,
+  };
+  const values = { total: 32, top_five_countries: 28, top_five_networks: 32 };
+  const point = { ...at, known: values, reached: values };
+  await page.route("**/regtest/app/nodes/geography?*", (route) =>
+    route.fulfill({
+      json: {
+        from: time - 95 * 900,
+        as_of: time,
+        expected: 96,
+        interval: 900,
+        latest: { ...at, known: counts, reached: counts },
+        day_ago: null,
+        week_ago: null,
+        points: [{ ...point, time: time - 900 }, point],
+      },
+    }),
+  );
+}
+
 const table = (page: Page) => page.getByRole("table").first();
 const outputs = (page: Page) => page.getByRole("list", { name: "Outputs" });
 const balance = (page: Page) => page.getByRole("button", { name: /^Copy the exact balance/ });
@@ -216,6 +247,11 @@ export const PAGES: SweptPage[] = [
         }),
       );
     },
+    ready: (p) => p.getByRole("slider"),
+  },
+  {
+    path: "/regtest/nodes?view=geography",
+    stub: stubGeography,
     ready: (p) => p.getByRole("slider"),
   },
   {

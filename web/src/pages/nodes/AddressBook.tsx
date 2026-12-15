@@ -1,24 +1,18 @@
-import { useSearchParams } from "@solidjs/router";
 import { createMemo, lazy, Loading as Pending, onSettled, Show } from "solid-js";
 import { More } from "../../components/More";
 import { Periods } from "../../components/Periods";
 import { SectionHeader } from "../../components/SectionHeader";
-import { Empty, ErrorState, Loading } from "../../components/States";
-import { createRequest, fetchApp, isBusy, isNotFound } from "../../lib/api";
+import { Empty, Loading } from "../../components/States";
+import { isNotFound } from "../../lib/api";
 import { useNow } from "../../lib/clock";
 import { formatUtc, groupDigits } from "../../lib/format";
 import type { Network } from "../../lib/network";
 import { Adoption, type Versions } from "./Adoption";
 import { endpointChange } from "./endpoints";
+import { createReport, periods, type ReportWindow } from "./reports";
 import "./AddressBook.css";
 
 const Chart = lazy(() => import("../../components/chart/Chart"));
-const periods = [
-  { id: "24h", label: "24 h", words: "24 hours" },
-  { id: "7d", label: "7 d", words: "7 days" },
-  { id: "30d", label: "30 d", words: "30 days" },
-];
-
 interface Coverage {
   observers: number;
   reporting: number;
@@ -37,10 +31,7 @@ interface Point {
   ipv6: number;
   connected: number;
 }
-export interface Report {
-  from: number;
-  interval: number;
-  expected: number;
+export interface Report extends ReportWindow {
   day_ago: Point | null;
   week_ago: Point | null;
   points: Point[];
@@ -49,75 +40,21 @@ export interface Report {
 const total = (p: Point) => p.ipv4 + p.ipv6;
 
 export function AddressBook(props: { network: Network; coverage: boolean }) {
-  const [search] = useSearchParams();
-  const period = () => periods.find((p) => p.id === search["period"])?.id ?? "24h";
-  const [request, { refetch }] = createRequest(period, async (id, signal) => {
-    const data = await fetchApp<Report>(props.network, `/nodes/address-book?period=${id}`, {
-      signal,
-      once: true,
-    });
-    return { id, data };
-  });
-  // The last good report stays available only for the range it describes.
-  const report = () => (request.latest?.id === period() ? request.latest.data : undefined);
+  const name = () => (props.coverage ? "coverage" : "address book");
+  const { period, request, report, failure } = createReport<Report>(
+    () => props.network,
+    "address-book",
+    name,
+    (data) => data.points.some((p) => !props.coverage || p.coverage !== undefined),
+  );
   const latest = createMemo(() => {
     const points = request.latest?.data.points;
     return (props.coverage ? points?.filter((p) => p.coverage) : points)?.at(-1);
   });
-  const name = () => (props.coverage ? "coverage" : "address book");
   const now = useNow();
   onSettled(() => {
     void Chart.preload();
-    const refresh = () => {
-      if (document.hidden || request.loading || isNotFound(request.error)) return;
-      const data = report();
-      if (latest() && data && Date.now() / 1000 < data.from + data.expected * data.interval) return;
-      refetch();
-    };
-    const timer = setInterval(refresh, 60_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
   });
-  const waiting = () => {
-    const error = request.error;
-    return isBusy(error) && error.status === 503 && /address book unavailable/i.test(error.message);
-  };
-  const failure = () => (
-    <Show when={request.state === "errored"}>
-      <Show
-        when={isBusy(request.error)}
-        fallback={
-          <ErrorState
-            title={
-              props.coverage ? "Could not update coverage" : "Could not update the address book"
-            }
-            error={request.error}
-            retry={refetch}
-          />
-        }
-      >
-        <div role="status">
-          <Empty
-            title={
-              waiting()
-                ? props.coverage
-                  ? "Waiting for a coverage report"
-                  : "Waiting for an address book report"
-                : "The server is busy for a moment"
-            }
-          >
-            <p>This page checks again every minute.</p>
-            <button type="button" class="btn" onClick={refetch}>
-              Try again
-            </button>
-          </Empty>
-        </div>
-      </Show>
-    </Show>
-  );
   return (
     <Show
       when={!isNotFound(request.error)}

@@ -659,6 +659,8 @@ The Address book view pairs a single bar split by IPv4 and IPv6 with exact count
 
 On Coverage, version adoption pairs a ranked list with the selected group’s share over time. The selected row has a leading line and a tinted background. Each row shows a count and percentage alongside its bar. The chart stacks below the list on smaller screens and uses a fixed 0–100% scale for comparisons.
 
+Geography places a shaded map beside the rankings, with the map first on phones. Five blue shades encode the share of all known or reached endpoints. Unobserved countries stay neutral. The selected country has an accent outline, a matching list highlight and a keyboard-accessible menu with its count and share. Each ranking bar scales to the leader. Changes are endpoint counts. The concentration chart uses a common 0–100% scale. The observation time, observer participation, unknown counts and DB-IP credit stay visible.
+
 ### Lightning (not in the prototype)
 
 ```text

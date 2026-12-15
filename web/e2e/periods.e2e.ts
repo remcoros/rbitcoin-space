@@ -7,7 +7,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 import { mainnet, recorded, serve } from "./lightning-answers";
-import { stubAddressBook } from "./pages";
+import { stubAddressBook, stubGeography } from "./pages";
 import { gate } from "./regtest";
 
 /** A day of the network's ten-minute samples with three missing: the overview's longest note. */
@@ -156,4 +156,24 @@ test("late Network discovery leaves the address book and period links in place",
   } finally {
     peers.open();
   }
+});
+
+test("the selected country stays in sync when the rankings refresh", async ({ page }) => {
+  await stubGeography(page);
+  await page.goto("/regtest/nodes?view=geography");
+  const menu = page.getByLabel("Country on map");
+  await expect(menu).toHaveValue("US");
+  const outline = page.locator(".geo__outline");
+  const initial = await outline.getAttribute("d");
+  await menu.selectOption("DE");
+  await expect(page.locator(".geo__pick span")).toHaveText("6 · 18.8%");
+  const picked = await outline.getAttribute("d");
+  expect(picked).toBeTruthy();
+  expect(picked).not.toBe(initial);
+  await page.getByLabel("Compare counts with").selectOption("week");
+  await page.getByRole("button", { name: "Reached", exact: true }).click();
+  await expect(page.locator(".geo h2")).toContainText("reached endpoints");
+  await expect(menu).toHaveValue("DE");
+  await expect(outline).toHaveAttribute("d", picked ?? "");
+  await expect(page.locator(".geo__pick span")).toHaveText("6 · 18.8%");
 });
