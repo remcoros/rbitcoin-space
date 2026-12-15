@@ -1,6 +1,6 @@
 // When a chart keeps the reader's selection and when it starts afresh (Chart's `view`).
 import { createSignal, flush } from "solid-js";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, test, vi } from "vitest";
 import { mount, waitFor } from "../test-utils";
 import Chart, { type ChartLane } from "./Chart";
 
@@ -145,4 +145,36 @@ describe("a step-area", () => {
     expect(line).not.toBe("");
     expect(el.querySelector(".chart__area")?.getAttribute("d")).toBe("");
   });
+});
+
+test("formats only the requested figure in each cell and updates an open table", async () => {
+  const [amount, setAmount] = createSignal(42);
+  const format = vi.fn<(n: number) => string>(String);
+  const el = mount(() => (
+    <Chart
+      label="Endpoint counts"
+      x={[T, T + H]}
+      left={{ format: String }}
+      bands={[
+        { name: "Range", lo: [null, 1], hi: [4, 2], format: String, unit: "sat", narrow: "Span" },
+      ]}
+      series={[{ name: "Known", values: [3, amount()], draw: "line", unit: "sat", format }]}
+      notes={[{ name: "Reporting", values: [null, 8], format: String }]}
+    />
+  ));
+  await slider(el);
+  format.mockClear();
+  const details = el.querySelector("details");
+  if (!details) throw new Error("missing figures disclosure");
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  flush();
+  const cells = () =>
+    Array.from(el.querySelectorAll("tbody td.table__num"), (cell) => cell.textContent);
+  expect(cells()).toStrictEqual(["1 to 2", "42", "8", "no data", "3", "no data"]);
+  expect(format).toHaveBeenCalledTimes(2);
+  expect(el.querySelector("thead")?.textContent).toContain("Known, sat");
+  setAmount(0);
+  flush();
+  expect(cells()).toStrictEqual(["1 to 2", "0", "8", "no data", "3", "no data"]);
 });

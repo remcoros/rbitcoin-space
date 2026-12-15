@@ -340,7 +340,7 @@ Tested with Caddy 2.11.9, with a certificate from a file in place of an automati
    | Upgrade WebSockets on `/app/ws` and `/api/v1/ws`, under every prefix | Live blocks, mempool and followed transactions | `proxy_http_version 1.1;` and the `Upgrade` and `Connection` headers |
    | Keep an idle WebSocket open for at least 60 s | The server pings a quiet socket every 30 s (`WS_IDLE_TIMEOUT_SECS`) | `proxy_read_timeout` is 60 s by default |
    | Overwrite the client-address header, or append to `X-Forwarded-For` | Otherwise a client chooses its own address | `proxy_set_header X-Real-IP $remote_addr;` |
-   | Compress `application/json` | The server does not compress what it computes; uncompressed, a list of blocks is about four times larger | `gzip on; gzip_types application/json;` |
+   | Compress `application/json` | Most computed responses leave the server uncompressed. A list of blocks is about four times larger that way. The [Bitcoin node reports](API.md#bitcoin-nodes) can arrive already compressed. | `gzip on; gzip_types application/json;` |
    | Accept request bodies of 1 MB | A broadcast transaction may be 800,000 hex characters ([`API.md`](API.md#broadcast)) | `client_max_body_size` is 1 MB by default |
 
 2. Tell the server the client's address: [client addresses](#client-addresses), with the header your proxy writes.
@@ -507,7 +507,7 @@ A Tor container beside the server publishes the site as a v3 onion service. Tor 
 
 **Every onion visitor shares one allowance.** They all arrive from `172.30.111.3`, so the per-client limits count them as one client ([`CONFIG.md`](CONFIG.md#per-client-defaults)). Measured on regtest through a real Tor circuit: 10 browsers clicking through four pages at once, none refused; 12 cold loads at the same instant, a few connections reset (`connections_refused`, past `CLIENT_MAX_CONNECTIONS`); at most 16 open tabs get live updates (`WS_CLIENT_MAX_SOCKETS`). A flood over Tor costs the other onion visitors, never the clearnet ones. **Never list `172.30.111.3` in `TRUSTED_PROXIES`:** Tor passes a visitor's own `X-Forwarded-For` through, so every onion visitor could choose their address.
 
-`/api` and `/app` answers go out uncompressed, since no proxy sits in front; pages and `/assets` are precompressed.
+Without a proxy, `/api` and `/app` answers go out uncompressed except for [Bitcoin node reports](API.md#bitcoin-nodes) that use `deflate`. Pages and `/assets` are precompressed.
 
 **To bump Tor:** set `TOR_VERSION` in `deploy/tor/Dockerfile` to the version Alpine's pinned release ships (move the Alpine digest too if it needs a newer release) and merge. The release workflow publishes `ghcr.io/smolcars/rbitcoin-space-tor:<version>` once ([`CI.md`](CI.md#releases)); then set that tag and its digest in `compose.onion.yml` and run step 1's command. The address and the key stay the same.
 

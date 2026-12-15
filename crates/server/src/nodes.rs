@@ -1,6 +1,7 @@
 //! Observations of the configured node's connections. Only counts reach disk.
 mod daily;
 pub(crate) mod observatory;
+mod payload;
 pub(crate) mod reports;
 
 use std::collections::BTreeMap;
@@ -8,9 +9,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use axum::body::Bytes;
-use axum::extract::{RawQuery, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{RawQuery, Request, State};
+use axum::http::StatusCode;
+use axum::response::Response;
 use engine::history::{MINUTE, unix_now};
 use engine::peers::{self, Count};
 use engine::store::{self, Gate};
@@ -19,6 +20,7 @@ use node::rpc::{
     Error as RpcError,
     model::{PeerInfo, PeerSample},
 };
+use payload::Payload;
 use serde::Serialize;
 
 use crate::{NetworkContext, error::ApiError};
@@ -28,12 +30,13 @@ const MAX_SESSIONS: usize = 1024;
 const DEADLINE: u64 = 10;
 
 #[derive(Default)]
-pub(super) struct Snapshots(Mutex<Vec<Bytes>>);
+pub(super) struct Snapshots(Mutex<Vec<Payload>>);
 
 pub(super) async fn route(
     State(ctx): State<Arc<NetworkContext>>,
     RawQuery(query): RawQuery,
-) -> Result<([(header::HeaderName, &'static str); 2], Bytes), ApiError> {
+    request: Request,
+) -> Result<Response, ApiError> {
     if !ctx.config.nodes {
         return Err(ApiError::NOT_FOUND);
     }
@@ -57,14 +60,10 @@ pub(super) async fn route(
     let body = pages
         .get(index)
         .or_else(|| pages.last())
+        .cloned()
         .ok_or(ApiError::INTERNAL)?;
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body.clone(),
-    ))
+    drop(pages);
+    Ok(body.response(request.headers()))
 }
 
 #[derive(Serialize)]
@@ -166,7 +165,7 @@ struct Summary {
 
 #[derive(Serialize)]
 struct Answer<'a> {
-    summary: &'a Summary,
+    summary: &'a serde_json::value::RawValue,
     page: usize,
     pages: usize,
     peers: &'a [Peer],
@@ -177,7 +176,7 @@ fn encode(
     peers: &[Peer],
     history: Vec<Count>,
     observation: Option<daily::Report>,
-) -> Result<Vec<Bytes>, serde_json::Error> {
+) -> Result<Vec<Payload>, serde_json::Error> {
     let mut summary = Summary {
         time,
         total: peers.len(),
@@ -202,18 +201,21 @@ fn encode(
         summary.v2 += usize::from(p.transport == "v2");
     }
     summary.versions = ranked_versions(versions, 6);
+    let summary = serde_json::value::to_raw_value(&summary)?;
     let pages = peers.len().div_ceil(PAGE).max(1);
     (0..pages)
         .map(|index| {
             let peers = peers.get(index * PAGE..).unwrap_or_default();
             let peers = peers.get(..PAGE).unwrap_or(peers);
-            serde_json::to_vec(&Answer {
+            let json = serde_json::to_vec(&Answer {
                 summary: &summary,
                 page: index + 1,
                 pages,
                 peers,
-            })
-            .map(Bytes::from)
+            })?;
+            let mut page = Payload::plain(json.into());
+            page.compress();
+            Ok(page)
         })
         .collect()
 }
@@ -250,7 +252,7 @@ async fn sample(
     store: &store::Store,
     window: &mut Option<daily::Window>,
     started: u64,
-) -> Result<Vec<Bytes>, &'static str> {
+) -> Result<Vec<Payload>, &'static str> {
     let generation = store.generation();
     if store.gate() != Gate::Open {
         return Err("held");
@@ -291,7 +293,10 @@ async fn sample(
     };
     let history = save(store, generation, point, window.as_mut()).await?;
     let observation = window.as_ref().map(|day| day.report(history.days));
-    encode(time, &peers, history.counts, observation).map_err(|_| "encode")
+    tokio::task::spawn_blocking(move || encode(time, &peers, history.counts, observation))
+        .await
+        .map_err(|_| "encode")?
+        .map_err(|_| "encode")
 }
 
 async fn save(
@@ -465,7 +470,7 @@ mod tests {
             .map(|_| session(serde_json::from_value(row.clone()).unwrap(), 300))
             .collect();
         let pages = encode(300, &peers, vec![], None).unwrap();
-        let last: Value = serde_json::from_slice(pages.last().unwrap()).unwrap();
+        let last: Value = serde_json::from_slice(&pages.last().unwrap().json).unwrap();
         assert_eq!(last["summary"]["clients"]["Bitcoin Knots"], 26);
         assert_eq!(last["summary"]["networks"]["Tor"], 26);
         assert_eq!(last["summary"]["versions"]["Bitcoin Knots 29.1.0"], 26);

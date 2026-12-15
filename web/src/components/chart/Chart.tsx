@@ -409,10 +409,10 @@ export default function Chart(props: ChartProps) {
   });
 
   const height = () => props.height ?? 240;
-  const series = () => props.series ?? [];
-  const bands = () => props.bands ?? [];
-  const layers = () => props.layers ?? [];
-  const notes = () => props.notes ?? [];
+  const series = createMemo(() => props.series ?? []);
+  const bands = createMemo(() => props.bands ?? []);
+  const layers = createMemo(() => props.layers ?? []);
+  const notes = createMemo(() => props.notes ?? []);
 
   const frame = createMemo(() => {
     const w = width();
@@ -622,8 +622,9 @@ export default function Chart(props: ChartProps) {
       setLaneAt(undefined);
     },
   );
+  const timestamps = createMemo(() => props.x);
   const when = (i: number) => {
-    const t = props.x[i];
+    const t = timestamps()[i];
     return t === undefined ? "" : (props.time ?? formatDay)(t);
   };
   const layerFormat = (v: number) => (props.layerFormat ?? String)(v);
@@ -641,13 +642,6 @@ export default function Chart(props: ChartProps) {
         typeof b.lo[i] !== "number" || typeof b.hi[i] !== "number"
           ? "no data"
           : `${b.format(b.lo[i] ?? 0)} to ${b.format(b.hi[i] ?? 0)}${b.unit === undefined ? "" : ` ${b.unit}`}`,
-      unit: b.unit,
-      narrow: b.narrow,
-      bare: undefined,
-      range:
-        typeof b.lo[i] === "number" && typeof b.hi[i] === "number"
-          ? ([b.format(b.lo[i] ?? 0), b.format(b.hi[i] ?? 0)] as const)
-          : undefined,
       empty: false,
       rare: false,
     })),
@@ -661,10 +655,6 @@ export default function Chart(props: ChartProps) {
       value:
         reading(s.values[i], s.format) +
         (s.unit !== undefined && typeof s.values[i] === "number" ? ` ${s.unit}` : ""),
-      unit: s.unit,
-      narrow: undefined,
-      bare: reading(s.values[i], s.format),
-      range: undefined,
       empty: false,
       rare: false,
     })),
@@ -676,10 +666,6 @@ export default function Chart(props: ChartProps) {
       name: s.name,
       short: undefined,
       value: reading(s.values[i], s.format),
-      unit: undefined,
-      narrow: undefined,
-      bare: undefined,
-      range: undefined,
       empty: false,
       rare: false,
     })),
@@ -691,10 +677,6 @@ export default function Chart(props: ChartProps) {
       name: l.name,
       short: l.short,
       value: reading(l.values[i], layerFormat),
-      unit: undefined,
-      narrow: undefined,
-      bare: undefined,
-      range: undefined,
       empty: l.values[i] === 0,
       rare: l.rare === true,
     })),
@@ -709,7 +691,7 @@ export default function Chart(props: ChartProps) {
   const widest = createMemo(() => {
     const span = (t: string) => t.length - (t.match(/[ \u202F]/g)?.length ?? 0) / 2;
     const out = readings(0).map((r) => r.value);
-    for (let i = 1; i < props.x.length; i++) {
+    for (let i = 1; i < timestamps().length; i++) {
       readings(i).forEach((r, k) => {
         if (span(r.value) > span(out[k] ?? "")) out[k] = r.value;
       });
@@ -935,7 +917,7 @@ export default function Chart(props: ChartProps) {
   };
 
   // Times that say UTC say it once, in the header, so a phone's column is two short lines.
-  const utc = () => props.x.some((_, i) => when(i).endsWith(" UTC"));
+  const utc = () => timestamps().some((_, i) => when(i).endsWith(" UTC"));
   // On a phone the time of day takes a line under the day, so the figures beside it fit; the day
   // breaks before its year only where even that is too wide (the widest fonts, at 320 px).
   const cellTime = (i: number) => {
@@ -959,38 +941,50 @@ export default function Chart(props: ChartProps) {
       </>
     );
   };
-  const columns = () => [
-    {
-      header: utc() ? "Time, UTC" : "Time",
-      cell: (i: number) => (
-        <Show when={props.href?.(i)} fallback={cellTime(i)}>
-          {(to) => <Link href={to()}>{cellTime(i)}</Link>}
-        </Show>
-      ),
-    },
-    ...readings(0).map((r, k) => {
-      const column: Column<number> = {
-        header: r.unit === undefined ? r.name : `${r.name}, ${r.unit}`,
-        numeric: true,
-        cell: (i: number) => {
-          const at = readings(i)[k];
-          // A range may break before its upper end on a phone, never inside a figure.
-          return at?.range ? (
-            <span class="chart__range">
-              <span class="chart__nowrap">{`${at.range[0]} to`}</span>{" "}
-              <span class="chart__nowrap">{at.range[1]}</span>
-            </span>
-          ) : (
-            (at?.bare ?? at?.value ?? "")
-          );
-        },
-      };
-      if (r.narrow !== undefined) {
-        column.short = r.unit === undefined ? r.narrow : `${r.narrow}, ${r.unit}`;
-      }
-      return column;
-    }),
-  ];
+  // DataTable asks for its columns in every row. Format only the figure each cell needs.
+  const columns = createMemo((): Column<number>[] => {
+    if (!figures() || props.table) return [];
+    const header = (name: string, unit?: string) =>
+      unit === undefined ? name : `${name}, ${unit}`;
+    const scalar = (s: ChartNote, unit?: string): Column<number> => ({
+      header: header(s.name, unit),
+      numeric: true,
+      cell: (i) => reading(s.values[i], s.format),
+    });
+    return [
+      {
+        header: utc() ? "Time, UTC" : "Time",
+        cell: (i: number) => (
+          <Show when={props.href?.(i)} fallback={cellTime(i)}>
+            {(to) => <Link href={to()}>{cellTime(i)}</Link>}
+          </Show>
+        ),
+      },
+      ...bands().map((b) => {
+        const column: Column<number> = {
+          header: header(b.name, b.unit),
+          numeric: true,
+          cell: (i) => {
+            const lo = b.lo[i];
+            const hi = b.hi[i];
+            if (typeof lo !== "number" || typeof hi !== "number") return "no data";
+            // A range may break before its upper end on a phone, never inside a figure.
+            return (
+              <span class="chart__range">
+                <span class="chart__nowrap">{`${b.format(lo)} to`}</span>{" "}
+                <span class="chart__nowrap">{b.format(hi)}</span>
+              </span>
+            );
+          },
+        };
+        if (b.narrow !== undefined) column.short = header(b.narrow, b.unit);
+        return column;
+      }),
+      ...series().map((s) => scalar(s, s.unit)),
+      ...notes().map((n) => scalar(n)),
+      ...layers().map((l) => scalar({ name: l.name, values: l.values, format: layerFormat })),
+    ];
+  });
 
   return (
     <figure class="chart">
@@ -1440,7 +1434,10 @@ export default function Chart(props: ChartProps) {
                   <DataTable
                     caption={props.label}
                     columns={columns()}
-                    rows={Array.from({ length: props.x.length }, (_, i) => props.x.length - 1 - i)}
+                    rows={Array.from(
+                      { length: timestamps().length },
+                      (_, i) => timestamps().length - 1 - i,
+                    )}
                     {...(props.href ? { rowHref: props.href } : {})}
                   />
                 }

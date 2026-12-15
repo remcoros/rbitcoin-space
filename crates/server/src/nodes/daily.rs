@@ -19,6 +19,8 @@ pub(super) struct Window {
     last: Option<u64>,
     hours: [u8; 24],
     seen: HashMap<SocketAddr, &'static str>,
+    ipv4: u32,
+    clients: BTreeMap<&'static str, u32>,
 }
 
 #[derive(Serialize)]
@@ -81,7 +83,22 @@ impl Window {
             self.first = time;
         }
         self.last = Some(slot);
-        self.seen.extend(sample);
+        // A reconnect can change client. Update the totals only after validating the whole sample.
+        for (addr, client) in sample {
+            match self.seen.insert(addr, client) {
+                Some(old) if old == client => continue,
+                Some(old) => {
+                    if let Some(n) = self.clients.get_mut(old) {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.clients.remove(old);
+                        }
+                    }
+                }
+                None => self.ipv4 += u32::from(addr.is_ipv4()),
+            }
+            *self.clients.entry(client).or_default() += 1;
+        }
         if !self.hours.iter().all(|&n| n == 60) {
             return Ok(());
         }
@@ -95,22 +112,17 @@ impl Window {
     }
 
     fn counts(&self) -> (u32, u32) {
-        let ipv4 = self.seen.keys().filter(|a| a.is_ipv4()).count();
-        (ipv4 as u32, (self.seen.len() - ipv4) as u32)
+        (self.ipv4, self.seen.len() as u32 - self.ipv4)
     }
 
     pub fn report(&self, days: Vec<Day>) -> Report {
-        let mut clients = BTreeMap::new();
-        for client in self.seen.values() {
-            *clients.entry(*client).or_default() += 1;
-        }
         let (ipv4, ipv6) = self.counts();
         Report {
             first: self.first,
             hours: self.hours,
             ipv4,
             ipv6,
-            clients,
+            clients: self.clients.clone(),
             days,
         }
     }
@@ -163,6 +175,34 @@ mod tests {
         w.add(2, DAY + 3 * MINUTE, &[row(other)]).unwrap();
         assert_eq!(w.counts(), (1, 0));
         w.expire(2, 2 * DAY);
+        assert_eq!(w.counts(), (0, 0));
+    }
+
+    #[test]
+    fn only_the_last_valid_client_for_each_socket_counts() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let other = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, addr.port()));
+        let changed = |socket| {
+            let mut r = row(socket);
+            r.peer.subver = "/rbitcoin:1.0/".into();
+            r
+        };
+        let mut w = Window::default();
+        w.add(1, DAY, &[row(addr), row(other)]).unwrap();
+        w.add(1, DAY + MINUTE, &[row(addr), changed(addr), row(other)])
+            .unwrap();
+        let split = BTreeMap::from([("Bitcoin Core", 1), ("rbitcoin", 1)]);
+        assert_eq!(w.report(vec![]).clients, split);
+        let mut bad = row(addr);
+        bad.addr.clear();
+        assert!(w.add(1, DAY + 2 * MINUTE, &[changed(other), bad]).is_err());
+        assert_eq!(w.report(vec![]).clients, split);
+        w.add(1, DAY + 2 * MINUTE, &[changed(other)]).unwrap();
+        assert_eq!(w.report(vec![]).clients, BTreeMap::from([("rbitcoin", 2)]));
+        assert_eq!(w.counts(), (1, 1));
+        w.expire(2, DAY + 3 * MINUTE);
+        assert!(w.report(vec![]).clients.is_empty());
         assert_eq!(w.counts(), (0, 0));
     }
 

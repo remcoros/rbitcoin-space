@@ -3,9 +3,9 @@ mod geography;
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use axum::body::Bytes;
-use axum::extract::{RawQuery, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{RawQuery, Request, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use engine::history::{DAY, unix_now};
 use engine::peers::{self, BOOK_INTERVAL, BookPoint};
 use engine::store::Store;
@@ -13,6 +13,7 @@ use serde::Serialize;
 use tokio::sync::Notify;
 use tokio::time::{Duration, sleep};
 
+use super::payload::Payload;
 use crate::{ApiError, NetworkContext};
 
 #[derive(Default)]
@@ -21,15 +22,17 @@ pub(crate) struct Reports {
     changed: Notify,
 }
 
+#[derive(Clone)]
 struct Periods {
     day: Bodies,
     week: Bodies,
     month: Bodies,
 }
 
+#[derive(Clone)]
 struct Bodies {
-    book: Bytes,
-    geography: Bytes,
+    book: Payload,
+    geography: Payload,
 }
 
 enum View {
@@ -71,8 +74,8 @@ fn encode(
         points: points.get(first..).unwrap_or_default(),
     };
     Ok(Bodies {
-        book: Bytes::from(serde_json::to_vec(&report)?),
-        geography: history.encode(report.from, expected, as_of)?,
+        book: Payload::plain(serde_json::to_vec(&report)?.into()),
+        geography: Payload::plain(history.encode(report.from, expected, as_of)?),
     })
 }
 
@@ -125,11 +128,31 @@ impl Reports {
         })
         .await
         .map_err(|_| "report_task")??;
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = reports;
+        // On a cold start, make every period available as soon as the JSON is ready.
+        let ready = if let Some(mut periods) = reports {
+            {
+                let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+                if current.is_none() {
+                    *current = Some(periods.clone());
+                }
+            }
+            tokio::task::spawn_blocking(move || {
+                for bodies in [&mut periods.day, &mut periods.week, &mut periods.month] {
+                    bodies.book.compress();
+                    bodies.geography.compress();
+                }
+                Some(periods)
+            })
+            .await
+            .map_err(|_| "report_task")?
+        } else {
+            None
+        };
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = ready;
         Ok(next)
     }
 
-    fn body(&self, view: View, query: Option<&str>) -> Result<Bytes, ApiError> {
+    fn body(&self, view: View, query: Option<&str>) -> Result<Payload, ApiError> {
         let guard = self.current.lock().unwrap_or_else(PoisonError::into_inner);
         let reports = guard.as_ref();
         let body = match query {
@@ -161,33 +184,32 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
     }
 }
 
-type Response = Result<([(header::HeaderName, &'static str); 2], Bytes), ApiError>;
-
 pub(crate) async fn geography(
     State(ctx): State<Arc<NetworkContext>>,
     RawQuery(query): RawQuery,
-) -> Response {
-    serve(&ctx, View::Geography, query.as_deref())
+    request: Request,
+) -> Result<Response, ApiError> {
+    serve(&ctx, View::Geography, query.as_deref(), request.headers())
 }
 
 pub(crate) async fn route(
     State(ctx): State<Arc<NetworkContext>>,
     RawQuery(query): RawQuery,
-) -> Response {
-    serve(&ctx, View::Book, query.as_deref())
+    request: Request,
+) -> Result<Response, ApiError> {
+    serve(&ctx, View::Book, query.as_deref(), request.headers())
 }
 
-fn serve(ctx: &NetworkContext, view: View, query: Option<&str>) -> Response {
+fn serve(
+    ctx: &NetworkContext,
+    view: View,
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Response, ApiError> {
     if !ctx.config.publishes_book() {
         return Err(ApiError::NOT_FOUND);
     }
-    Ok((
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        ctx.books.body(view, query)?,
-    ))
+    Ok(ctx.books.body(view, query)?.response(headers))
 }
 
 #[cfg(test)]
@@ -249,11 +271,12 @@ mod tests {
             store.set_gate(Gate::Waiting);
             publish.await;
         }
-        let day: Value = serde_json::from_slice(&reports.body(View::Book, None).unwrap()).unwrap();
+        let day: Value =
+            serde_json::from_slice(&reports.body(View::Book, None).unwrap().json).unwrap();
         assert_eq!(day["points"][0]["ipv4"], 5);
         assert!(day["points"][0].get("coverage").is_none());
         let geo: Value =
-            serde_json::from_slice(&reports.body(View::Geography, None).unwrap()).unwrap();
+            serde_json::from_slice(&reports.body(View::Geography, None).unwrap().json).unwrap();
         assert_eq!(geo["points"], json!([]));
         assert_eq!(geo["latest"], Value::Null);
         store.close().await;
@@ -298,7 +321,7 @@ mod tests {
             )
         };
         let read = |query| {
-            serde_json::from_slice::<Value>(&reports.body(View::Book, query).unwrap()).unwrap()
+            serde_json::from_slice::<Value>(&reports.body(View::Book, query).unwrap().json).unwrap()
         };
         reports.refresh(&store, last).await.unwrap();
         assert_eq!(
@@ -334,7 +357,8 @@ mod tests {
         assert_eq!(month["expected"], 2880);
         assert_eq!(month["points"].as_array().unwrap().len(), 4);
         let geo = |query| {
-            serde_json::from_slice::<Value>(&reports.body(View::Geography, query).unwrap()).unwrap()
+            serde_json::from_slice::<Value>(&reports.body(View::Geography, query).unwrap().json)
+                .unwrap()
         };
         let today = geo(None);
         assert_eq!(today["as_of"], last + 1);

@@ -764,6 +764,7 @@ dependencies = [
  "lightning",
  "ln",
  "logging",
+ "miniz_oxide",
  "node",
  "serde",
  "serde_json",
