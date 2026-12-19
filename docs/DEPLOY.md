@@ -917,7 +917,7 @@ A round visits the network's Tor services only through a Tor client you run. Wit
 
 The client is C Tor, with one setting of its own for this load. That setting, what a mainnet round costs the client, and how many services the server visits at once are [measured](OBSERVER.md#through-tor). Tor logs a warning for each advertised key that is no valid service's, without the name; they are peers' inventions and not a fault.
 
-A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
+A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. One client is what makes a mainnet round take over an hour. To shorten it, run several and name them all in `CRAWL_TOR_PROXY`, with commas between them: each carries its own 48 visits at once, and [four](OBSERVER.md#through-tor) bring the round down to what IPv4 alone takes. The compose file runs one. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
 
 #### Add a network
 
@@ -976,7 +976,7 @@ From [`SECURITY.md`](SECURITY.md), for the operator:
 - [ ] `.env`, `server.env` and `rpc.cookie` are readable by their owners only, and the password is long and random.
 - [ ] Behind a tunnel: `cloudflared/credentials.json` is mode `400`, owned by 65532, and nowhere else but your backups; `cert.pem` is not on the server.
 - [ ] As an onion service: `172.30.111.3` is not in `TRUSTED_PROXIES`, and the key backup is owner-only and offline.
-- [ ] With a Tor client for the observer: its SOCKS port is published nowhere, and `CRAWL_TOR_PROXY` names that client and nothing else.
+- [ ] With Tor clients for the observer: no SOCKS port of theirs is published anywhere, and `CRAWL_TOR_PROXY` names those clients, each once, and nothing else.
 - [ ] The limits are at their defaults or raised for a stated reason; none is switched off (none can be).
 - [ ] `BROADCAST_ENABLED=false` if you do not want the site to relay transactions.
 - [ ] The image is pinned to a version, and you watch the releases for security fixes.

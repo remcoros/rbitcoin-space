@@ -1,10 +1,10 @@
 //! One round: visit every endpoint we hear of, once.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::Semaphore;
 use tokio::task::{Id, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 
@@ -178,11 +178,13 @@ pub async fn crawl<D: Dial>(
     let rate = limits.dials_per_second.clamp(1, MAX_DIALS_PER_SECOND);
     let mut pace = interval(Duration::from_secs(1) / rate);
     pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let user_agent: Arc<str> = Arc::from(limits.user_agent.as_str());
     let mut visits: JoinSet<Visit> = JoinSet::new();
     let mut open: HashMap<Id, Family> = HashMap::new();
+    let mut open_counts = [0usize; 3];
     let mut turn = 0;
     loop {
-        let next = frontier.ready(&open, turn, &[false; Family::ALL.len()]);
+        let next = frontier.ready(&open_counts, turn, &[false; Family::ALL.len()]);
         if next.is_none() && visits.is_empty() {
             break;
         }
@@ -198,6 +200,11 @@ pub async fn crawl<D: Dial>(
                     Err(error) => (error.id(), None),
                 };
                 let family = open.remove(&id);
+                if let Some(f) = family
+                    && let Some(c) = open_counts.get_mut(f.index())
+                {
+                    *c = c.saturating_sub(1);
+                }
                 match visit {
                     Some(visit) => match visit.again() {
                         // Back to the front of its queue, to wait its turn at the dial rate
@@ -222,45 +229,45 @@ pub async fn crawl<D: Dial>(
                 // must not cost this one's other families their dials.
                 let mut full = [false; Family::ALL.len()];
                 let taken = loop {
-                    let Some(family) = frontier.ready(&open, turn, &full) else {
+                    let Some(family) = frontier.ready(&open_counts, turn, &full) else {
                         break None;
                     };
-                    let place = match dial.shared(family).map(Semaphore::try_acquire) {
-                        Some(Ok(place)) => Some(place),
-                        Some(Err(_)) => {
-                            if let Some(full) = full.get_mut(family.index()) {
-                                *full = true;
-                            }
-                            continue;
+                    let Some(place) = dial.try_place(family) else {
+                        if let Some(slot) = full.get_mut(family.index()) {
+                            *slot = true;
                         }
-                        None => None,
+                        continue;
                     };
                     break frontier.take(family).map(|waiting| (waiting, place));
                 };
                 let Some((waiting, place)) = taken else {
                     continue;
                 };
+                let family = waiting.endpoint.family();
                 // The turn passes only at a tick: a pass of the loop that joins a finished
                 // visit must not cost a family its place.
-                turn = waiting.endpoint.family().index() + 1;
+                turn = family.index() + 1;
                 let Waiting { endpoint, seeded, transport, first, mut budget } = waiting;
                 // An endpoint is tried once, however many connections that takes.
-                if let (None, Some(count)) = (first, round.families.get_mut(endpoint.family().index())) {
+                if let (None, Some(count)) = (first, round.families.get_mut(family.index())) {
                     count.tried += 1;
                 }
                 let (dial, timing) = (Arc::clone(&dial), limits.timing);
-                let user_agent = limits.user_agent.clone();
+                let user_agent = Arc::clone(&user_agent);
                 let handle = visits.spawn(async move {
                     // Kept until the visit is over, connection and all.
-                    let _place = place;
+                    let place = place;
                     let outcome = async {
-                        let stream = dial.dial(endpoint).await?;
+                        let stream = dial.dial_placed(endpoint, Some(&place)).await?;
                         session::observe(stream, &chain, &user_agent, &timing, transport, &mut budget).await
                     }
                     .await;
                     Visit { endpoint, seeded, transport, first, budget, outcome }
                 });
-                open.insert(handle.id(), endpoint.family());
+                open.insert(handle.id(), family);
+                if let Some(c) = open_counts.get_mut(family.index()) {
+                    *c += 1;
+                }
             }
         }
     }
@@ -271,9 +278,13 @@ pub async fn crawl<D: Dial>(
             count.failed.count(failure);
         }
     }
-    for (count, known) in round.families.iter_mut().zip(frontier.known) {
+    for (count, (known, unfinished)) in round
+        .families
+        .iter_mut()
+        .zip(frontier.known.into_iter().zip(open_counts))
+    {
         count.known = known;
-        count.unfinished = open.values().filter(|&&f| f == count.family).count() as u64;
+        count.unfinished = unfinished as u64;
     }
     round.truncated = frontier.truncated;
     round.refused += frontier.crowded;
@@ -365,9 +376,14 @@ struct Waiting {
 /// The endpoints heard of, and those still to visit. Each endpoint enters once, so nothing a
 /// peer repeats, and nothing two peers both say, is visited or counted twice.
 struct Frontier {
-    seen: HashSet<Endpoint>,
-    /// How many ports of each address are in `seen`.
-    ports: HashMap<Host, u8>,
+    // Kept per family so IPv4 entries do not pay the 32-byte width of an onion key.
+    seen_v4: HashSet<(Ipv4Addr, u16)>,
+    seen_v6: HashSet<(Ipv6Addr, u16)>,
+    seen_onion: HashSet<([u8; 32], u16)>,
+    /// How many non-default ports of each address are queued/tried.
+    ports_v4: HashMap<Ipv4Addr, u8>,
+    ports_v6: HashMap<Ipv6Addr, u8>,
+    ports_onion: HashMap<[u8; 32], u8>,
     /// Addresses dropped for being one port too many of their address.
     crowded: u64,
     /// One queue per family, so a slow family (Tor) cannot hold up the others.
@@ -383,8 +399,12 @@ struct Frontier {
 impl Frontier {
     fn new(max: usize, slots: [usize; 3], default_port: u16) -> Frontier {
         Frontier {
-            seen: HashSet::new(),
-            ports: HashMap::new(),
+            seen_v4: HashSet::new(),
+            seen_v6: HashSet::new(),
+            seen_onion: HashSet::new(),
+            ports_v4: HashMap::new(),
+            ports_v6: HashMap::new(),
+            ports_onion: HashMap::new(),
             crowded: 0,
             queues: Default::default(),
             slots,
@@ -395,26 +415,81 @@ impl Frontier {
         }
     }
 
+    fn seen_len(&self) -> usize {
+        self.seen_v4.len() + self.seen_v6.len() + self.seen_onion.len()
+    }
+
+    fn seen_contains(&self, endpoint: Endpoint) -> bool {
+        let port = endpoint.port();
+        match endpoint.host() {
+            Host::V4(ip) => self.seen_v4.contains(&(ip, port)),
+            Host::V6(ip) => self.seen_v6.contains(&(ip, port)),
+            Host::OnionV3(key) => self.seen_onion.contains(&(key, port)),
+        }
+    }
+
+    fn seen_insert(&mut self, endpoint: Endpoint) {
+        let port = endpoint.port();
+        match endpoint.host() {
+            Host::V4(ip) => {
+                self.seen_v4.insert((ip, port));
+            }
+            Host::V6(ip) => {
+                self.seen_v6.insert((ip, port));
+            }
+            Host::OnionV3(key) => {
+                self.seen_onion.insert((key, port));
+            }
+        }
+    }
+
+    fn ports_get(&self, host: Host) -> u8 {
+        match host {
+            Host::V4(ip) => self.ports_v4.get(&ip).copied().unwrap_or(0),
+            Host::V6(ip) => self.ports_v6.get(&ip).copied().unwrap_or(0),
+            Host::OnionV3(key) => self.ports_onion.get(&key).copied().unwrap_or(0),
+        }
+    }
+
+    fn ports_insert(&mut self, host: Host, count: u8) {
+        match host {
+            Host::V4(ip) => {
+                self.ports_v4.insert(ip, count);
+            }
+            Host::V6(ip) => {
+                self.ports_v6.insert(ip, count);
+            }
+            Host::OnionV3(key) => {
+                self.ports_onion.insert(key, count);
+            }
+        }
+    }
+
     fn offer(&mut self, endpoint: Endpoint, seeded: bool, v2: bool) {
-        if self.seen.contains(&endpoint) {
+        if self.seen_contains(endpoint) {
             return;
         }
-        // The default port is exempt, so a peer cannot hide a node by naming eight other ports of
-        // its address first. That is one more visit an address, at most.
+        // The default port is exempt, so a peer cannot hide a node by naming eight other ports
+        // of its address first. That is one more visit an address, at most.
         let usual = endpoint.port() == self.default_port;
-        let ports = self.ports.get(&endpoint.host()).copied().unwrap_or(0);
-        if !usual && ports >= MAX_PORTS {
-            self.crowded += 1;
-            return;
-        }
-        if self.seen.len() >= self.max {
+        let ports = if usual {
+            0
+        } else {
+            let n = self.ports_get(endpoint.host());
+            if n >= MAX_PORTS {
+                self.crowded += 1;
+                return;
+            }
+            n
+        };
+        if self.seen_len() >= self.max {
             self.truncated = true;
             return;
         }
         if !usual {
-            self.ports.insert(endpoint.host(), ports + 1);
+            self.ports_insert(endpoint.host(), ports + 1);
         }
-        self.seen.insert(endpoint);
+        self.seen_insert(endpoint);
         let family = endpoint.family().index();
         if let Some(known) = self.known.get_mut(family) {
             *known += 1;
@@ -446,18 +521,20 @@ impl Frontier {
     /// not use every dial.
     fn ready(
         &self,
-        open: &HashMap<Id, Family>,
+        open_counts: &[usize; 3],
         turn: usize,
         full: &[bool; Family::ALL.len()],
     ) -> Option<Family> {
         for step in 0..Family::ALL.len() {
             let at = (turn + step) % Family::ALL.len();
-            let (Some(&family), Some(queue), Some(&slots)) =
-                (Family::ALL.get(at), self.queues.get(at), self.slots.get(at))
-            else {
+            let (Some(&family), Some(queue), Some(&slots), Some(&busy)) = (
+                Family::ALL.get(at),
+                self.queues.get(at),
+                self.slots.get(at),
+                open_counts.get(at),
+            ) else {
                 continue;
             };
-            let busy = open.values().filter(|&&f| f == family).count();
             if !queue.is_empty() && busy < slots && full.get(at) != Some(&true) {
                 return Some(family);
             }

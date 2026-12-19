@@ -3,16 +3,62 @@
 use std::future::Future;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::Failure;
 use crate::endpoint::{Endpoint, Family, Host};
 use crate::onion;
+
+/// A reserved slot for one visit in a shared limit (and, for a Tor pool, which client it
+/// belongs to). Kept until the visit ends; dropping it returns the slot.
+pub struct Place {
+    _permit: Option<SemaphorePermit<'static>>,
+    tor: Option<(Arc<Clients>, usize)>,
+    /// Whether this is the one visit a failing Tor client is tried with.
+    trial: bool,
+}
+
+impl Place {
+    fn none() -> Self {
+        Self {
+            _permit: None,
+            tor: None,
+            trial: false,
+        }
+    }
+
+    fn from_permit(permit: SemaphorePermit<'static>) -> Self {
+        Self {
+            _permit: Some(permit),
+            tor: None,
+            trial: false,
+        }
+    }
+
+    fn tor_index(&self) -> Option<usize> {
+        self.tor.as_ref().map(|(_, idx)| *idx)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        if let Some((clients, at)) = self.tor.take() {
+            let mut state = clients.state();
+            if let Some(health) = state.health.get_mut(at) {
+                health.busy = health.busy.saturating_sub(1);
+                if self.trial {
+                    health.on_trial = false;
+                }
+            }
+        }
+    }
+}
 
 /// Opens connections for a crawl, and says how many of each family it will hold open at once.
 pub trait Dial: Send + Sync + 'static {
@@ -22,11 +68,21 @@ pub trait Dial: Send + Sync + 'static {
     /// endpoints are counted as known and never tried.
     fn slots(&self, family: Family) -> usize;
 
-    /// A limit on `family`'s open connections that this dialer shares with other crawls, beside
-    /// its own slots: a server's rounds all go through one Tor client. A visit takes its place
-    /// there before it is counted or its connection opened, and keeps it until it ends.
+    /// One limit on `family`'s open connections that this dialer shares with other crawls,
+    /// beside its own slots, for a dialer whose limits are no more than that: `try_place` takes
+    /// a visit's place in it.
     fn shared(&self, _family: Family) -> Option<&'static Semaphore> {
         None
+    }
+
+    /// A visit's place in the limits `family` shares with other crawls, as a server's rounds
+    /// share its Tor clients. It is taken before the visit is counted or its connection
+    /// opened, and kept until the visit ends. `None` when there is no place now.
+    fn try_place(&self, family: Family) -> Option<Place> {
+        match self.shared(family) {
+            Some(limit) => limit.try_acquire().ok().map(Place::from_permit),
+            None => Some(Place::none()),
+        }
     }
 
     /// Opens a connection to `endpoint`, within a time limit of the dialer's own.
@@ -34,11 +90,20 @@ pub trait Dial: Send + Sync + 'static {
         &self,
         endpoint: Endpoint,
     ) -> impl Future<Output = Result<Self::Stream, Failure>> + Send;
+
+    /// Opens a connection using the `place` reserved by [`Dial::try_place`].
+    fn dial_placed(
+        &self,
+        endpoint: Endpoint,
+        _place: Option<&Place>,
+    ) -> impl Future<Output = Result<Self::Stream, Failure>> + Send {
+        self.dial(endpoint)
+    }
 }
 
-/// Plain TCP for IPv4 and IPv6, and a Tor client's SOCKS port for Tor services where there is
-/// one. An IP address is never dialled through Tor, and a Tor service never without it.
-#[derive(Clone, Copy, Debug)]
+/// Plain TCP for IPv4 and IPv6, and one or more Tor clients' SOCKS ports for Tor services where
+/// configured. An IP address is never dialled through Tor, and a Tor service never without it.
+#[derive(Clone, Debug)]
 pub struct Tcp {
     pub connect: Duration,
     pub ipv4: usize,
@@ -48,19 +113,94 @@ pub struct Tcp {
     pub tor: Option<Tor>,
 }
 
-/// A Tor client to reach Tor services through.
+/// One Tor client's SOCKS port and the limit shared across every crawl that uses it.
 #[derive(Clone, Copy, Debug)]
-pub struct Tor {
+pub struct TorProxy {
     /// The client's SOCKS port. It is the operator's own, never an address a peer gave.
-    pub proxy: SocketAddr,
-    /// Connections through it at once. Each costs the client circuits to build.
+    pub addr: SocketAddr,
+    /// The limit on connections through this client over every crawl that uses it.
+    pub shared: Option<&'static Semaphore>,
+}
+
+/// The Tor clients of a pool, and how each is doing.
+#[derive(Debug)]
+struct Clients {
+    proxies: Box<[TorProxy]>,
+    /// Read and changed in one step, so a visit is placed on what is true of every client at
+    /// that moment. Never held across a connection.
+    state: Mutex<State>,
+}
+
+#[derive(Debug)]
+struct State {
+    /// One for each of `proxies`, in their order.
+    health: Vec<Health>,
+    /// Which client is first among equals for the next visit.
+    turn: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Health {
+    /// This crawl's visits open through the client.
+    busy: usize,
+    /// Visits through it in a row that failed on our side.
+    failed: usize,
+    /// While it fails, when it may next be tried: milliseconds after `Tor::made`.
+    rests_until: u64,
+    /// Whether the one visit it is tried with is still open.
+    on_trial: bool,
+}
+
+/// Failures on our side in a row after which a Tor client is taken to be failing.
+const FAILING: usize = 3;
+/// How long a failing client rests after a visit fails, before it is tried again: milliseconds.
+const REST: u64 = 30_000;
+
+impl Clients {
+    fn new(proxies: Vec<TorProxy>) -> Clients {
+        Clients {
+            state: Mutex::new(State {
+                health: vec![Health::default(); proxies.len()],
+                turn: 0,
+            }),
+            proxies: proxies.into_boxed_slice(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // Each change under the lock is whole, so a state left by a panic is still right.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How a visit through the client at `at` ended: `ours` when the failure was on our side,
+    /// which is the client's or this host's and says nothing of the service.
+    fn heard(&self, at: usize, ours: bool, now: u64) {
+        let mut state = self.state();
+        let Some(health) = state.health.get_mut(at) else {
+            return;
+        };
+        if ours {
+            health.failed = health.failed.saturating_add(1);
+            // Never brought forward: two visits' ends may be told out of their order.
+            health.rests_until = health.rests_until.max(now.saturating_add(REST));
+        } else {
+            health.failed = 0;
+        }
+    }
+}
+
+/// One or more Tor clients to reach Tor services through. A copy is the same clients: their
+/// slots are counted over every copy.
+#[derive(Clone, Debug)]
+pub struct Tor {
+    clients: Arc<Clients>,
+    /// Connections through each client at once. Each costs the client circuits to build.
     pub slots: usize,
     /// How long Tor has to reach a service: finding it and meeting it takes several relays'
     /// time, so this is longer than a TCP connection's.
     pub connect: Duration,
-    /// The limit on connections through this client over every crawl that uses it, where more
-    /// than one does. `slots` bounds one crawl; this bounds them together.
-    pub shared: Option<&'static Semaphore>,
+    /// When this was made: what the clients' rests are counted from.
+    made: Instant,
 }
 
 impl Dial for Tcp {
@@ -70,24 +210,41 @@ impl Dial for Tcp {
         match family {
             Family::Ipv4 => self.ipv4,
             Family::Ipv6 => self.ipv6,
-            Family::OnionV3 => self.tor.map_or(0, |tor| tor.slots),
+            Family::OnionV3 => self
+                .tor
+                .as_ref()
+                .map_or(0, |tor| tor.slots.saturating_mul(tor.clients.proxies.len())),
         }
     }
 
-    fn shared(&self, family: Family) -> Option<&'static Semaphore> {
-        match family {
-            Family::Ipv4 | Family::Ipv6 => None,
-            Family::OnionV3 => self.tor.and_then(|tor| tor.shared),
+    fn try_place(&self, family: Family) -> Option<Place> {
+        if family != Family::OnionV3 {
+            return Some(Place::none());
         }
+        self.tor.as_ref()?.place()
     }
 
     async fn dial(&self, endpoint: Endpoint) -> Result<TcpStream, Failure> {
+        self.dial_placed(endpoint, None).await
+    }
+
+    async fn dial_placed(
+        &self,
+        endpoint: Endpoint,
+        place: Option<&Place>,
+    ) -> Result<TcpStream, Failure> {
         let socket = match endpoint.host() {
             Host::OnionV3(key) => {
-                let Some(tor) = self.tor else {
+                let Some(tor) = &self.tor else {
                     return Err(Failure::Local);
                 };
-                return through(tor, &onion::name(&key), endpoint.port()).await;
+                let at = place.and_then(Place::tor_index).unwrap_or(0);
+                let proxy = tor.clients.proxies.get(at).ok_or(Failure::Local)?;
+                let stream =
+                    through(proxy.addr, tor.connect, &onion::name(&key), endpoint.port()).await;
+                tor.clients
+                    .heard(at, matches!(stream, Err(Failure::Local)), tor.now());
+                return stream;
             }
             Host::V4(_) | Host::V6(_) => endpoint.socket(),
         };
@@ -126,11 +283,110 @@ impl Tor {
     /// client busy with another round's services answers in seconds, not at once.
     pub const READY: Duration = Duration::from_secs(15);
 
-    /// Whether a Tor client answers at the proxy's address and will take a request from us. A
-    /// round asks before it gives Tor services any slots, so a client that is down leaves the
-    /// family unmeasured rather than failed.
-    pub async fn ready(&self) -> bool {
-        timeout(Self::READY, greet(self.proxy))
+    /// A single Tor client.
+    pub fn single(
+        proxy: SocketAddr,
+        slots: usize,
+        connect: Duration,
+        shared: Option<&'static Semaphore>,
+    ) -> Self {
+        Self {
+            clients: Arc::new(Clients::new(vec![TorProxy {
+                addr: proxy,
+                shared,
+            }])),
+            slots,
+            connect,
+            made: Instant::now(),
+        }
+    }
+
+    /// One or more Tor clients sharing the work of a round, each with `slots` of its own. Each
+    /// address is taken as a client of its own: one named twice is asked for twice as much.
+    /// `None` when there is none.
+    pub fn pool(
+        proxies: impl IntoIterator<Item = TorProxy>,
+        slots: usize,
+        connect: Duration,
+    ) -> Option<Self> {
+        let proxies: Vec<TorProxy> = proxies.into_iter().collect();
+        if proxies.is_empty() {
+            return None;
+        }
+        Some(Self {
+            clients: Arc::new(Clients::new(proxies)),
+            slots,
+            connect,
+            made: Instant::now(),
+        })
+    }
+
+    /// A visit's place with one of the clients: the one with the fewest of this crawl's visits
+    /// open that has room in its own limit and in the one it shares with other crawls.
+    fn place(&self) -> Option<Place> {
+        let now = self.now();
+        let mut state = self.clients.state();
+        // A client that fails on our side fails at once, so by its open visits it looks the
+        // least busy and would be given every visit. While another client works it is given
+        // one visit at a time instead, half a minute after the last one failed. With no other
+        // client working there is nothing to spare it for, and the visits go on as with one.
+        let working = state.health.iter().any(|health| health.failed < FAILING);
+        // Equals take turns at being first, so one that fails at once is not always chosen.
+        let count = state.health.len();
+        let first = state.turn % count.max(1);
+        let mut order: Vec<(usize, usize, usize)> = (0..count)
+            .filter_map(|turn| {
+                let at = (first + turn) % count;
+                let health = state.health.get(at)?;
+                let spared = working && health.failed >= FAILING;
+                let tried = !health.on_trial && health.rests_until <= now;
+                (health.busy < self.slots && (!spared || tried)).then_some((health.busy, turn, at))
+            })
+            .collect();
+        order.sort_unstable();
+        for (_, _, at) in order {
+            let (Some(proxy), Some(health)) =
+                (self.clients.proxies.get(at), state.health.get_mut(at))
+            else {
+                continue;
+            };
+            let permit = match proxy.shared.map(Semaphore::try_acquire) {
+                Some(Ok(permit)) => Some(permit),
+                Some(Err(_)) => continue,
+                None => None,
+            };
+            let trial = working && health.failed >= FAILING;
+            health.busy += 1;
+            health.on_trial |= trial;
+            // The next turn is the client after this one's, whichever had this turn.
+            state.turn = at + 1;
+            return Some(Place {
+                _permit: permit,
+                tor: Some((Arc::clone(&self.clients), at)),
+                trial,
+            });
+        }
+        None
+    }
+
+    /// Milliseconds since this was made.
+    fn now(&self) -> u64 {
+        u64::try_from(self.made.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The SOCKS addresses of the configured Tor clients.
+    pub fn proxies(&self) -> impl Iterator<Item = SocketAddr> + '_ {
+        self.clients.proxies.iter().map(|proxy| proxy.addr)
+    }
+
+    /// The shared limits of the configured Tor clients, in order.
+    pub fn shared_limits(&self) -> impl Iterator<Item = Option<&'static Semaphore>> + '_ {
+        self.clients.proxies.iter().map(|proxy| proxy.shared)
+    }
+
+    /// Whether a Tor client answers at `proxy` and will take a request without a password.
+    pub async fn ready_at(proxy: SocketAddr) -> bool {
+        timeout(Self::READY, greet(proxy))
             .await
             .is_ok_and(|s| s.is_ok())
     }
@@ -146,10 +402,15 @@ async fn greet(proxy: SocketAddr) -> Result<TcpStream, Failure> {
     Ok(stream)
 }
 
-/// Asks the Tor client for a connection to the service called `name`. What comes back is the
-/// stream to the service itself: Tor carries the bytes and reads none of them.
-async fn through(tor: Tor, name: &str, port: u16) -> Result<TcpStream, Failure> {
-    within(Instant::now() + tor.connect, greet(tor.proxy), name, port).await
+/// Asks the Tor client at `proxy` for a connection to the service called `name`. What comes back
+/// is the stream to the service itself: Tor carries the bytes and reads none of them.
+async fn through(
+    proxy: SocketAddr,
+    connect: Duration,
+    name: &str,
+    port: u16,
+) -> Result<TcpStream, Failure> {
+    within(Instant::now() + connect, greet(proxy), name, port).await
 }
 
 /// One limit, `by`, over both steps. A client too busy to greet us in that time is our own
@@ -447,12 +708,12 @@ mod tests {
         assert_eq!(tcp.slots(Family::OnionV3), 0);
         let service = Endpoint::onion_v3([7; 32], 8333).unwrap();
         assert_eq!(tcp.dial(service).await.err(), Some(Failure::Local));
-        let tor = Tor {
-            proxy: SocketAddr::from(([127, 0, 0, 1], 0)),
-            slots: 32,
-            connect: Duration::from_secs(30),
-            shared: None,
-        };
+        let tor = Tor::single(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            32,
+            Duration::from_secs(30),
+            None,
+        );
         assert_eq!(
             Tcp {
                 tor: Some(tor),
@@ -461,5 +722,181 @@ mod tests {
             .slots(Family::OnionV3),
             32
         );
+        let pool = Tor::pool(
+            [
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    shared: None,
+                },
+                TorProxy {
+                    addr: SocketAddr::from(([127, 0, 0, 1], 1)),
+                    shared: None,
+                },
+            ],
+            32,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(
+            Tcp {
+                tor: Some(pool),
+                ..tcp
+            }
+            .slots(Family::OnionV3),
+            64
+        );
+    }
+
+    fn pool(limits: [&'static Semaphore; 2], slots: usize) -> Tcp {
+        let clients = [1, 2]
+            .into_iter()
+            .zip(limits)
+            .map(|(port, limit)| TorProxy {
+                addr: SocketAddr::from(([127, 0, 0, 1], port)),
+                shared: Some(limit),
+            });
+        Tcp {
+            connect: Duration::from_secs(1),
+            ipv4: 8,
+            ipv6: 0,
+            tor: Tor::pool(clients, slots, Duration::from_secs(30)),
+        }
+    }
+
+    fn limit(places: usize) -> &'static Semaphore {
+        Box::leak(Box::new(Semaphore::new(places)))
+    }
+
+    /// A visit through the client at `at` ends, on our side or not.
+    fn heard(tcp: &Tcp, at: usize, ours: bool) {
+        let tor = tcp.tor.as_ref().unwrap();
+        tor.clients.heard(at, ours, tor.now());
+    }
+
+    #[tokio::test]
+    async fn a_pool_gives_each_visit_to_the_client_with_fewest_open_within_each_limit() {
+        // Each client's own limit, with room to spare in the limits it shares.
+        let (first, second) = (limit(8), limit(8));
+        let tcp = pool([first, second], 2);
+        assert_eq!(tcp.slots(Family::OnionV3), 4);
+        let places: Vec<_> = (0..4)
+            .map(|_| tcp.try_place(Family::OnionV3).unwrap())
+            .collect();
+        let at: Vec<_> = places.iter().map(|p| p.tor_index().unwrap()).collect();
+        assert_eq!(at, [0, 1, 0, 1]);
+        assert!(tcp.try_place(Family::OnionV3).is_none());
+        assert_eq!(
+            (first.available_permits(), second.available_permits()),
+            (6, 6)
+        );
+
+        // A visit that ends frees its client, and the next goes there.
+        let mut places = places;
+        drop(places.remove(1));
+        let again = tcp.try_place(Family::OnionV3).unwrap();
+        assert_eq!(again.tor_index(), Some(1));
+        assert!(tcp.try_place(Family::OnionV3).is_none());
+        // One dropped unused, as when its visit is cut off, is given back too.
+        drop((places, again));
+        assert_eq!(
+            (first.available_permits(), second.available_permits()),
+            (8, 8)
+        );
+        assert!(tcp.try_place(Family::OnionV3).is_some());
+
+        // The fewest open decides before the turn does: with both clients free to take a
+        // visit and the first's turn, the visit goes to the second, which has fewer.
+        let tcp = pool([limit(8), limit(8)], 3);
+        let mut places: Vec<_> = (0..4)
+            .map(|_| tcp.try_place(Family::OnionV3).unwrap())
+            .collect();
+        places.retain(|place| place.tor_index() == Some(0));
+        assert_eq!(places.len(), 2);
+        let next = tcp.try_place(Family::OnionV3).unwrap();
+        assert_eq!(next.tor_index(), Some(1));
+
+        // The limit a client shares with other crawls holds whatever its own has free.
+        let (first, second) = (limit(1), limit(0));
+        let tcp = pool([first, second], 2);
+        let only = tcp.try_place(Family::OnionV3).unwrap();
+        assert_eq!(only.tor_index(), Some(0));
+        assert!(tcp.try_place(Family::OnionV3).is_none());
+        drop(only);
+        assert_eq!(first.available_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_keeps_failing_on_our_side_is_tried_one_visit_at_a_time() {
+        let tcp = pool([limit(8), limit(8)], 4);
+        let rest = Duration::from_millis(REST);
+        let place = || tcp.try_place(Family::OnionV3).unwrap();
+        let none = || tcp.try_place(Family::OnionV3).is_none();
+        let fail = |at: usize| {
+            for _ in 0..FAILING {
+                heard(&tcp, at, true);
+            }
+        };
+        // The first client fails on our side. The visits go to the one that works, and wait
+        // for it when it is full, though the first has every slot free.
+        fail(0);
+        let held: Vec<_> = (0..4).map(|_| place()).collect();
+        assert!(held.iter().all(|place| place.tor_index() == Some(1)));
+        assert!(none());
+
+        // Half a minute after its last failure it is tried with one visit. However long that
+        // visit takes, there is no second through it meanwhile.
+        tokio::time::advance(rest).await;
+        let trial = place();
+        assert_eq!(trial.tor_index(), Some(0));
+        tokio::time::advance(rest * 3).await;
+        assert!(none());
+        // The visit fails: the wait starts again from there.
+        heard(&tcp, 0, true);
+        drop(trial);
+        assert!(none());
+        tokio::time::advance(rest).await;
+        // One cut off before it ends, as at the round's deadline, frees the client to be tried.
+        drop(place());
+        let trial = place();
+        assert_eq!(trial.tor_index(), Some(0));
+        assert!(none());
+        // It ends some other way than on our side: the client is back, with all its slots.
+        heard(&tcp, 0, false);
+        drop(trial);
+        let back: Vec<_> = (0..4).map(|_| place()).collect();
+        assert!(back.iter().all(|place| place.tor_index() == Some(0)));
+        assert!(none());
+        drop((held, back));
+
+        // A failure told late, of a visit that ended before the last, does not shorten the rest.
+        let tor = tcp.tor.as_ref().unwrap();
+        tor.clients.heard(1, true, 12_000);
+        tor.clients.heard(1, true, 10_000);
+        assert_eq!(tor.clients.state().health[1].rests_until, 12_000 + REST);
+        heard(&tcp, 1, false);
+
+        // With no client working there is nothing to spare one for: the visits go on through
+        // both and fail as our own, as they do with one client. One that fails at once is free
+        // again each time, and the other still has its turn, so it is seen when it comes back.
+        fail(0);
+        fail(1);
+        let turns: Vec<_> = (0..4).map(|_| place().tor_index().unwrap()).collect();
+        assert!(turns.contains(&0) && turns.contains(&1), "{turns:?}");
+        let open: Vec<_> = (0..8).map(|_| place()).collect();
+        assert_eq!(open.iter().filter(|p| p.tor_index() == Some(0)).count(), 4);
+        let one = Tcp {
+            tor: Some(Tor::single(
+                SocketAddr::from(([127, 0, 0, 1], 1)),
+                4,
+                Duration::from_secs(30),
+                None,
+            )),
+            ..tcp.clone()
+        };
+        for _ in 0..FAILING {
+            heard(&one, 0, true);
+        }
+        let open: Vec<_> = (0..4).map(|_| one.try_place(Family::OnionV3)).collect();
+        assert!(open.iter().all(Option::is_some));
     }
 }

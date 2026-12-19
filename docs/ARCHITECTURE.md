@@ -42,7 +42,7 @@ Runtime is tokio with axum. SQLite is accessed through `rusqlite` with the bundl
 
 ## Networks
 
-One process serves every configured network. Each network gets its own context: node clients, engine, SQLite file. They share no data, so a failing network does not affect what the others serve. One limit is shared: the [network observer](OBSERVER.md#in-the-server)'s rounds go through one Tor client and share its limit on connections, so one network's round can slow another's.
+One process serves every configured network. Each network gets its own context: node clients, engine, SQLite file. They share no data, so a failing network does not affect what the others serve. One limit is shared: the [network observer](OBSERVER.md#in-the-server)'s rounds go through the same Tor clients and share each one's limit on connections, so one network's round can slow another's.
 
 A network is enabled by setting its variables (`.env.example`). Mainnet is served at the root; other networks under a prefix:
 

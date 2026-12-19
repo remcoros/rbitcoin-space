@@ -5,15 +5,22 @@
 //! nodes accept nothing else. The cipher and its key exchange are the `bip324` crate's; the
 //! reads, their sizes and their time limits are ours.
 
+use std::sync::LazyLock;
+
 use bip324::{
     FillBytes, GarbageResult, Handshake, InboundCipher, Initialized, OutboundCipher, PacketType,
     Role, VersionResult,
 };
-use bitcoin::secp256k1::Secp256k1;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use bitcoin::secp256k1::{Secp256k1, VerifyOnly};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
+};
 
 use crate::Failure;
 use crate::wire::{self, MAX_PAYLOAD, Message, WireError};
+
+/// Shared verification context for BIP 324 ElligatorSwift key generation.
+static SECP: LazyLock<Secp256k1<VerifyOnly>> = LazyLock::new(Secp256k1::verification_only);
 
 /// A peer's public key in the encoding BIP 324 sends: 64 bytes that look like noise.
 const KEY: usize = 64;
@@ -78,15 +85,14 @@ pub(crate) struct Ciphers {
 impl Link {
     /// Exchanges keys with the peer and returns the encrypted link. Any failure here leaves it
     /// unknown whether the peer speaks V1 instead: the caller may try that on a new connection.
-    pub(crate) async fn open_v2<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(crate) async fn open_v2<S: AsyncBufRead + AsyncWrite + Unpin>(
         stream: &mut S,
         magic: [u8; 4],
         budget: &mut usize,
     ) -> Result<Link, Failure> {
         let mut random = Random::new()?;
-        let secp = Secp256k1::new();
         let handshake =
-            Handshake::<Initialized>::new_with_rng(magic, Role::Initiator, &mut random, &secp)
+            Handshake::<Initialized>::new_with_rng(magic, Role::Initiator, &mut random, &SECP)
                 .map_err(|_| Failure::Local)?;
 
         let mut ours = [0u8; KEY];
@@ -110,23 +116,50 @@ impl Link {
             .map_err(|_| Failure::Local)?;
         write(stream, &version).await?;
 
-        // The peer's random bytes end at its marker. They are read a byte at a time so nothing
-        // past the marker is taken; the caller's stream is buffered.
-        let mut garbage = vec![0u8; TERMINATOR];
-        read(stream, &mut garbage, budget).await?;
+        // The peer's random bytes end at its marker. They are taken as they arrive, a chunk at a
+        // time, and nothing past the marker leaves the caller's buffer.
+        let mut garbage = Vec::with_capacity(TERMINATOR);
         let mut handshake = loop {
+            let prev = garbage.len();
+            let remaining = (MAX_GARBAGE + TERMINATOR).saturating_sub(prev);
+            let allowed = remaining.min(*budget);
+            if allowed == 0 {
+                return Err(Failure::Malformed);
+            }
+            let available = stream.fill_buf().await.map_err(|_| Failure::Closed)?;
+            if available.is_empty() {
+                return Err(Failure::Closed);
+            }
+            let take = available.len().min(allowed);
+            let Some(chunk) = available.get(..take) else {
+                return Err(Failure::Local);
+            };
+            garbage.extend_from_slice(chunk);
             match handshake.receive_garbage(&garbage) {
-                Ok(GarbageResult::FoundGarbage { handshake, .. }) => break handshake,
+                Ok(GarbageResult::FoundGarbage {
+                    handshake,
+                    consumed_bytes,
+                }) => {
+                    let used = consumed_bytes.saturating_sub(prev);
+                    stream.consume(used);
+                    *budget = budget.saturating_sub(used);
+                    break handshake;
+                }
                 Ok(GarbageResult::NeedMoreData(again)) => {
+                    stream.consume(take);
+                    *budget -= take;
                     handshake = again;
                     if garbage.len() >= MAX_GARBAGE + TERMINATOR {
                         return Err(Failure::Malformed);
                     }
-                    let mut byte = [0u8; 1];
-                    read(stream, &mut byte, budget).await?;
-                    garbage.extend_from_slice(&byte);
                 }
-                Err(_) => return Err(Failure::Malformed),
+                // No marker in all a peer may send before it. Those bytes were read and looked
+                // at, so they count against the endpoint like any others.
+                Err(_) => {
+                    stream.consume(take);
+                    *budget -= take;
+                    return Err(Failure::Malformed);
+                }
             }
         };
 
@@ -288,5 +321,77 @@ impl FillBytes for Random {
             }
         }
         self.taken += 32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Tests may panic: that is how they fail.
+    #![allow(clippy::unwrap_used)]
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, duplex};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn random_bytes_without_a_marker_are_counted_to_the_last() {
+        let (ours, mut theirs) = duplex(1 << 16);
+        let peer = tokio::spawn(async move {
+            let mut key = [0u8; KEY];
+            theirs.read_exact(&mut key).await.unwrap();
+            theirs.write_all(&[0x42; KEY]).await.unwrap();
+            // As many bytes as a peer may send before its marker, and no marker.
+            theirs
+                .write_all(&[0x77u8; MAX_GARBAGE + TERMINATOR])
+                .await
+                .unwrap();
+            theirs
+        });
+        let mut budget = 10_000;
+        // They arrive over many reads, the last of them a short one.
+        let mut stream = BufReader::with_capacity(500, ours);
+        let opened = Link::open_v2(&mut stream, *b"\xf9\xbe\xb4\xd9", &mut budget).await;
+        assert_eq!(opened.err(), Some(Failure::Malformed));
+        // What is left is what the second connection, on V1, may still read.
+        assert_eq!(budget, 10_000 - KEY - MAX_GARBAGE - TERMINATOR);
+        drop(peer.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_marker_split_across_reads_is_found_and_only_what_was_used_is_counted() {
+        let magic = *b"\xf9\xbe\xb4\xd9";
+        let (ours, mut theirs) = duplex(1 << 16);
+        let peer = tokio::spawn(async move {
+            let mut key = [0u8; KEY];
+            theirs.read_exact(&mut key).await.unwrap();
+            let mut random = Random::new().unwrap();
+            let handshake =
+                Handshake::<Initialized>::new_with_rng(magic, Role::Responder, &mut random, &SECP)
+                    .unwrap();
+            // Its key, random bytes, its marker and its first packet, then bytes of a later one.
+            let noise = [0x77u8; 300];
+            let mut reply = vec![0u8; Handshake::<Initialized>::send_key_len(Some(&noise))];
+            let handshake = handshake.send_key(Some(&noise), &mut reply).unwrap();
+            let handshake = handshake.receive_key(key).unwrap();
+            let mut version = vec![0u8; Handshake::send_version_len(None)];
+            let _ = handshake.send_version(&mut version, None).unwrap();
+            reply.extend_from_slice(&version);
+            let exchange = reply.len();
+            reply.extend_from_slice(&[0x55; 5]);
+            theirs.write_all(&reply).await.unwrap();
+            (theirs, exchange)
+        });
+        let mut budget = 10_000;
+        // Seven bytes a read: the 16-byte marker cannot come in one.
+        let mut stream = BufReader::with_capacity(7, ours);
+        let opened = Link::open_v2(&mut stream, magic, &mut budget).await;
+        assert!(matches!(opened, Ok(Link::V2(_))));
+        let (mut theirs, exchange) = peer.await.unwrap();
+        assert_eq!(budget, 10_000 - exchange);
+        // What follows the exchange is still there to read, from its first byte.
+        theirs.shutdown().await.unwrap();
+        let mut after = Vec::new();
+        stream.read_to_end(&mut after).await.unwrap();
+        assert_eq!(after, [0x55; 5]);
     }
 }

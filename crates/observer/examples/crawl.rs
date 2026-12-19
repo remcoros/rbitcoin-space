@@ -8,8 +8,9 @@
 //! one short handshake each. The defaults (10 minutes, 128 connections, 50 dials a second) stop
 //! well short of a whole mainnet round.
 //!
-//! With `TOR_PROXY` set to a Tor client's SOCKS port (`127.0.0.1:9050`), Tor services are
-//! visited through it too, 48 at once or `TOR_SLOTS`.
+//! With `TOR_PROXY` set to a Tor client's SOCKS port (`127.0.0.1:9050`, or a comma-separated
+//! list of clients), Tor services are visited through it too, 48 at once per client or
+//! `TOR_SLOTS`.
 
 #![allow(
     clippy::print_stdout,
@@ -23,7 +24,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use observer::{Chain, Family, Limits, Tcp, Timing, Tor, Transport, crawl, resolve};
+use observer::{Chain, Family, Limits, Tcp, Timing, Tor, TorProxy, Transport, crawl, resolve};
 
 #[tokio::main]
 async fn main() {
@@ -53,18 +54,22 @@ async fn main() {
         timing: Timing::default(),
         user_agent: concat!("/rbitcoin.space-observer:", env!("CARGO_PKG_VERSION"), "/").into(),
     };
-    let tor = std::env::var("TOR_PROXY").ok().map(|proxy| Tor {
-        proxy: proxy.parse().expect("TOR_PROXY is an address and a port"),
-        slots: std::env::var("TOR_SLOTS").map_or(48, |n| n.parse().unwrap()),
-        connect: Duration::from_secs(30),
-        shared: None,
-    });
-    // As the server does: a client that does not answer leaves Tor services untried.
-    let tor = match tor {
-        Some(tor) if tor.ready().await => Some(tor),
-        Some(_) => {
-            println!("no Tor client answers at TOR_PROXY: Tor services are left untried");
-            None
+    let tor_slots = std::env::var("TOR_SLOTS").map_or(48, |n| n.parse().unwrap());
+    let tor = match std::env::var("TOR_PROXY").ok() {
+        Some(list) => {
+            let mut ready = Vec::new();
+            for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let addr = item.parse().expect("TOR_PROXY entries are addr:port");
+                if Tor::ready_at(addr).await {
+                    ready.push(TorProxy { addr, shared: None });
+                }
+            }
+            if ready.is_empty() {
+                println!("no Tor client answers at TOR_PROXY: Tor services are left untried");
+                None
+            } else {
+                Tor::pool(ready, tor_slots, Duration::from_secs(30))
+            }
         }
         None => None,
     };

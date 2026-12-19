@@ -37,8 +37,10 @@ impl Default for Timing {
     fn default() -> Self {
         Timing {
             handshake: Duration::from_secs(10),
-            addresses: Duration::from_secs(8),
-            settle: Duration::from_secs(1),
+            // Each holds a slot open, and Tor has few: a tenth off a mainnet round through
+            // one Tor client, with the same nodes reached (docs/OBSERVER.md).
+            addresses: Duration::from_secs(5),
+            settle: Duration::from_millis(150),
         }
     }
 }

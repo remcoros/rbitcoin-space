@@ -151,9 +151,10 @@ pub struct NetworkConfig {
     pub observers: Vec<RpcEndpoint>,
     /// Count the network's reachable nodes by connecting to them (`{NET}_CRAWL_ENABLED`).
     pub crawl: bool,
-    /// The Tor client a round reaches Tor services through, as `host:port` of its SOCKS port
-    /// (`CRAWL_TOR_PROXY`, one for every network). Unset, Tor services are known and not tried.
-    pub crawl_tor: Option<String>,
+    /// The Tor client(s) a round reaches Tor services through, each as `host:port` of its SOCKS
+    /// port (`CRAWL_TOR_PROXY`, shared across every network). Empty, Tor services are known and
+    /// not tried.
+    pub crawl_tor: Vec<String>,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -517,13 +518,10 @@ impl Config {
             },
         };
 
-        // One Tor client for every network's rounds, checked even where no network is set.
+        // One or more Tor clients for every network's rounds, checked even where no network is set.
         let crawl_tor = match var("CRAWL_TOR_PROXY") {
-            None => None,
-            Some(proxy) => match host_port(&proxy) {
-                Some((_, Some(_))) => Some(proxy),
-                _ => return Err("CRAWL_TOR_PROXY must be host:port".into()),
-            },
+            None => Vec::new(),
+            Some(list) => parse_crawl_tor_proxies(&list)?,
         };
 
         let mut networks = Vec::new();
@@ -1150,7 +1148,7 @@ fn network_config(
         observers,
         crawl,
         // One setting for every network, which the caller fills in.
-        crawl_tor: None,
+        crawl_tor: Vec::new(),
         lightning,
         bark,
         arkade,
@@ -1214,6 +1212,35 @@ fn is_host(s: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         });
     s.parse::<IpAddr>().is_ok() || dns_name
+}
+
+/// Maximum Tor clients named in `CRAWL_TOR_PROXY`: each gets its own fixed slot budget.
+pub const MAX_CRAWL_TOR_PROXIES: usize = 8;
+
+fn parse_crawl_tor_proxies(raw: &str) -> Result<Vec<String>, String> {
+    let err = || {
+        "CRAWL_TOR_PROXY must be host:port (or a comma-separated list of up to 8 distinct entries)"
+            .to_owned()
+    };
+    let mut proxies = Vec::new();
+    // By host and port as read, so the same client spelled another way is still the same.
+    let mut named: Vec<(String, u16)> = Vec::new();
+    for item in raw.split(',') {
+        let entry = item.trim();
+        let Some((host, Some(port))) = host_port(entry) else {
+            return Err(err());
+        };
+        let name = (host.to_ascii_lowercase(), port);
+        if named.contains(&name) {
+            return Err(err());
+        }
+        named.push(name);
+        proxies.push(entry.to_owned());
+    }
+    if proxies.is_empty() || proxies.len() > MAX_CRAWL_TOR_PROXIES {
+        return Err(err());
+    }
+    Ok(proxies)
 }
 
 /// Splits `host[:port]`. An IPv6 host must be bracketed here, or its colons would read as a port.
@@ -1432,15 +1459,18 @@ mod tests {
     #[test]
     fn the_tor_client_for_the_crawl_is_one_address_and_port() {
         let mut v = signet();
-        assert_eq!(parse(&v).unwrap().networks[0].crawl_tor, None);
+        assert!(parse(&v).unwrap().networks[0].crawl_tor.is_empty());
         for proxy in ["tor:9050", "127.0.0.1:9050", "[::1]:9050"] {
             v.push(("CRAWL_TOR_PROXY", proxy));
-            assert_eq!(
-                parse(&v).unwrap().networks[0].crawl_tor.as_deref(),
-                Some(proxy)
-            );
+            assert_eq!(parse(&v).unwrap().networks[0].crawl_tor, vec![proxy]);
             v.pop();
         }
+        v.push(("CRAWL_TOR_PROXY", "tor1:9050, tor2:9050, [::1]:9051"));
+        assert_eq!(
+            parse(&v).unwrap().networks[0].crawl_tor,
+            vec!["tor1:9050", "tor2:9050", "[::1]:9051"]
+        );
+        v.pop();
         for bad in [
             "tor",
             "tor:",
@@ -1448,6 +1478,11 @@ mod tests {
             "tor:99999",
             "socks5://tor:9050",
             "tor:9050/x",
+            "tor1:9050,",
+            "tor1:9050,tor1:9050",
+            "tor1:9050,TOR1:9050",
+            "tor1:9050,tor1:09050",
+            "t1:9050,t2:9050,t3:9050,t4:9050,t5:9050,t6:9050,t7:9050,t8:9050,t9:9050",
         ] {
             v.push(("CRAWL_TOR_PROXY", bad));
             let error = parse(&v).unwrap_err();

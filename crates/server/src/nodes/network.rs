@@ -16,7 +16,9 @@ use engine::peers::rounds::{self, Failed, Families, Family};
 use engine::store::{Gate, Store};
 use logging::events::{NetworkRoundFailed, NetworkRoundFinished, NetworkTorUnavailable};
 use node::rpc::{self, AddressBook, Reached, Rpc};
-use observer::{Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Tor, Transport};
+use observer::{
+    Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Tor, TorProxy, Transport,
+};
 use serde::Serialize;
 use tokio::net::{UdpSocket, lookup_host};
 use tokio::sync::{Notify, Semaphore};
@@ -25,6 +27,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::payload::Payload;
 use super::{ranked_versions, rpc_error, software, software_label};
+use crate::config::MAX_CRAWL_TOR_PROXIES;
 use crate::{ApiError, NetworkContext};
 
 /// From one round's start to the next. A mainnet round takes about forty minutes.
@@ -40,13 +43,15 @@ const DIALS_PER_SECOND: u32 = 100;
 /// Endpoints one round will hear of: about three times what mainnet advertised in 2026.
 const MAX_CANDIDATES: usize = 1_000_000;
 const CONNECT: Duration = Duration::from_secs(5);
-/// Tor services visited at once, where there is a Tor client. One C Tor client carries this many
-/// on one core; past it the client falls behind and services time out that would have answered
+/// Tor services visited at once through each Tor client. One C Tor client carries this many on
+/// one core; past it the client falls behind and services time out that would have answered
 /// (docs/OBSERVER.md).
 const ONION: usize = 48;
-/// The same limit over every network's round, since they all go through the one client and
-/// start together: with a limit each, four networks would ask it for four times what it carries.
-static TOR: Semaphore = Semaphore::const_new(ONION);
+/// One limit for each Tor client named, over every network's round: they start together, and
+/// with a limit each, four networks would ask a client for four times what it carries. A
+/// client's limit is the one at its place in the setting, the same in every round.
+static TOR: [Semaphore; MAX_CRAWL_TOR_PROXIES] =
+    [const { Semaphore::const_new(ONION) }; MAX_CRAWL_TOR_PROXIES];
 /// Addresses of the Tor client's name that a round asks. A name has one or two.
 const PROXY_ADDRESSES: usize = 8;
 /// How long Tor has to find a service and meet it: several relays' time, not one connection's.
@@ -343,10 +348,13 @@ async fn round(
         Some(to) if routed(to).await => IPV6,
         _ => 0,
     };
-    // Tor services are dialled only through a Tor client that answers now. One that is down
-    // leaves the family unmeasured for this round, as a missing route leaves IPv6.
-    let tor = match &ctx.config.crawl_tor {
-        Some(proxy) => match tor(proxy).await {
+    // Tor services are dialled only through operator-configured Tor clients that answer now.
+    // When none answers, the family stays unmeasured for this round, as a missing route leaves
+    // IPv6.
+    let tor = if ctx.config.crawl_tor.is_empty() {
+        None
+    } else {
+        match tor(&ctx.config.crawl_tor).await {
             Ok(tor) => Some(tor),
             Err(error) => {
                 logging::emit(&NetworkTorUnavailable {
@@ -355,8 +363,7 @@ async fn round(
                 });
                 None
             }
-        },
-        None => None,
+        }
     };
     let dial = Arc::new(Tcp {
         connect: CONNECT,
@@ -403,36 +410,69 @@ async fn round(
     Ok(kept)
 }
 
-/// The operator's Tor client at `proxy`, if it answers. The name is looked up each round: beside
-/// the server in a compose file, the client's address is whatever the last restart gave it.
-async fn tor(proxy: &str) -> Result<Tor, &'static str> {
-    let Ok(Ok(found)) = timeout(CONNECT, lookup_host(proxy)).await else {
-        return Err("resolve");
-    };
-    let found: Vec<SocketAddr> = found.collect();
-    if found.is_empty() {
-        return Err("resolve");
+/// The operator's Tor clients at `proxies`, each one that answers. The names are looked up
+/// each round: beside the server in a compose file, a client's address is whatever the last
+/// restart gave it.
+async fn tor(proxies: &[String]) -> Result<Tor, &'static str> {
+    let mut lookups = JoinSet::new();
+    for (at, proxy) in proxies.iter().take(MAX_CRAWL_TOR_PROXIES).enumerate() {
+        let proxy = proxy.clone();
+        lookups.spawn(async move {
+            let Ok(Ok(found)) = timeout(CONNECT, lookup_host(proxy.as_str())).await else {
+                return (at, Err("resolve"));
+            };
+            let found: Vec<SocketAddr> = found.collect();
+            if found.is_empty() {
+                return (at, Err("resolve"));
+            }
+            (at, answering(found).await.ok_or("no_answer"))
+        });
     }
-    answering(found).await.ok_or("no_answer")
+    let mut ready = Vec::new();
+    let mut error = "resolve";
+    while let Some(looked) = lookups.join_next().await {
+        match looked {
+            Ok((at, Ok(address))) => ready.push((at, address)),
+            Ok((_, Err(found))) if found == "no_answer" => error = found,
+            _ => {}
+        }
+    }
+    // In the order they are named, each with the limit at its place.
+    ready.sort_unstable_by_key(|(at, _)| *at);
+    // Two names that answer at one address are one client named twice, which would have two
+    // limits and be asked for twice what it carries. That is a setting to put right, not one
+    // to guess at: Tor is left out until it is.
+    let twice = ready
+        .iter()
+        .enumerate()
+        .any(|(i, (_, a))| ready.iter().skip(i + 1).any(|(_, b)| same(a, b)));
+    if twice {
+        return Err("same_client");
+    }
+    let clients = ready.into_iter().filter_map(|(at, addr)| {
+        let shared = Some(TOR.get(at)?);
+        Some(TorProxy { addr, shared })
+    });
+    Tor::pool(clients, ONION, TOR_CONNECT).ok_or(error)
 }
 
-/// The first of the client's addresses to answer as a Tor client. A name can resolve to an IPv6
+/// Whether two addresses are one listener's: an IPv4 address is also reached through the IPv6
+/// address that wraps it.
+fn same(a: &SocketAddr, b: &SocketAddr) -> bool {
+    (a.ip().to_canonical(), a.port()) == (b.ip().to_canonical(), b.port())
+}
+
+/// The first of one client's addresses to answer as a Tor client. A name can resolve to an IPv6
 /// and an IPv4 address where the client listens on one, so they are asked together: each has
 /// the whole of `Tor::READY`, and one that stays silent costs the others nothing.
-async fn answering(addresses: Vec<SocketAddr>) -> Option<Tor> {
+async fn answering(addresses: Vec<SocketAddr>) -> Option<SocketAddr> {
     let mut asked = JoinSet::new();
     for proxy in addresses.into_iter().take(PROXY_ADDRESSES) {
-        let tor = Tor {
-            proxy,
-            slots: ONION,
-            connect: TOR_CONNECT,
-            shared: Some(&TOR),
-        };
-        asked.spawn(async move { tor.ready().await.then_some(tor) });
+        asked.spawn(async move { Tor::ready_at(proxy).await.then_some(proxy) });
     }
     while let Some(answer) = asked.join_next().await {
-        if let Ok(Some(tor)) = answer {
-            return Some(tor);
+        if let Ok(Some(addr)) = answer {
+            return Some(addr);
         }
     }
     None
@@ -619,14 +659,20 @@ mod tests {
             stream.write_all(&[5, 0]).await.unwrap();
             hello
         });
-        let found = tor(&proxy.to_string()).await.unwrap();
-        assert_eq!((found.proxy, found.slots), (proxy, ONION));
-        // Every network's round is handed the one limit.
-        assert!(found.shared.is_some_and(|limit| std::ptr::eq(limit, &TOR)));
+        let limits = |tor: &Tor| -> Vec<*const Semaphore> {
+            tor.shared_limits()
+                .map(|limit| std::ptr::from_ref(limit.unwrap()))
+                .collect()
+        };
+        let found = tor(&[proxy.to_string()]).await.unwrap();
+        assert_eq!(found.proxies().collect::<Vec<_>>(), vec![proxy]);
+        assert_eq!(found.slots, ONION);
+        // Every network's round is handed the one limit for it.
+        assert_eq!(limits(&found), [std::ptr::from_ref(&TOR[0])]);
         assert_eq!(client.await.unwrap(), [5, 1, 0]);
 
         // The listener is gone: nothing answers at its port now.
-        assert_eq!(tor(&proxy.to_string()).await.err(), Some("no_answer"));
+        assert_eq!(tor(&[proxy.to_string()]).await.err(), Some("no_answer"));
 
         // Something that is not SOCKS, such as a web server, is not a Tor client.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -635,7 +681,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
         });
-        assert_eq!(tor(&other.to_string()).await.err(), Some("no_answer"));
+        assert_eq!(tor(&[other.to_string()]).await.err(), Some("no_answer"));
 
         // A name with two addresses where the client listens at the second: it is found there.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -647,8 +693,51 @@ mod tests {
             stream.write_all(&[5, 0]).await.unwrap();
         });
         let found = answering(vec![proxy, second]).await.unwrap();
-        assert_eq!(found.proxy, second);
-        assert_eq!(answering(vec![proxy, other]).await.map(|t| t.proxy), None);
+        assert_eq!(found, second);
+        assert_eq!(answering(vec![proxy, other]).await, None);
+
+        // A SOCKS port that greets as many callers as come.
+        async fn greets() -> SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut hello = [0u8; 3];
+                    if stream.read_exact(&mut hello).await.is_ok() {
+                        let _ = stream.write_all(&[5, 0]).await;
+                    }
+                }
+            });
+            address
+        }
+
+        // A port that stays taken and greets no one: a client that is down, at a port no
+        // listener made later in this test can be given.
+        async fn down() -> SocketAddr {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+            address
+        }
+
+        // Several clients: each that answers has the limit at its place in the setting, and
+        // one that is down is left out without costing the round the others.
+        let (a, b, gone) = (greets().await, greets().await, down().await);
+        let named = [a.to_string(), gone.to_string(), b.to_string()];
+        let pool = tor(&named).await.unwrap();
+        assert_eq!(pool.proxies().collect::<Vec<_>>(), vec![a, b]);
+        let place = |at: usize| std::ptr::from_ref(&TOR[at]);
+        assert_eq!(limits(&pool), [place(0), place(2)]);
+        // A round that finds only the last of them has the same limit for it.
+        let named = [gone.to_string(), down().await.to_string(), b.to_string()];
+        assert_eq!(limits(&tor(&named).await.unwrap()), [place(2)]);
+
+        // One client named twice would have two limits: Tor is left out and the reason given.
+        let named = [a.to_string(), b.to_string(), a.to_string()];
+        assert_eq!(tor(&named).await.err(), Some("same_client"));
+        // An IPv4 address wrapped in IPv6 is the same listener.
+        let wrapped: SocketAddr = format!("[::ffff:127.0.0.1]:{}", a.port()).parse().unwrap();
+        assert!(same(&a, &wrapped) && !same(&a, &b));
 
         // A first address that takes the connection and says nothing does not use up the time
         // of the second: the client is found there at once, not when the first is given up.
@@ -667,7 +756,7 @@ mod tests {
             stream.write_all(&[5, 0]).await.unwrap();
         });
         let found = timeout(Duration::from_secs(5), answering(vec![mute, second])).await;
-        assert_eq!(found.unwrap().map(|t| t.proxy), Some(second));
+        assert_eq!(found.unwrap(), Some(second));
         held.abort();
     }
 

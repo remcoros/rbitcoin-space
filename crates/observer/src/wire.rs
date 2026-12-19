@@ -231,7 +231,12 @@ fn addr(payload: &[u8]) -> Option<Addresses> {
     if count > MAX_ADDRESSES as u64 {
         return None;
     }
-    let mut out = Addresses::default();
+    // Room for what the message can hold, whatever count it claims.
+    let room = usize::try_from(count).unwrap_or(0).min(payload.len() / 30);
+    let mut out = Addresses {
+        endpoints: Vec::with_capacity(room),
+        ..Addresses::default()
+    };
     for _ in 0..count {
         // When it was last seen is not used.
         f.skip(4)?;
@@ -249,7 +254,11 @@ fn addrv2(payload: &[u8]) -> Option<Addresses> {
     if count > MAX_ADDRESSES as u64 {
         return None;
     }
-    let mut out = Addresses::default();
+    let room = usize::try_from(count).unwrap_or(0).min(payload.len() / 13);
+    let mut out = Addresses {
+        endpoints: Vec::with_capacity(room),
+        ..Addresses::default()
+    };
     for _ in 0..count {
         f.skip(4)?;
         let v2 = f.compact()? & P2P_V2 != 0;
