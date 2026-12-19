@@ -17,9 +17,13 @@
 //! request that we connect somewhere. Only an [`Endpoint`] can be dialled, and one exists only
 //! for a public address and an unreserved port (`endpoint.rs`). Each is visited once a round; a
 //! peer gives at most [`MAX_LEARNED`] addresses, a round hears of at most
-//! [`Limits::max_candidates`] and at most [`MAX_PORTS`] ports of one address, opens at most [`Dial::slots`] connections a family and
-//! [`Limits::dials_per_second`] new ones a second, and reads a bounded number of bytes from each
-//! (`wire.rs`).
+//! [`Limits::max_candidates`] and at most [`MAX_PORTS`] ports of one address, opens at most
+//! [`Dial::slots`] connections a family and [`Limits::dials_per_second`] new ones a second, and
+//! reads a bounded number of bytes from each (`wire.rs`).
+//!
+//! **Both transports.** Some nodes accept only the legacy transport and some only the encrypted
+//! one of BIP 324, so an endpoint whose handshake fails on one is tried once on the other
+//! ([`Transport`], `transport.rs`).
 //!
 //! This crate measures and reports through values. It stores nothing and logs nothing: what a
 //! caller keeps of a [`Round`], and for how long, is the caller's decision.
@@ -30,6 +34,7 @@ mod dial;
 mod endpoint;
 mod seeds;
 mod session;
+mod transport;
 mod wire;
 
 pub use chain::Chain;
@@ -45,6 +50,8 @@ pub use wire::{MAX_ADDRESSES, MAX_USER_AGENT, PROTOCOL_VERSION};
 pub enum Transport {
     /// The legacy, unencrypted transport.
     V1,
+    /// The encrypted transport of BIP 324.
+    V2,
 }
 
 /// Why a visit earned no credit. It describes this visit only: a timeout is not an outage.

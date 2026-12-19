@@ -12,6 +12,8 @@ publish.workspace = true
 # types, so our own encoding and decoding are checked against a second implementation.
 bitcoin.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
+bip324 = { version = "0.11.1", default-features = false }
+getrandom = "0.2.17"
 
 [dev-dependencies]
 # The lab's paused clock.

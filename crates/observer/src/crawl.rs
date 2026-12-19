@@ -27,7 +27,8 @@ pub struct Limits {
     /// Distinct endpoints a round will hear of. Past it new addresses are dropped, and the round
     /// says it was truncated.
     pub max_candidates: usize,
-    /// New connections a second, over all families: at least one, at most a thousand.
+    /// New connections a second, over all families, second connections to an endpoint included:
+    /// at least one, at most a thousand.
     pub dials_per_second: u32,
     /// The longest a round runs, at most a week. Visits still open at the end are abandoned.
     pub round: Duration,
@@ -150,7 +151,7 @@ pub async fn crawl<D: Dial>(
     let slots = Family::ALL.map(|family| dial.slots(family));
     let mut frontier = Frontier::new(limits.max_candidates, slots, chain.default_port);
     for seed in seeds {
-        frontier.offer(seed, true);
+        frontier.offer(seed, true, false);
     }
     let mut round = Round {
         ended: Ended::Complete,
@@ -173,7 +174,7 @@ pub async fn crawl<D: Dial>(
     let rate = limits.dials_per_second.clamp(1, MAX_DIALS_PER_SECOND);
     let mut pace = interval(Duration::from_secs(1) / rate);
     pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut visits = JoinSet::new();
+    let mut visits: JoinSet<Visit> = JoinSet::new();
     let mut open: HashMap<Id, Family> = HashMap::new();
     let mut turn = 0;
     loop {
@@ -194,7 +195,12 @@ pub async fn crawl<D: Dial>(
                 };
                 let family = open.remove(&id);
                 match visit {
-                    Some(visit) => record(&mut round, &mut frontier, visit),
+                    Some(visit) => match visit.again() {
+                        // Back to the front of its queue, to wait its turn at the dial rate
+                        // like any other connection.
+                        Some(waiting) => frontier.again(waiting),
+                        None => record(&mut round, &mut frontier, visit),
+                    },
                     // A visit that panicked was tried and tells us nothing of its endpoint: the
                     // fault is ours, and is counted as ours so the sums still hold.
                     None => {
@@ -206,26 +212,36 @@ pub async fn crawl<D: Dial>(
                 }
             }
             _ = pace.tick(), if next.is_some() => {
-                let Some((endpoint, seeded)) = next.and_then(|family| frontier.take(family)) else {
+                let Some(waiting) = next.and_then(|family| frontier.take(family)) else {
                     continue;
                 };
+                let Waiting { endpoint, seeded, transport, first, mut budget } = waiting;
                 // The turn passes only when a dial is made: a pass of the loop that joins a
                 // finished visit must not cost a family its place.
                 turn = endpoint.family().index() + 1;
-                if let Some(count) = round.families.get_mut(endpoint.family().index()) {
+                // An endpoint is tried once, however many connections that takes.
+                if let (None, Some(count)) = (first, round.families.get_mut(endpoint.family().index())) {
                     count.tried += 1;
                 }
                 let (dial, timing) = (Arc::clone(&dial), limits.timing);
                 let user_agent = limits.user_agent.clone();
                 let handle = visits.spawn(async move {
-                    let outcome = match dial.dial(endpoint).await {
-                        Ok(stream) => session::observe(stream, &chain, &user_agent, &timing).await,
-                        Err(failure) => Err(failure),
-                    };
-                    Visit { endpoint, seeded, outcome }
+                    let outcome = async {
+                        let stream = dial.dial(endpoint).await?;
+                        session::observe(stream, &chain, &user_agent, &timing, transport, &mut budget).await
+                    }
+                    .await;
+                    Visit { endpoint, seeded, transport, first, budget, outcome }
                 });
                 open.insert(handle.id(), endpoint.family());
             }
+        }
+    }
+    // An endpoint still waiting for its second connection when the time ran out failed its first.
+    for waiting in frontier.queues.iter().flatten() {
+        let count = round.families.get_mut(waiting.endpoint.family().index());
+        if let (Some(failure), Some(count)) = (waiting.first, count) {
+            count.failed.count(failure);
         }
     }
     for (count, known) in round.families.iter_mut().zip(frontier.known) {
@@ -237,10 +253,45 @@ pub async fn crawl<D: Dial>(
     round
 }
 
+/// One connection to an endpoint, finished.
 struct Visit {
     endpoint: Endpoint,
     seeded: bool,
+    transport: Transport,
+    /// How the first connection failed, when this was the second.
+    first: Option<Failure>,
+    /// What is left of the bytes the endpoint may send us this round.
+    budget: usize,
     outcome: Result<session::Observed, Failure>,
+}
+
+impl Visit {
+    /// The endpoint's second connection, on the other transport, if this was its first and
+    /// failed in a way the wrong transport explains. A peer that speaks only V2 hangs up on a V1
+    /// hello, and one that speaks only V1 cannot read a V2 key, so neither failure says the
+    /// endpoint is not a node. An endpoint that did not accept the connection gets no second.
+    fn again(&self) -> Option<Waiting> {
+        let (None, Err(failure)) = (self.first, &self.outcome) else {
+            return None;
+        };
+        let other = match (self.transport, failure) {
+            // What a V2-only node does to a V1 hello.
+            (Transport::V1, Failure::Closed) => Transport::V2,
+            // A V1 peer hangs up on a key, answers it in V1, or waits for a message that never
+            // ends.
+            (Transport::V2, Failure::Closed | Failure::Malformed | Failure::Silent) => {
+                Transport::V1
+            }
+            _ => return None,
+        };
+        Some(Waiting {
+            endpoint: self.endpoint,
+            seeded: self.seeded,
+            transport: other,
+            first: Some(*failure),
+            budget: self.budget,
+        })
+    }
 }
 
 fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit) {
@@ -252,8 +303,8 @@ fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit) {
             count.reached += 1;
             round.unsupported += observed.unsupported;
             round.refused += observed.refused;
-            for endpoint in observed.learned {
-                frontier.offer(endpoint, false);
+            for learned in observed.learned {
+                frontier.offer(learned.endpoint, false, learned.v2);
             }
             round.reached.push(Sighting {
                 endpoint: visit.endpoint,
@@ -264,8 +315,24 @@ fn record(round: &mut Round, frontier: &mut Frontier, visit: Visit) {
                 user_agent: observed.user_agent,
             });
         }
-        Err(failure) => count.failed.count(failure),
+        // Of two failures, the V1 one says more: it tells another chain from a closed door.
+        Err(failure) => count.failed.count(match visit.first {
+            Some(first) if visit.transport == Transport::V2 => first,
+            _ => failure,
+        }),
     }
+}
+
+/// An endpoint waiting for its visit.
+struct Waiting {
+    endpoint: Endpoint,
+    seeded: bool,
+    /// The transport to speak: first the one its advertisement names, V1 when it names none.
+    transport: Transport,
+    /// How its first connection failed, when it waits for its second.
+    first: Option<Failure>,
+    /// The bytes it may still send us this round, over both connections.
+    budget: usize,
 }
 
 /// The endpoints heard of, and those still to visit. Each endpoint enters once, so nothing a
@@ -277,7 +344,7 @@ struct Frontier {
     /// Addresses dropped for being one port too many of their address.
     crowded: u64,
     /// One queue per family, so a slow family (Tor) cannot hold up the others.
-    queues: [VecDeque<(Endpoint, bool)>; 3],
+    queues: [VecDeque<Waiting>; 3],
     slots: [usize; 3],
     known: [u64; 3],
     max: usize,
@@ -301,7 +368,7 @@ impl Frontier {
         }
     }
 
-    fn offer(&mut self, endpoint: Endpoint, seeded: bool) {
+    fn offer(&mut self, endpoint: Endpoint, seeded: bool, v2: bool) {
         if self.seen.contains(&endpoint) {
             return;
         }
@@ -329,7 +396,20 @@ impl Frontier {
         if self.slots.get(family).is_some_and(|&n| n > 0)
             && let Some(queue) = self.queues.get_mut(family)
         {
-            queue.push_back((endpoint, seeded));
+            queue.push_back(Waiting {
+                endpoint,
+                seeded,
+                transport: if v2 { Transport::V2 } else { Transport::V1 },
+                first: None,
+                budget: session::BUDGET,
+            });
+        }
+    }
+
+    /// Puts an endpoint back for its second connection, ahead of those not yet tried.
+    fn again(&mut self, waiting: Waiting) {
+        if let Some(queue) = self.queues.get_mut(waiting.endpoint.family().index()) {
+            queue.push_front(waiting);
         }
     }
 
@@ -351,7 +431,7 @@ impl Frontier {
         None
     }
 
-    fn take(&mut self, family: Family) -> Option<(Endpoint, bool)> {
+    fn take(&mut self, family: Family) -> Option<Waiting> {
         self.queues.get_mut(family.index())?.pop_front()
     }
 }

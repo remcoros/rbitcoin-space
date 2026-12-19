@@ -20,11 +20,17 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bip324::{
+    CipherSession, FillBytes, GarbageResult, Handshake, InboundCipher, Initialized, OutboundCipher,
+    PacketType, Role, VersionResult,
+};
 use bitcoin::consensus::{deserialize, serialize};
+use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::p2p::address::{AddrV2, AddrV2Message, Address};
-use bitcoin::p2p::message::{NetworkMessage, RawNetworkMessage};
+use bitcoin::p2p::message::{CommandString, NetworkMessage, RawNetworkMessage};
 use bitcoin::p2p::message_network::VersionMessage;
 use bitcoin::p2p::{Magic, ServiceFlags};
+use bitcoin::secp256k1::Secp256k1;
 use observer::{
     Chain, Dial, Ended, Endpoint, Failure, Family, Host, Limits, Round, Timing, Transport, crawl,
 };
@@ -69,11 +75,27 @@ enum Kind {
     NeverAcks,
     /// Finishes the handshake, then sends ping after ping and reads none of our answers.
     PingsAndNeverReads,
+    /// Answers a V2 key with its own, then random bytes without end and never the marker.
+    GarbageWithoutEnd,
+    /// Sends its `version`, then messages of no use to anyone, as large as it is let: in V1 a few
+    /// before it hangs up, in V2 without end.
+    Floods,
+}
+
+/// Which transports a node accepts.
+#[derive(Clone, Copy, PartialEq)]
+enum Speaks {
+    /// Hangs up on anything that does not open with the chain's magic.
+    V1,
+    /// Hangs up on a V1 hello, as rbitcoin does.
+    V2,
+    Both,
 }
 
 #[derive(Clone)]
 struct Peer {
     kind: Kind,
+    speaks: Speaks,
     agent: String,
     /// What it answers `getaddr` with, repeats and all.
     knows: Vec<Advert>,
@@ -82,6 +104,8 @@ struct Peer {
 #[derive(Clone)]
 enum Advert {
     Endpoint(Endpoint),
+    /// The same, advertised with the service bit that says it speaks V2.
+    SpeaksV2(Endpoint),
     /// An address `addrv2` carries verbatim: one the crawl must refuse or cannot use.
     Raw(AddrV2, u16),
 }
@@ -89,6 +113,7 @@ enum Advert {
 fn node(knows: &[Endpoint]) -> Peer {
     Peer {
         kind: Kind::Node { modern: true },
+        speaks: Speaks::V1,
         agent: "/Satoshi:30.0.0/".into(),
         knows: knows.iter().copied().map(Advert::Endpoint).collect(),
     }
@@ -97,6 +122,7 @@ fn node(knows: &[Endpoint]) -> Peer {
 fn other(kind: Kind) -> Peer {
     Peer {
         kind,
+        speaks: Speaks::V1,
         agent: "/Satoshi:30.0.0/".into(),
         knows: Vec::new(),
     }
@@ -234,16 +260,45 @@ impl Peer {
                 return Some(());
             }
             Kind::HangsUp | Kind::Down => return Some(()),
-            Kind::OtherChain | Kind::NeverAcks | Kind::PingsAndNeverReads => true,
+            Kind::OtherChain
+            | Kind::NeverAcks
+            | Kind::PingsAndNeverReads
+            | Kind::GarbageWithoutEnd
+            | Kind::Floods => true,
+        };
+
+        // The first four bytes tell a V1 hello, which opens with the magic, from a V2 key.
+        let mut opening = [0u8; 4];
+        let mut wire = if matches!(self.kind, Kind::OtherChain) {
+            // A node of another chain drops a hello under the wrong magic, as ours would theirs;
+            // it answers here so the crawl is what has to tell them apart.
+            Wire::Plain(None)
+        } else {
+            stream.read_exact(&mut opening).await.ok()?;
+            let v1 = opening == CHAIN.magic;
+            if matches!(self.kind, Kind::GarbageWithoutEnd) {
+                if v1 {
+                    return Some(());
+                }
+                let mut rest = [0u8; 60];
+                stream.read_exact(&mut rest).await.ok()?;
+                stream.write_all(&[0x5a; 64]).await.ok()?;
+                loop {
+                    stream.write_all(&[0xa5; 512]).await.ok()?;
+                }
+            }
+            match (v1, self.speaks) {
+                (true, Speaks::V2) | (false, Speaks::V1) => return Some(()),
+                (true, _) => Wire::Plain(Some(opening)),
+                (false, _) => Wire::respond(&mut stream, opening).await?,
+            }
         };
 
         let hear = |message: &NetworkMessage| {
             heard.lock().unwrap().push((me, message.cmd().to_owned()));
         };
-        // A node of another chain drops a hello under the wrong magic, as ours would theirs; it
-        // answers here so the crawl is what has to tell them apart.
         if !matches!(self.kind, Kind::OtherChain) {
-            let NetworkMessage::Version(theirs) = receive(&mut stream, magic).await? else {
+            let NetworkMessage::Version(theirs) = wire.receive(&mut stream, magic).await? else {
                 return None;
             };
             assert_eq!(theirs.services, ServiceFlags::NONE);
@@ -251,8 +306,12 @@ impl Peer {
             hear(&NetworkMessage::Version(theirs));
         }
         let nowhere = Address::new(&SocketAddr::from(([0, 0, 0, 0], 0)), ServiceFlags::NONE);
+        let mut services = ServiceFlags::NETWORK | ServiceFlags::WITNESS;
+        if self.speaks != Speaks::V1 {
+            services |= ServiceFlags::P2P_V2;
+        }
         let mut version = VersionMessage::new(
-            ServiceFlags::NETWORK | ServiceFlags::WITNESS,
+            services,
             1_800_000_000,
             nowhere.clone(),
             nowhere,
@@ -261,33 +320,56 @@ impl Peer {
             250_000,
         );
         version.version = if modern { 70016 } else { 70015 };
-        send(&mut stream, magic, NetworkMessage::Version(version)).await?;
+        wire.send(&mut stream, magic, NetworkMessage::Version(version))
+            .await?;
         if matches!(self.kind, Kind::OtherChain) {
             return Some(());
         }
         // What Bitcoin Core sends between its version and its verack.
-        send(&mut stream, magic, NetworkMessage::WtxidRelay).await?;
+        wire.send(&mut stream, magic, NetworkMessage::WtxidRelay)
+            .await?;
         if modern {
-            send(&mut stream, magic, NetworkMessage::SendAddrV2).await?;
+            wire.send(&mut stream, magic, NetworkMessage::SendAddrV2)
+                .await?;
+        }
+        if matches!(self.kind, Kind::Floods) {
+            let v1 = matches!(wire, Wire::Plain(_));
+            let flood = NetworkMessage::Unknown {
+                command: CommandString::try_from_static("flood").unwrap(),
+                payload: vec![0; FLOOD],
+            };
+            for sent in 0.. {
+                if v1 && sent == FLOODS_IN_V1 {
+                    return Some(());
+                }
+                wire.send(&mut stream, magic, flood.clone()).await?;
+                // Written in full only if the crawl read it.
+                heard.lock().unwrap().push((me, "flood".into()));
+            }
         }
         if matches!(self.kind, Kind::NeverAcks) {
             let mut rest = Vec::new();
             stream.read_to_end(&mut rest).await.ok()?;
             return Some(());
         }
-        send(&mut stream, magic, NetworkMessage::Verack).await?;
+        wire.send(&mut stream, magic, NetworkMessage::Verack)
+            .await?;
         if matches!(self.kind, Kind::PingsAndNeverReads) {
             loop {
-                send(&mut stream, magic, NetworkMessage::Ping(1)).await?;
+                wire.send(&mut stream, magic, NetworkMessage::Ping(1))
+                    .await?;
             }
         }
-        send(&mut stream, magic, NetworkMessage::SendHeaders).await?;
-        send(&mut stream, magic, NetworkMessage::Ping(77)).await?;
-        send(&mut stream, magic, NetworkMessage::FeeFilter(1000)).await?;
+        wire.send(&mut stream, magic, NetworkMessage::SendHeaders)
+            .await?;
+        wire.send(&mut stream, magic, NetworkMessage::Ping(77))
+            .await?;
+        wire.send(&mut stream, magic, NetworkMessage::FeeFilter(1000))
+            .await?;
 
         let mut asked_v2 = false;
         loop {
-            let message = receive(&mut stream, magic).await?;
+            let message = wire.receive(&mut stream, magic).await?;
             hear(&message);
             match message {
                 NetworkMessage::SendAddrV2 => asked_v2 = true,
@@ -301,7 +383,7 @@ impl Peer {
                         } else {
                             NetworkMessage::Addr(batch.iter().filter_map(addr_v1).collect())
                         };
-                        send(&mut stream, magic, message).await?;
+                        wire.send(&mut stream, magic, message).await?;
                     }
                 }
                 _ => {}
@@ -310,9 +392,171 @@ impl Peer {
     }
 }
 
+/// The size of one of a flooding peer's messages, and how many it sends in V1 before it hangs up:
+/// most of what one endpoint may send in a round.
+const FLOOD: usize = 900 << 10;
+const FLOODS_IN_V1: usize = 4;
+
+/// A lab peer's side of a connection: in the clear, or encrypted with the `bip324` crate's own
+/// responder.
+enum Wire {
+    /// The four bytes already read from the stream, until the first message takes them back.
+    Plain(Option<[u8; 4]>),
+    Encrypted(Box<(InboundCipher, OutboundCipher)>),
+}
+
+/// The messages BIP 324 gives a one-byte name, of those the lab sends or reads.
+const SHORT: [(u8, &str); 5] = [
+    (1, "addr"),
+    (5, "feefilter"),
+    (18, "ping"),
+    (19, "pong"),
+    (28, "addrv2"),
+];
+
+/// Randomness for a lab peer's key: any bytes that make a valid key will do.
+struct Fixed(u8);
+
+impl FillBytes for Fixed {
+    fn fill_bytes(&mut self, dest: &mut [u8; 32]) {
+        self.0 = self.0.wrapping_add(1).max(1);
+        *dest = [self.0; 32];
+    }
+}
+
+impl Wire {
+    /// The responder's half of the V2 key exchange, given the first four bytes of the crawl's
+    /// key. It sends random bytes before its marker and a decoy before its first packet, as a
+    /// peer may, so the crawl has to get past both.
+    async fn respond(stream: &mut DuplexStream, opening: [u8; 4]) -> Option<Wire> {
+        let mut theirs = [0u8; 64];
+        theirs[..4].copy_from_slice(&opening);
+        stream.read_exact(&mut theirs[4..]).await.ok()?;
+
+        let secp = Secp256k1::new();
+        let handshake = Handshake::<Initialized>::new_with_rng(
+            CHAIN.magic,
+            Role::Responder,
+            &mut Fixed(40),
+            &secp,
+        )
+        .unwrap();
+        let garbage = [0x77u8; 300];
+        let mut key = vec![0u8; Handshake::<Initialized>::send_key_len(Some(&garbage))];
+        let handshake = handshake.send_key(Some(&garbage), &mut key).unwrap();
+        stream.write_all(&key).await.ok()?;
+        let handshake = handshake.receive_key(theirs).unwrap();
+        let decoys: &[&[u8]] = &[&[1, 2, 3]];
+        let mut version = vec![0u8; Handshake::send_version_len(Some(decoys))];
+        let handshake = handshake.send_version(&mut version, Some(decoys)).unwrap();
+        stream.write_all(&version).await.ok()?;
+
+        // The crawl sends no random bytes: its marker comes first.
+        let mut marker = [0u8; 16];
+        stream.read_exact(&mut marker).await.ok()?;
+        let GarbageResult::FoundGarbage { mut handshake, .. } =
+            handshake.receive_garbage(&marker).unwrap()
+        else {
+            panic!("the crawl sent no marker");
+        };
+        let mut length = [0u8; 3];
+        stream.read_exact(&mut length).await.ok()?;
+        let mut packet = vec![0u8; handshake.decrypt_packet_len(length).unwrap()];
+        stream.read_exact(&mut packet).await.ok()?;
+        let VersionResult::Complete { cipher } = handshake.receive_version(&mut packet).unwrap()
+        else {
+            panic!("the crawl's first packet was a decoy");
+        };
+        let cipher: CipherSession = cipher;
+        Some(Wire::Encrypted(Box::new(cipher.into_split())))
+    }
+
+    async fn send(
+        &mut self,
+        stream: &mut DuplexStream,
+        magic: Magic,
+        message: NetworkMessage,
+    ) -> Option<()> {
+        let framed = serialize(&RawNetworkMessage::new(magic, message.clone()));
+        let Wire::Encrypted(ciphers) = self else {
+            return stream.write_all(&framed).await.ok();
+        };
+        let command = message.cmd();
+        let mut contents = match SHORT.iter().find(|(_, name)| *name == command) {
+            Some((short, _)) => vec![*short],
+            None => {
+                let mut long = vec![0u8; 13];
+                long[1..1 + command.len()].copy_from_slice(command.as_bytes());
+                long
+            }
+        };
+        contents.extend_from_slice(&framed[24..]);
+        let mut packet = vec![0u8; OutboundCipher::encryption_buffer_len(contents.len())];
+        ciphers
+            .1
+            .encrypt(&contents, &mut packet, PacketType::Genuine, None)
+            .unwrap();
+        stream.write_all(&packet).await.ok()
+    }
+
+    /// Reads one message with rust-bitcoin's decoder, which checks the magic and the checksum.
+    async fn receive(&mut self, stream: &mut DuplexStream, magic: Magic) -> Option<NetworkMessage> {
+        let bytes = match self {
+            Wire::Plain(opening) => {
+                let mut bytes = vec![0u8; 24];
+                match opening.take() {
+                    Some(opening) => {
+                        bytes[..4].copy_from_slice(&opening);
+                        stream.read_exact(&mut bytes[4..]).await.ok()?;
+                    }
+                    None => {
+                        stream.read_exact(&mut bytes).await.ok()?;
+                    }
+                };
+                let len = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+                bytes.resize(24 + len, 0);
+                stream.read_exact(&mut bytes[24..]).await.ok()?;
+                bytes
+            }
+            Wire::Encrypted(ciphers) => {
+                let mut length = [0u8; 3];
+                stream.read_exact(&mut length).await.ok()?;
+                let mut packet = vec![0u8; ciphers.0.decrypt_packet_len(length)];
+                stream.read_exact(&mut packet).await.ok()?;
+                let mut plain = vec![0u8; InboundCipher::decryption_buffer_len(packet.len())];
+                let kind = ciphers.0.decrypt(&packet, &mut plain, None);
+                assert!(
+                    matches!(kind, Ok(PacketType::Genuine)),
+                    "the crawl's packet"
+                );
+                // Rebuilt as a V1 message, for the same decoder.
+                let (command, payload) = match plain[1] {
+                    0 => (plain[2..14].to_vec(), &plain[14..]),
+                    short => {
+                        let name = SHORT.iter().find(|(id, _)| *id == short).unwrap().1;
+                        let mut command = name.as_bytes().to_vec();
+                        command.resize(12, 0);
+                        (command, &plain[2..])
+                    }
+                };
+                let mut bytes = magic.to_bytes().to_vec();
+                bytes.extend(command);
+                bytes.extend((payload.len() as u32).to_le_bytes());
+                bytes.extend(&sha256d::Hash::hash(payload).to_byte_array()[..4]);
+                bytes.extend(payload);
+                bytes
+            }
+        };
+        let message: RawNetworkMessage =
+            deserialize(&bytes).expect("the crawl sent a valid message");
+        assert_eq!(*message.magic(), magic);
+        Some(message.into_payload())
+    }
+}
+
 fn addr_v2(advert: &Advert) -> AddrV2Message {
     let (addr, port) = match advert {
-        Advert::Endpoint(endpoint) => (
+        Advert::Endpoint(endpoint) | Advert::SpeaksV2(endpoint) => (
             match endpoint.host() {
                 Host::V4(ip) => AddrV2::Ipv4(ip),
                 Host::V6(ip) => AddrV2::Ipv6(ip),
@@ -322,9 +566,13 @@ fn addr_v2(advert: &Advert) -> AddrV2Message {
         ),
         Advert::Raw(addr, port) => (addr.clone(), *port),
     };
+    let mut services = ServiceFlags::NETWORK;
+    if matches!(advert, Advert::SpeaksV2(_)) {
+        services |= ServiceFlags::P2P_V2;
+    }
     AddrV2Message {
         time: 1_800_000_000,
-        services: ServiceFlags::NETWORK,
+        services,
         addr,
         port,
     }
@@ -333,28 +581,11 @@ fn addr_v2(advert: &Advert) -> AddrV2Message {
 /// The legacy message has room for an IP address only.
 fn addr_v1(advert: &Advert) -> Option<(u32, Address)> {
     let socket = match advert {
-        Advert::Endpoint(endpoint) => endpoint.socket()?,
+        Advert::Endpoint(endpoint) | Advert::SpeaksV2(endpoint) => endpoint.socket()?,
         Advert::Raw(AddrV2::Ipv4(ip), port) => SocketAddr::new((*ip).into(), *port),
         Advert::Raw(..) => return None,
     };
     Some((1_800_000_000, Address::new(&socket, ServiceFlags::NETWORK)))
-}
-
-async fn send(stream: &mut DuplexStream, magic: Magic, message: NetworkMessage) -> Option<()> {
-    let bytes = serialize(&RawNetworkMessage::new(magic, message));
-    stream.write_all(&bytes).await.ok()
-}
-
-/// Reads one message with rust-bitcoin's decoder, which checks the magic and the checksum.
-async fn receive(stream: &mut DuplexStream, magic: Magic) -> Option<NetworkMessage> {
-    let mut bytes = vec![0u8; 24];
-    stream.read_exact(&mut bytes).await.ok()?;
-    let len = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
-    bytes.resize(24 + len, 0);
-    stream.read_exact(&mut bytes[24..]).await.ok()?;
-    let message: RawNetworkMessage = deserialize(&bytes).expect("the crawl sent a valid message");
-    assert_eq!(*message.magic(), magic);
-    Some(message.into_payload())
 }
 
 fn limits() -> Limits {
@@ -429,6 +660,7 @@ async fn a_round_finds_every_listener_from_one_seed() {
 async fn our_side_of_the_handshake_is_what_a_node_expects() {
     let old = Peer {
         kind: Kind::Node { modern: false },
+        speaks: Speaks::V1,
         agent: "/Satoshi:0.16.3/".into(),
         knows: vec![Advert::Endpoint(v4(3))],
     };
@@ -509,6 +741,7 @@ async fn an_endpoint_is_an_address_and_a_port_counted_once() {
 async fn addresses_that_are_not_public_are_never_dialled() {
     let hostile = Peer {
         kind: Kind::Node { modern: true },
+        speaks: Speaks::V1,
         agent: "/Satoshi:30.0.0/".into(),
         knows: vec![
             Advert::Raw(AddrV2::Ipv4("192.168.1.1".parse().unwrap()), 8333),
@@ -661,8 +894,15 @@ async fn dials_are_spaced_by_the_rate() {
     let nodes: Vec<_> = (2..=11).map(v4).collect();
     let mut peers = vec![(v4(1), node(&nodes))];
     peers.extend(nodes.iter().map(|&e| (e, other(Kind::Down))));
+    // The seed's visit ends at once, so the time that passes is the spacing of the dials and not
+    // its wait for more addresses.
+    let brief = Duration::from_millis(100);
     let limits = Limits {
         dials_per_second: 2,
+        timing: Timing {
+            addresses: brief,
+            ..Timing::default()
+        },
         ..limits()
     };
     let started = tokio::time::Instant::now();
@@ -672,6 +912,7 @@ async fn dials_are_spaced_by_the_rate() {
     // Eleven dials at two a second: the last starts five seconds after the first. The clock is
     // paused, so this is the spacing itself, not how fast the machine ran.
     assert!(started.elapsed() >= Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(5) + 2 * brief);
 }
 
 #[tokio::test(start_paused = true)]
@@ -741,4 +982,183 @@ async fn a_round_tries_few_ports_of_one_address() {
     assert_eq!(round.family(Family::Ipv4).known, 2 + max);
     // The node was not hidden behind the ports named before it.
     assert_eq!(reached(&round), [v4(1), real].into());
+}
+
+fn speaking(speaks: Speaks, knows: &[Advert]) -> Peer {
+    Peer {
+        kind: Kind::Node { modern: true },
+        speaks,
+        agent: "/rbitcoin:0.10.1/".into(),
+        knows: knows.to_vec(),
+    }
+}
+
+fn dials(lab: &Lab, endpoint: Endpoint) -> usize {
+    lab.dialled().iter().filter(|e| **e == endpoint).count()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_speaks_only_v2_is_reached_on_a_second_connection() {
+    // Nothing says v4(2) speaks V2: it hangs up on the V1 hello and is asked again in V2. What it
+    // knows, sent encrypted, is learned like any other answer.
+    let lab = Lab::new([
+        (v4(1), node(&[v4(2)])),
+        (v4(2), speaking(Speaks::V2, &[Advert::Endpoint(v4(3))])),
+        (v4(3), node(&[])),
+    ]);
+    let (round, lab) = run(lab, &[v4(1)]).await;
+
+    assert_eq!(round.ended, Ended::Complete);
+    assert_eq!(reached(&round), [v4(1), v4(2), v4(3)].into());
+    let count = round.family(Family::Ipv4);
+    assert_eq!((count.known, count.tried, count.reached), (3, 3, 3));
+    assert_eq!(
+        count.failed.total(),
+        0,
+        "the hang-up was not the visit's outcome"
+    );
+    assert_eq!(dials(&lab, v4(2)), 2);
+
+    let sighting = round.reached.iter().find(|s| s.endpoint == v4(2)).unwrap();
+    assert_eq!(sighting.transport, Transport::V2);
+    assert_eq!(sighting.user_agent, "/rbitcoin:0.10.1/");
+    assert_eq!(sighting.services & (1 << 11), 1 << 11);
+    // The same exchange as in the clear, inside the encrypted link.
+    assert_eq!(
+        lab.heard(v4(2)),
+        ["version", "sendaddrv2", "verack", "getaddr", "pong"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_advertised_transport_is_tried_first() {
+    let lab = Lab::new([
+        (
+            v4(1),
+            speaking(
+                Speaks::V1,
+                &[
+                    Advert::SpeaksV2(v4(2)),
+                    Advert::SpeaksV2(v4(3)),
+                    Advert::Endpoint(v4(4)),
+                ],
+            ),
+        ),
+        (v4(2), speaking(Speaks::Both, &[])),
+        // Advertised as speaking V2 by a peer that was wrong, or lying.
+        (v4(3), speaking(Speaks::V1, &[])),
+        (v4(4), speaking(Speaks::Both, &[])),
+    ]);
+    let (round, lab) = run(lab, &[v4(1)]).await;
+
+    assert_eq!(reached(&round), [v4(1), v4(2), v4(3), v4(4)].into());
+    let transport = |e| {
+        round
+            .reached
+            .iter()
+            .find(|s| s.endpoint == e)
+            .unwrap()
+            .transport
+    };
+    assert_eq!((transport(v4(2)), dials(&lab, v4(2))), (Transport::V2, 1));
+    assert_eq!((transport(v4(3)), dials(&lab, v4(3))), (Transport::V1, 2));
+    // Without the advertisement a node that speaks both is spoken to in V1.
+    assert_eq!((transport(v4(4)), dials(&lab, v4(4))), (Transport::V1, 1));
+    let count = round.family(Family::Ipv4);
+    assert_eq!((count.tried, count.reached), (4, 4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_key_exchange_that_never_ends_is_given_up() {
+    let lab = Lab::new([
+        (v4(1), speaking(Speaks::V1, &[Advert::SpeaksV2(v4(2))])),
+        (v4(2), other(Kind::GarbageWithoutEnd)),
+    ]);
+    let (round, lab) = run(lab, &[v4(1)]).await;
+
+    assert_eq!(round.ended, Ended::Complete);
+    assert_eq!(reached(&round), [v4(1)].into());
+    let count = round.family(Family::Ipv4);
+    assert_eq!((count.tried, count.reached), (2, 1));
+    // One endpoint, one failure, though it was asked both ways: the V1 answer is the one kept.
+    assert_eq!(count.failed.total(), 1);
+    assert_eq!(count.failed.closed, 1);
+    assert_eq!(dials(&lab, v4(2)), 2);
+    assert_eq!(lab.open.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn second_connections_wait_their_turn_at_the_rate() {
+    // Ten nodes that hang up on V1: twenty connections, and one to the node that names them.
+    let nodes: Vec<_> = (2..=11).map(v4).collect();
+    let mut peers = vec![(v4(1), node(&nodes))];
+    peers.extend(nodes.iter().map(|&e| (e, speaking(Speaks::V2, &[]))));
+    // Visits that end at once, so the time that passes is the spacing of the dials and not the
+    // wait for an answer.
+    let brief = Duration::from_millis(100);
+    let limits = Limits {
+        dials_per_second: 2,
+        timing: Timing {
+            addresses: brief,
+            ..Timing::default()
+        },
+        ..limits()
+    };
+    let started = tokio::time::Instant::now();
+    let (round, lab) = run_with(Lab::new(peers), &[v4(1)], limits).await;
+
+    let count = round.family(Family::Ipv4);
+    assert_eq!((count.tried, count.reached), (11, 11));
+    assert_eq!(lab.dialled().len(), 21);
+    // Twenty-one dials at two a second: the last starts ten seconds after the first. Were the
+    // second connections not spaced, eleven dials would take five.
+    assert!(started.elapsed() >= Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(10) + 2 * brief);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_gets_one_allowance_of_bytes_for_both_connections() {
+    let floods = Peer {
+        speaks: Speaks::Both,
+        ..other(Kind::Floods)
+    };
+    let lab = Lab::new([(v4(1), node(&[v4(2)])), (v4(2), floods)]);
+    let (round, lab) = run(lab, &[v4(1)]).await;
+
+    assert_eq!(round.ended, Ended::Complete);
+    assert_eq!(reached(&round), [v4(1)].into());
+    let count = round.family(Family::Ipv4);
+    assert_eq!((count.tried, count.failed.closed), (2, 1));
+    assert_eq!(dials(&lab, v4(2)), 2);
+    // Its first connection used most of the allowance, so the second, on V2, was dropped at
+    // its first large message and not after as many again.
+    let floods = lab.heard(v4(2)).iter().filter(|m| *m == "flood").count();
+    assert_eq!(floods, FLOODS_IN_V1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_endpoint_waiting_for_its_second_connection_at_the_end_is_a_failure() {
+    // One dial a second, and half a second after the seed's visit ends: time for the V1 hello
+    // the node hangs up on, and none for the V2 one.
+    let lab = Lab::new([
+        (v4(1), node(&[v4(2), v4(3)])),
+        (v4(2), speaking(Speaks::V2, &[])),
+        (v4(3), other(Kind::Mute)),
+    ])
+    .slots(1, 0, 0);
+    let limits = Limits {
+        dials_per_second: 1,
+        round: Timing::default().addresses + Duration::from_millis(500),
+        ..limits()
+    };
+    let (round, _) = run_with(lab, &[v4(1)], limits).await;
+
+    assert_eq!(round.ended, Ended::OutOfTime);
+    let count = round.family(Family::Ipv4);
+    assert_eq!(count.tried, 2);
+    assert_eq!(
+        count.tried,
+        count.reached + count.failed.total() + count.unfinished
+    );
+    assert_eq!((count.reached, count.failed.closed), (1, 1));
 }

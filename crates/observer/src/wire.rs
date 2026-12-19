@@ -1,4 +1,5 @@
-//! The legacy (V1) framing and the few messages a crawl writes and reads.
+//! The few messages a crawl writes and reads, and the legacy (V1) framing of them. The encrypted
+//! framing is in `transport.rs`.
 //!
 //! Every byte read here was chosen by a stranger. A message is refused past [`MAX_PAYLOAD`], a
 //! list past [`MAX_ADDRESSES`], and a session past the byte budget its caller gives; nothing is
@@ -37,12 +38,24 @@ pub(crate) struct Version {
 /// The addresses in one `addr` or `addrv2` message, sorted by what we can do with them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Addresses {
-    pub endpoints: Vec<Endpoint>,
+    pub endpoints: Vec<Learned>,
     /// On a network we have no family for (I2P, CJDNS, Tor v2, or one not yet invented).
     pub unsupported: u32,
     /// Not on the public internet, or on a reserved port: never dialled.
     pub refused: u32,
 }
+
+/// An address a peer advertised that we may visit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Learned {
+    pub endpoint: Endpoint,
+    /// Whether the advertisement says the node speaks the V2 transport (BIP 324's service bit).
+    /// It is the advertiser's word: it decides which transport is tried first, nothing more.
+    pub v2: bool,
+}
+
+/// The service bit of BIP 324.
+pub(crate) const P2P_V2: u64 = 1 << 11;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Message {
@@ -106,18 +119,28 @@ pub(crate) async fn read<R: AsyncRead + Unpin>(
         .await
         .map_err(|_| WireError::Closed)?;
 
-    let parse: fn(&[u8]) -> Option<Message> = match command_name(&command) {
-        b"version" => |p| version(p).map(Message::Version),
-        b"verack" => |_| Some(Message::Verack),
-        b"addr" => |p| addr(p).map(Message::Addresses),
-        b"addrv2" => |p| addrv2(p).map(Message::Addresses),
-        b"ping" => |p| Some(Fields(p).u64().map_or(Message::Other, Message::Ping)),
-        _ => return Ok(Message::Other),
+    let Some(parse) = parser(command_name(&command)) else {
+        return Ok(Message::Other);
     };
     if checksum_of(&payload) != checksum {
         return Err(WireError::Malformed);
     }
     parse(&payload).ok_or(WireError::Malformed)
+}
+
+/// Reads one message's payload; `None` when it is malformed.
+pub(crate) type Parser = fn(&[u8]) -> Option<Message>;
+
+/// How to read the payload of the message named `command`, if it is one we read.
+pub(crate) fn parser(command: &[u8]) -> Option<Parser> {
+    Some(match command {
+        b"version" => |p| version(p).map(Message::Version),
+        b"verack" => |_| Some(Message::Verack),
+        b"addr" => |p| addr(p).map(Message::Addresses),
+        b"addrv2" => |p| addrv2(p).map(Message::Addresses),
+        b"ping" => |p| Some(Fields(p).u64().map_or(Message::Other, Message::Ping)),
+        _ => return None,
+    })
 }
 
 /// One whole message: its header, then `payload`.
@@ -165,7 +188,7 @@ fn checksum_of(payload: &[u8]) -> [u8; 4] {
     [a, b, c, d]
 }
 
-fn command_name(command: &[u8; 12]) -> &[u8] {
+pub(crate) fn command_name(command: &[u8; 12]) -> &[u8] {
     let end = command.iter().position(|&b| b == 0).unwrap_or(12);
     command.get(..end).unwrap_or(command)
 }
@@ -210,11 +233,12 @@ fn addr(payload: &[u8]) -> Option<Addresses> {
     }
     let mut out = Addresses::default();
     for _ in 0..count {
-        // When it was last seen, and its services: neither is used.
-        f.skip(4 + 8)?;
+        // When it was last seen is not used.
+        f.skip(4)?;
+        let v2 = f.u64()? & P2P_V2 != 0;
         let ip = Ipv6Addr::from(f.array::<16>()?);
         let port = f.u16_be()?;
-        out.sort(Endpoint::from_ip(IpAddr::V6(ip), port));
+        out.sort(Endpoint::from_ip(IpAddr::V6(ip), port), v2);
     }
     Some(out)
 }
@@ -228,7 +252,7 @@ fn addrv2(payload: &[u8]) -> Option<Addresses> {
     let mut out = Addresses::default();
     for _ in 0..count {
         f.skip(4)?;
-        f.compact()?;
+        let v2 = f.compact()? & P2P_V2 != 0;
         let network = f.u8()?;
         let len = f.compact()?;
         if len > MAX_ADDRV2_ADDRESS {
@@ -240,21 +264,18 @@ fn addrv2(payload: &[u8]) -> Option<Addresses> {
         match network {
             1 => {
                 let ip = Ipv4Addr::from(*address.first_chunk::<4>().filter(|_| len == 4)?);
-                out.sort(Endpoint::from_ip(IpAddr::V4(ip), port));
+                out.sort(Endpoint::from_ip(IpAddr::V4(ip), port), v2);
             }
             2 => {
                 let ip = Ipv6Addr::from(*address.first_chunk::<16>().filter(|_| len == 16)?);
                 // An IPv4 address has its own id; wrapped in IPv6 here it is not allowed.
                 let wrapped = ip.to_ipv4_mapped().is_some();
-                out.sort(
-                    (!wrapped)
-                        .then(|| Endpoint::from_ip(IpAddr::V6(ip), port))
-                        .flatten(),
-                );
+                let endpoint = (!wrapped).then(|| Endpoint::from_ip(IpAddr::V6(ip), port));
+                out.sort(endpoint.flatten(), v2);
             }
             4 => {
                 let key = *address.first_chunk::<32>().filter(|_| len == 32)?;
-                out.sort(Endpoint::onion_v3(key, port));
+                out.sort(Endpoint::onion_v3(key, port), v2);
             }
             _ => out.unsupported += 1,
         }
@@ -263,9 +284,9 @@ fn addrv2(payload: &[u8]) -> Option<Addresses> {
 }
 
 impl Addresses {
-    fn sort(&mut self, endpoint: Option<Endpoint>) {
+    fn sort(&mut self, endpoint: Option<Endpoint>, v2: bool) {
         match endpoint {
-            Some(endpoint) => self.endpoints.push(endpoint),
+            Some(endpoint) => self.endpoints.push(Learned { endpoint, v2 }),
             None => self.refused += 1,
         }
     }
@@ -412,7 +433,10 @@ mod tests {
             port,
         };
         let message = NetworkMessage::AddrV2(vec![
-            v2(AddrV2::Ipv4("45.1.2.3".parse().unwrap()), 8333),
+            AddrV2Message {
+                services: ServiceFlags::NETWORK | ServiceFlags::P2P_V2,
+                ..v2(AddrV2::Ipv4("45.1.2.3".parse().unwrap()), 8333)
+            },
             v2(AddrV2::Ipv6("2a01:4f8::9".parse().unwrap()), 8333),
             v2(AddrV2::TorV3([9; 32]), 8333),
             v2(AddrV2::I2p([1; 32]), 0),
@@ -423,14 +447,18 @@ mod tests {
         let Ok(Message::Addresses(got)) = parse(&theirs(message)).await else {
             panic!("not addresses");
         };
+        let endpoints: Vec<_> = got.endpoints.iter().map(|l| l.endpoint).collect();
         assert_eq!(
-            got.endpoints,
+            endpoints,
             [
                 Endpoint::from_ip("45.1.2.3".parse().unwrap(), 8333).unwrap(),
                 Endpoint::from_ip("2a01:4f8::9".parse().unwrap(), 8333).unwrap(),
                 Endpoint::onion_v3([9; 32], 8333).unwrap(),
             ]
         );
+        // The first says it speaks V2, the others do not.
+        let hints: Vec<_> = got.endpoints.iter().map(|l| l.v2).collect();
+        assert_eq!(hints, [true, false, false]);
         assert_eq!((got.unsupported, got.refused), (2, 2));
 
         let legacy = |ip: &str, port| {
@@ -446,7 +474,8 @@ mod tests {
             panic!("not addresses");
         };
         assert_eq!(got.endpoints.len(), 2);
-        assert_eq!(got.endpoints[0].family(), crate::Family::Ipv4);
+        assert_eq!(got.endpoints[0].endpoint.family(), crate::Family::Ipv4);
+        assert!(!got.endpoints[0].v2);
         assert_eq!((got.unsupported, got.refused), (0, 1));
     }
 

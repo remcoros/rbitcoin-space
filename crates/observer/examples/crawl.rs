@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use observer::{Chain, Family, Limits, Tcp, Timing, crawl, resolve};
+use observer::{Chain, Family, Limits, Tcp, Timing, Transport, crawl, resolve};
 
 #[tokio::main]
 async fn main() {
@@ -101,12 +101,16 @@ async fn main() {
         seeded,
         round.reached.len() - seeded
     );
-    let v2 = round
+    let advertise = round.reached.iter().filter(|s| s.services & (1 << 11) != 0);
+    let spoke = round
         .reached
         .iter()
-        .filter(|s| s.services & (1 << 11) != 0)
-        .count();
-    println!("advertise V2 transport: {v2}");
+        .filter(|s| s.transport == Transport::V2);
+    let (advertise, spoke) = (advertise.count(), spoke.count());
+    println!(
+        "advertise V2 transport: {advertise}; reached over V2: {spoke}, over V1: {}",
+        round.reached.len() - spoke
+    );
 
     // Grouped by the client's name alone: `/Satoshi:30.0.0/` and `/Satoshi:29.1.0/` are one row.
     let mut clients: HashMap<String, usize> = HashMap::new();
