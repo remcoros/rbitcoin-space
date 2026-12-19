@@ -90,7 +90,7 @@ With [`{NET}_CRAWL_ENABLED=true`](CONFIG.md#network-observer) the server runs ro
 
 What is kept of a round is one row of counts ([`STORE.md`](STORE.md#network_rounds)): the totals of each family, the failures by cause, how many were reached over V2, and two rankings of what the reached nodes say they run. The addresses a round heard of and reached exist only in memory while it runs and are dropped once they are counted. They are never written to disk, logged or served.
 
-A round that reached nothing is not kept, since it measured this host's connection and not the network, and is logged as [`network_round_failed`](LOGGING.md); a kept round is logged as `network_round_finished`. After a failure the next try is 5 minutes later, doubling up to an hour. Nothing serves the counts yet.
+A round that reached nothing is not kept, since it measured this host's connection and not the network, and is logged as [`network_round_failed`](LOGGING.md); a kept round is logged as `network_round_finished`. After a failure the next try is 5 minutes later, doubling up to an hour. The rounds kept are served as one report ([`API.md`](API.md#public-network)).
 
 ## Tests
 

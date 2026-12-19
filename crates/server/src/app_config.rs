@@ -36,6 +36,7 @@ pub fn routes(config: &Config) -> Router {
         "lightning": config.networks.iter().filter(|n| n.lightning.is_some()).map(|n| n.network.name()).collect::<Vec<_>>(),
         "nodes": config.networks.iter().filter(|n| n.nodes).map(|n| n.network.name()).collect::<Vec<_>>(),
         "observatory": config.networks.iter().filter(|n| n.publishes_book()).map(|n| n.network.name()).collect::<Vec<_>>(),
+        "crawl": config.networks.iter().filter(|n| n.crawl).map(|n| n.network.name()).collect::<Vec<_>>(),
         "broadcast": config.broadcast,
         "mcp": config.mcp,
     });

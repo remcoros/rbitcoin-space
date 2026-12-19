@@ -133,6 +133,8 @@ pub struct NetworkContext {
     nodes: nodes::Snapshots,
     sampling_files: Option<nodes::SamplingFiles>,
     books: nodes::reports::Reports,
+    /// The network observer's report, when `{NET}_CRAWL_ENABLED` is on.
+    network: nodes::network::Published,
     /// What the last node check found, for `/readyz`; kept by [`health::watch`].
     pub node: health::NodeCheck,
     /// Whether the node has its address index; kept by [`health::watch_address_index`].
@@ -267,6 +269,7 @@ impl NetworkContext {
                 .zip(all.data_dir.as_deref())
                 .map(|(keys, data)| nodes::SamplingFiles::new(keys, data, config.network.name())),
             books: nodes::reports::Reports::default(),
+            network: nodes::network::Published::default(),
             node: health::NodeCheck::default(),
             address_index: health::AddressIndex::default(),
             fees: ws::fees::Fees::default(),
@@ -296,6 +299,7 @@ pub fn network_routes() -> Router<Arc<NetworkContext>> {
         .route("/app/nodes", get(nodes::route))
         .route("/app/nodes/address-book", get(nodes::reports::route))
         .route("/app/nodes/geography", get(nodes::reports::geography))
+        .route("/app/nodes/public", get(nodes::network::route))
         .route("/api/v1/ws", get(ws::v1::handle))
         .route("/app/block/{hash}/summary", get(summary::facts))
         .route("/app/block/{hash}/txs", get(summary::txs))

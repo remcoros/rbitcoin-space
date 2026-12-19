@@ -314,6 +314,92 @@ async fn address_book_reports_survive_a_restart_with_the_node_offline() {
 }
 
 #[tokio::test]
+async fn the_public_network_report_is_served_from_the_rounds_kept_where_the_crawl_is_on() {
+    let mut c = config(limits());
+    let dir = c.web_dir.take().unwrap().join("public-network-data");
+    c.data_dir = Some(dir.clone());
+    c.networks
+        .retain(|n| matches!(n.network.name(), "signet" | "testnet4"));
+    c.networks[0].crawl = true;
+    c.networks[0].mempool = false;
+    c.networks[1].mempool = false;
+    let opts = engine::store::Options {
+        genesis: Some(rbitcoin_space::blocks::genesis(c.networks[0].network)),
+        ..engine::store::Options::default()
+    };
+    let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
+    store.set_gate(engine::store::Gate::Open);
+    // Kept just now, so no round is due while the test runs.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ipv4 = engine::peers::rounds::Family {
+        measured: true,
+        known: 9,
+        tried: 9,
+        reached: 3,
+        ..Default::default()
+    };
+    let round = engine::peers::rounds::Round {
+        started,
+        seconds: 40,
+        complete: true,
+        truncated: false,
+        reached: 3,
+        v2: 2,
+        families: engine::peers::rounds::Families {
+            ipv4,
+            ..Default::default()
+        },
+        versions: engine::peers::Versions {
+            software: [("Bitcoin Core 30.0".into(), 3)].into(),
+            protocol: [("70016".into(), 3)].into(),
+        },
+    };
+    engine::peers::rounds::record(&store, round).await.unwrap();
+    store.close().await;
+
+    let addr = start_app(App::new(&c)).await;
+    let config: serde_json::Value =
+        serde_json::from_str(&get_path(&addr, "/app/config").await.body).unwrap();
+    assert_eq!(config["crawl"], serde_json::json!(["signet"]));
+    assert_json_error(
+        &get_path(&addr, "/testnet4/app/nodes/public").await,
+        404,
+        "not found",
+    );
+    let report = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let r = get_path(&addr, "/signet/app/nodes/public").await;
+            if r.status != 503 {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.status, 200, "{report:?}");
+    assert_eq!(report.header("cache-control"), Some("no-store"));
+    let data: serde_json::Value = serde_json::from_str(&report.body).unwrap();
+    assert_eq!(data["interval"], 21_600);
+    assert_eq!(data["latest"]["families"]["ipv4"]["known"], 9);
+    assert_eq!(
+        data["latest"]["versions"]["software"],
+        serde_json::json!({"Bitcoin Core 30.0": 3})
+    );
+    assert_eq!(
+        data["rounds"],
+        serde_json::json!([{
+            "started": started, "seconds": 40, "complete": true, "reached": 3, "v2": 2,
+            "ipv4": 3, "ipv6": null, "onion": null
+        }])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn address_book_reports_require_collection_and_publication_on_the_same_network() {
     let mut c = config(limits());
     c.networks[0].observatory = true;

@@ -67,7 +67,7 @@ Set `{NET}_CRAWL_ENABLED=true` to count the nodes of this network that anyone ca
 
 Unlike everything else here, it connects out to strangers: to each public address the network's nodes advertise, on port 1024 or above, once a round, about 300,000 on mainnet. Turn it on only where that traffic is acceptable: some networks and hosting providers treat it as scanning. Its bounds are fixed in the code and listed in [`OBSERVER.md`](OBSERVER.md#in-the-server): at most 100 new connections a second, 512 open at once to IPv4 and 256 to IPv6, and one round every six hours. A round that keeps nothing is tried again sooner: after 5 minutes, then 10, doubling up to an hour. IPv6 is dialled only from a host that has an IPv6 route, and Tor addresses are counted as known and not yet dialled.
 
-Each finished round is one row of counts in [`network_rounds`](STORE.md#network_rounds). No address is stored or logged. Nothing serves the counts yet.
+Each finished round is one row of counts in [`network_rounds`](STORE.md#network_rounds). No address is stored or logged. The counts are served at [`/app/nodes/public`](API.md#public-network).
 
 ### Lightning
 

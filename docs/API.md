@@ -1292,7 +1292,7 @@ Single requests reached 3 to 11 ms while other builds loaded the machine; the le
 
 Once a minute, after the [chain check](STORE.md#chain), the server asks the configured node for `getpeerinfo`. It counts sessions with a nonzero protocol version. It discards a reply over 1,024 sessions in full. On a failed read or [history write](STORE.md#tables) it keeps the previous snapshot with its original time. The server prepares all pages together in memory. A visitor never causes a node call, a connection to a peer or a store read.
 
-The peer directory, address book and geography reports keep plain JSON and prepare a zlib-compressed copy in the background for responses of at least 1 KiB when it saves space. A browser that explicitly lists `deflate` without a quality weight in `Accept-Encoding` can receive `Content-Encoding: deflate`. Both forms send `Vary: Accept-Encoding` and `Cache-Control: no-store`. On restart, the address book and geography reports serve plain JSON as soon as it is ready, while their compressed copies are still being prepared.
+The peer directory, address book, geography and [public network](#public-network) reports keep plain JSON and prepare a zlib-compressed copy in the background for responses of at least 1 KiB when it saves space. A browser that explicitly lists `deflate` without a quality weight in `Accept-Encoding` can receive `Content-Encoding: deflate`. Both forms send `Vary: Accept-Encoding` and `Cache-Control: no-store`. On restart, the address book and geography reports serve plain JSON as soon as it is ready, while their compressed copies are still being prepared.
 
 - `summary` includes `time` (Unix seconds), `total`, the number using `v2` transport, counts by `clients`, `versions` (six largest groups and a remainder) and `networks`, and six `ages` counts split at 5, 30, 120, 720 and 1,440 whole minutes. A boundary starts the next group. The `history` array gives `time`, `inbound` and `outbound`, oldest first.
 - `peers` lists up to 25 connections, oldest first, each with `client`, `release` (a short numeric version or null), `network`, `transport`, `inbound` and rounded-down `minutes`. The software is self-reported. Only known names and numeric versions leave the server. It omits addresses, identifiers and free text.
@@ -1310,6 +1310,18 @@ Both [daily history](STORE.md#tables) arrays cover the previous 91 UTC dates, ol
 - `partial_days` adds `minutes` (1–1,439) for incomplete days. These are observed counts without extrapolation. If a reset splits a day, the window with the most sampled minutes wins. The latest partial commit breaks a tie. Independent windows can overlap, so their counts are never added.
 
 A sampled day can have zero endpoints. A day without a saved reading appears in neither array.
+
+### Public network
+
+`GET /app/nodes/public` reports the rounds of the [network observer](OBSERVER.md#in-the-server): how many Bitcoin nodes of this network anyone could connect to, counted by connecting to each address the network advertises. The [operator enables it](CONFIG.md#network-observer) with `{NET}_CRAWL_ENABLED`, apart from the routes above. It takes no query.
+
+- `interval` is the seconds from one round's start to the next: 21,600.
+- `latest` is the newest round in full. `started` is its start in Unix seconds and `seconds` how long it ran. `complete` is false when its time ran out before every endpoint was tried: its counts are then a floor. `truncated` is true when it heard of more endpoints than a round keeps. `reached` counts the endpoints that completed the handshake, over all address families, and `v2` those of them spoken to over the encrypted transport.
+- `latest.families` has `ipv4`, `ipv6` and `onion`. Each gives `measured`, `known`, `tried`, `reached`, `unfinished` and `failed`, the failures by cause, as [`OBSERVER.md`](OBSERVER.md#what-is-counted) defines them. A family with `measured` false was not dialled: its `known` is real and its other counts are zero because nobody tried, not because nothing answered.
+- `latest.versions` has two count maps of the reached endpoints, `software` and `protocol`, with the [peer directory](#bitcoin-nodes)'s client names and validated numeric releases, and the protocol version as a decimal. They list the 24 and the 8 largest groups; `Remaining versions` sums the rest. Both are the peers' own claims.
+- `rounds` lists up to 120 rounds, oldest first, the newest included: `started`, `seconds`, `complete`, `reached`, `v2`, and `ipv4`, `ipv6` and `onion`, the endpoints reached in each family. A family the round did not dial is `null`, never zero. A six-hour slot with no entry had no round kept.
+- A count is of reachable endpoints, an address and a port. It is not the number of nodes, machines or operators: nodes that accept no connections are not seen, and one machine on two families is two.
+- The report is prepared once when a round is kept, and once at startup from the rounds already kept. Requests read memory only. A failed store read leaves the previous report and is tried again, after 30 seconds and then doubling up to 15 minutes, without holding a round up. The route returns `404` when the observer is off and `503` while no report is available: before a round has been kept, or while the rounds kept cannot be read.
 
 ### Address book reports
 
