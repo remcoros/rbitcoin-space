@@ -10,7 +10,7 @@ use serde_json::value::RawValue;
 use super::{Error, Rpc};
 
 mod geography;
-pub use geography::{Distribution, Geography};
+pub use geography::{Distribution, Geography, Reached};
 
 const MAX_ROWS: usize = 16_384;
 /// The service bit of an address that accepts the encrypted transport (BIP 324).

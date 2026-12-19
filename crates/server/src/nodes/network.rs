@@ -15,7 +15,7 @@ use engine::peers::Versions;
 use engine::peers::rounds::{self, Failed, Families, Family};
 use engine::store::{Gate, Store};
 use logging::events::{NetworkRoundFailed, NetworkRoundFinished};
-use node::rpc::{self, AddressBook, Rpc};
+use node::rpc::{self, AddressBook, Reached, Rpc};
 use observer::{Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Transport};
 use serde::Serialize;
 use tokio::net::UdpSocket;
@@ -424,6 +424,14 @@ fn counts(started: u64, seconds: u64, found: &observer::Round) -> rounds::Round 
             software: ranked_versions(software_counts, SOFTWARE),
             protocol: ranked_versions(protocols, PROTOCOLS),
         },
+        // By the bundled databases, and only as counts by country and network. A Tor endpoint
+        // has no place to look up.
+        geography: Reached::measure(
+            found
+                .reached
+                .iter()
+                .filter_map(|sighting| Some(sighting.endpoint.socket()?.ip())),
+        ),
     }
 }
 
@@ -476,7 +484,7 @@ mod tests {
             .write(|sql| {
                 sql.prepare(
                     "INSERT INTO network_rounds VALUES
-                     (7, 1, 1, 0, 0, 0, 'torn', '{\"software\":{},\"protocol\":{}}')",
+                     (7, 1, 1, 0, 0, 0, 'torn', '{\"software\":{},\"protocol\":{}}', NULL)",
                 )?
                 .execute([])?;
                 Ok(())
@@ -601,6 +609,11 @@ mod tests {
             [("Bitcoin Core 30.0.0".into(), 2), ("Other".into(), 1)]
         );
         assert_eq!(round.versions.protocol, [("70016".into(), 3)].into());
+        // Three endpoints of one public resolver's range: one country, one network.
+        let places = round.geography.unwrap().reached;
+        assert_eq!(places.countries.values().sum::<u32>(), 3);
+        assert_eq!((places.unknown_country, places.unknown_network), (0, 0));
+        assert_eq!(places.networks.iter().map(|n| n.count).sum::<u32>(), 3);
     }
 
     #[test]

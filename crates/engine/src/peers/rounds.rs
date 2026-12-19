@@ -58,6 +58,9 @@ pub struct Round {
     pub v2: u32,
     pub families: Families,
     pub versions: Versions,
+    /// Where the reached IPv4 and IPv6 endpoints are. `None` for a round kept before this was
+    /// recorded.
+    pub geography: Option<node::rpc::Reached>,
 }
 
 fn json<T: Serialize>(value: &T) -> Result<String, store::Error> {
@@ -71,8 +74,8 @@ pub async fn record(store: &store::Store, round: Round) -> Result<(), store::Err
             let started = i64::try_from(round.started).unwrap_or(i64::MAX);
             sql.prepare(
                 "INSERT OR REPLACE INTO network_rounds
-                 (started, seconds, complete, truncated, reached, v2, families, versions)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (started, seconds, complete, truncated, reached, v2, families, versions, geography)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?
             .execute(params![
                 started,
@@ -83,6 +86,7 @@ pub async fn record(store: &store::Store, round: Round) -> Result<(), store::Err
                 round.v2,
                 json(&round.families)?,
                 json(&round.versions)?,
+                round.geography.as_ref().map(json).transpose()?,
             ])?;
             sql.prepare(
                 "DELETE FROM network_rounds WHERE started NOT IN
@@ -111,7 +115,8 @@ pub async fn history(store: &store::Store, limit: u32) -> Result<Vec<Round>, sto
     store
         .read(store::Read::NetworkRounds, move |sql| {
             let mut stmt = sql.prepare(
-                "SELECT started, seconds, complete, truncated, reached, v2, families, versions
+                "SELECT started, seconds, complete, truncated, reached, v2, families, versions,
+                        geography
                  FROM network_rounds ORDER BY started DESC LIMIT ?1",
             )?;
             let parsed = |at: usize, e: serde_json::Error| {
@@ -129,6 +134,10 @@ pub async fn history(store: &store::Store, limit: u32) -> Result<Vec<Round>, sto
                         .map_err(|e| parsed(6, e))?,
                     versions: serde_json::from_str(&r.get::<_, String>(7)?)
                         .map_err(|e| parsed(7, e))?,
+                    geography: r
+                        .get::<_, Option<String>>(8)?
+                        .map(|text| serde_json::from_str(&text).map_err(|e| parsed(8, e)))
+                        .transpose()?,
                 })
             })?;
             let mut rounds = rows.collect::<Result<Vec<_>, _>>()?;
@@ -154,6 +163,15 @@ mod tests {
             v2: reached / 2,
             families: Families::default(),
             versions: Versions::default(),
+            geography: Some(node::rpc::Reached {
+                edition: "2026-12".into(),
+                reached: node::rpc::Distribution {
+                    countries: [("US".into(), reached - 1)].into(),
+                    unknown_country: 1,
+                    unknown_network: reached,
+                    ..Default::default()
+                },
+            }),
         };
         round.families.ipv4 = Family {
             measured: true,
@@ -202,6 +220,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_round_kept_before_geography_was_recorded_has_none() {
+        let store = open("rounds-unlocated");
+        store
+            .write(|sql| {
+                sql.prepare(
+                    "INSERT INTO network_rounds
+                     (started, seconds, complete, truncated, reached, v2, families, versions)
+                     VALUES (5, 1, 1, 0, 0, 0, ?1, ?2)",
+                )?
+                .execute([json(&Families::default())?, json(&Versions::default())?])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let kept = history(&store, 10).await.unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept.first().unwrap().geography, None);
+    }
+
+    #[tokio::test]
     async fn only_the_newest_rounds_are_kept() {
         let store = open("rounds-pruned");
         let rounds = KEEP as u64 + 3;
@@ -209,7 +247,7 @@ mod tests {
             .write(move |sql| {
                 for n in 0..rounds {
                     sql.prepare(
-                        "INSERT INTO network_rounds VALUES (?1, 1, 1, 0, 0, 0, '{}', '{}')",
+                        "INSERT INTO network_rounds VALUES (?1, 1, 1, 0, 0, 0, '{}', '{}', NULL)",
                     )?
                     .execute([n as i64])?;
                 }

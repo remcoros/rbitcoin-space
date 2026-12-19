@@ -356,6 +356,17 @@ async fn the_public_network_report_is_served_from_the_rounds_kept_where_the_craw
             software: [("Bitcoin Core 30.0".into(), 3)].into(),
             protocol: [("70016".into(), 3)].into(),
         },
+        geography: Some(
+            serde_json::from_value(serde_json::json!({
+                "edition": "2026-12",
+                "reached": {
+                    "countries": {"DE": 2}, "unknown_country": 1,
+                    "networks": [{"asn": 64496, "organization": "Example", "count": 2}],
+                    "other_networks": 0, "unknown_network": 1
+                }
+            }))
+            .unwrap(),
+        ),
     };
     engine::peers::rounds::record(&store, round).await.unwrap();
     store.close().await;
@@ -388,6 +399,17 @@ async fn the_public_network_report_is_served_from_the_rounds_kept_where_the_craw
     assert_eq!(
         data["latest"]["versions"]["software"],
         serde_json::json!({"Bitcoin Core 30.0": 3})
+    );
+    assert_eq!(
+        data["latest"]["geography"],
+        serde_json::json!({
+            "edition": "2026-12",
+            "reached": {
+                "countries": {"DE": 2}, "unknown_country": 1,
+                "networks": [{"asn": 64496, "organization": "Example", "count": 2}],
+                "other_networks": 0, "unknown_network": 1
+            }
+        })
     );
     assert_eq!(
         data["rounds"],

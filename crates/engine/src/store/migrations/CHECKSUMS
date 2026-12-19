@@ -31,3 +31,4 @@
 0029_peer_sampling.sql f06dfc484111755b
 0030_peer_day_minutes.sql 32a6c3ffd1e8751c
 0031_network_rounds.sql 0cf336615aeae77f
+0032_round_geography.sql fad648f819565f1a

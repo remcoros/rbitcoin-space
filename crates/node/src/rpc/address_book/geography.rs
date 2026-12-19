@@ -27,7 +27,26 @@ pub struct Geography {
     pub reached: Distribution,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// Where a set of endpoints someone reached is, for a caller with no address book to set beside
+/// it: a round of the network observer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reached {
+    pub edition: String,
+    pub reached: Distribution,
+}
+
+impl Reached {
+    /// Each address counts once as given: the caller passes one for each distinct endpoint.
+    pub fn measure(reached: impl Iterator<Item = IpAddr>) -> Option<Self> {
+        let (country, asn) = DATABASES.as_ref()?;
+        Some(Self {
+            edition: EDITION.trim().into(),
+            reached: distribution(reached, country, asn),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Distribution {
     pub countries: BTreeMap<String, u32>,
     pub unknown_country: u32,
@@ -36,7 +55,7 @@ pub struct Distribution {
     pub unknown_network: u32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub asn: u32,
     pub organization: Option<String>,
@@ -52,21 +71,20 @@ impl Geography {
         let (country, asn) = DATABASES.as_ref()?;
         Some(Self {
             edition: EDITION.trim().into(),
-            known: distribution(book.0.keys(), country, asn),
-            reached: distribution(reached, country, asn),
+            known: distribution(book.0.keys().map(SocketAddr::ip), country, asn),
+            reached: distribution(reached.map(SocketAddr::ip), country, asn),
         })
     }
 }
 
-fn distribution<'a>(
-    endpoints: impl Iterator<Item = &'a SocketAddr>,
+fn distribution(
+    endpoints: impl Iterator<Item = IpAddr>,
     country: &Database,
     asn: &Database,
 ) -> Distribution {
     let mut result = Distribution::default();
     let mut networks = BTreeMap::new();
-    for addr in endpoints {
-        let ip = addr.ip();
+    for ip in endpoints {
         if !eligible(ip) {
             result.unknown_country += 1;
             result.unknown_network += 1;
@@ -188,6 +206,27 @@ mod tests {
             networks
                 .iter()
                 .all(|n| n.count == 1 && n.organization.is_some())
+        );
+    }
+
+    #[test]
+    fn reached_endpoints_are_located_without_a_book() {
+        let ips = ["8.8.8.8", "8.8.4.4", "2606:4700:4700::1111", "10.1.2.3"];
+        let data = Reached::measure(ips.iter().map(|ip| ip.parse().unwrap())).unwrap();
+        assert_eq!(data.edition, EDITION.trim());
+        assert_eq!(data.reached.countries.values().sum::<u32>(), 3);
+        assert_eq!(
+            (data.reached.unknown_country, data.reached.unknown_network),
+            (1, 1)
+        );
+        // Two endpoints of one network are one row of two.
+        assert_eq!(
+            data.reached
+                .networks
+                .iter()
+                .map(|n| (n.asn, n.count))
+                .collect::<Vec<_>>(),
+            [(15169, 2), (13335, 1)]
         );
     }
 
