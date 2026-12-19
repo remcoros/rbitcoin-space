@@ -1,5 +1,6 @@
 //! Observations of the configured node's connections. Only counts reach disk by default.
 mod daily;
+pub(crate) mod network;
 pub(crate) mod observatory;
 mod payload;
 pub(crate) mod reports;

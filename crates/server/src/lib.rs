@@ -402,6 +402,9 @@ impl App {
                     if ctx.config.publishes_book() {
                         tokio::spawn(nodes::reports::run(Arc::clone(&ctx)));
                     }
+                    if ctx.config.crawl {
+                        tokio::spawn(nodes::network::run(Arc::clone(&ctx)));
+                    }
                     peers.extend(ctx.lightning.clone());
                     tokio::spawn(health::watch_address_index(Arc::clone(&ctx)));
                     routes

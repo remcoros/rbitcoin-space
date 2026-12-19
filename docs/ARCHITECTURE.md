@@ -9,13 +9,14 @@ rbitcoin.space is a sidecar: one Rust server beside a stock rbitcoin node, a sta
                         │   └── SQLite (derived data only)
                         ├── LDK gossip peer ──► Lightning network
                         ├── gRPC over HTTPS ──► Bark server (Ark VTXOs)
-                        └── HTTPS ────────────► Arkade server (Ark indexer)
+                        ├── HTTPS ────────────► Arkade server (Ark indexer)
+                        └── Bitcoin P2P ──────► the network's listening nodes (optional count)
 ```
 
 ## Principles
 
 1. **The node is the source of truth.** Anything rbitcoin can answer is asked of rbitcoin, never copied into our own store. Blocks, transactions, addresses and spends stay in the node.
-2. **We store only derived or observed data:** per-block mining summaries, block audits, mempool history, replacements, fee-recommendation scores, Lightning graph history, optional peer connection, address book, multi-observer coverage and [offline country and network counts](STORE.md#address_book_counts), and running totals and transaction lists for a bounded set of large addresses, whose totals the node refuses or takes long to give and whose history it can only page at full cost each page, kept from each block ([`STORE.md`](STORE.md#ledger)).
+2. **We store only derived or observed data:** per-block mining summaries, block audits, mempool history, replacements, fee-recommendation scores, Lightning graph history, optional peer connection, address book, multi-observer coverage and [offline country and network counts](STORE.md#address_book_counts), the optional [counts of the network's reachable nodes](STORE.md#network_rounds), and running totals and transaction lists for a bounded set of large addresses, whose totals the node refuses or takes long to give and whose history it can only page at full cost each page, kept from each block ([`STORE.md`](STORE.md#ledger)).
 3. **Push where the node pushes, poll where it does not.** Blocks and tracked scripts arrive by Electrum subscription. The mempool is polled, because rbitcoin has no mempool event stream ([`RBITCOIN.md`](RBITCOIN.md)).
 4. **Clients are untrusted.** The browser never reaches the node directly. Every request goes through typed, bounded handlers ([`SECURITY.md`](SECURITY.md)).
 5. **Compatibility is a bonus, not a constraint.** We serve rbitcoin's Esplora API as it is, and mempool.space-shaped endpoints where they are cheap. Where rbitcoin lets us do better, we do it our own way ([`COMPAT.md`](COMPAT.md)).
@@ -30,12 +31,12 @@ rbitcoin.space is a sidecar: one Rust server beside a stock rbitcoin node, a sta
 | `ln` | `crates/ln` | The gossip-only LDK peer and Lightning graph tracking |
 | `arkade` | `crates/arkade` | A typed client for an Arkade server's public indexer, over HTTPS: the bounded lookup behind the Arkade VTXO page |
 | `bark` | `crates/bark` | Bark VTXOs: the Bark server's `GetVtxo` call over HTTP/2 and TLS, our own decoder of its wire format, and the exit chain rebuilt and checked ([`ARK.md`](ARK.md)) |
-| `observer` | `crates/observer` | A bounded crawl of the Bitcoin nodes the network advertises: the handshake, address discovery and the count of reachable endpoints ([`OBSERVER.md`](OBSERVER.md)). Not yet used by the server |
+| `observer` | `crates/observer` | A bounded crawl of the Bitcoin nodes the network advertises: the handshake, address discovery and the count of reachable endpoints ([`OBSERVER.md`](OBSERVER.md)) |
 | `card` | `crates/card` | Link preview cards: a transaction's or block's figures drawn as a PNG from a typed value, with no I/O, clock or node, in the site's font ([`FRONTEND.md`](FRONTEND.md#link-previews)) |
 | `logging` | `crates/logging` | Typed log events, their catalogue and the non-blocking writer ([`LOGGING.md`](LOGGING.md)). Only the server emits; libraries report through values |
 | `lint` | `crates/lint` | Checks on the workspace's own source that clippy cannot express, run as its tests: none of it ships ([`CI.md`](CI.md#rules-for-tests)) |
 
-Dependencies point one way: `server` → `engine` and `ln` → `node`, `server` → `arkade`, `bark` and `card`, and only `server` uses `logging`. A crate may be split when it earns it, not before.
+Dependencies point one way: `server` → `engine` and `ln` → `node`, `server` → `arkade`, `bark`, `observer` and `card`, and only `server` uses `logging`. A crate may be split when it earns it, not before.
 
 Runtime is tokio with axum. SQLite is accessed through `rusqlite` with the bundled library.
 

@@ -420,6 +420,28 @@ pub struct ObservatoryReady {
 }
 event!(ObservatoryReady, "observatory_ready", Info, keep);
 
+/// A round of the network observer ended and its counts were kept (docs/OBSERVER.md). Counts
+/// only: never an address.
+#[derive(Debug, Serialize)]
+pub struct NetworkRoundFinished {
+    pub network: &'static str,
+    pub seconds: u32,
+    /// False when the round's time ran out before every endpoint was tried.
+    pub complete: bool,
+    pub reached: u32,
+    pub v2: u32,
+}
+event!(NetworkRoundFinished, "network_round_finished", Info, keep);
+
+/// A round of the network observer kept nothing. A fixed label, never an address.
+#[derive(Debug, Serialize)]
+pub struct NetworkRoundFailed {
+    pub network: &'static str,
+    pub error: &'static str,
+    pub failures: u32,
+}
+event!(NetworkRoundFailed, "network_round_failed", Warn);
+
 /// The peer directory could not be refreshed. No upstream text is logged.
 #[derive(Debug, Serialize)]
 pub struct PeerSampleFailed {
@@ -2046,6 +2068,18 @@ mod tests {
             both(&ObservatoryReady {
                 network: n,
                 failures: 3,
+            }),
+            both(&NetworkRoundFinished {
+                network: n,
+                seconds: 2_187,
+                complete: true,
+                reached: 7_325,
+                v2: 6_100,
+            }),
+            both(&NetworkRoundFailed {
+                network: n,
+                error: "no_seeds",
+                failures: 2,
             }),
             both(&PeerSampleFailed {
                 network: n,

@@ -73,6 +73,7 @@ Inside a migration: no `BEGIN` or `COMMIT` (it already runs in a transaction; th
 | [`audits`](#audits) | `0003_audits.sql` | One row per block we watched arrive: how it compared with the block we expected | **No:** observed live |
 | `peer_counts` | `0023_peer_counts.sql` | When [enabled](CONFIG.md#bitcoin-nodes), one row per five-minute UTC interval with the latest observation time and inbound and outbound counts. Each successful sample expires rows before the most recent 288 intervals. This table holds counts only. | No, observed live |
 | `address_book_counts` | `0025_address_book_counts.sql`, `0026_observer_coverage.sql`, `0027_endpoint_versions.sql`, `0028_geography.sql` | [Optional](CONFIG.md#address-book-observatory) quarter-hour totals for 30 days. [Meaning and limits](#address_book_counts) | No, observed live |
+| [`network_rounds`](#network_rounds) | `0031_network_rounds.sql` | [Optional](CONFIG.md#network-observer): one row of counts for each finished round of the network observer, the newest 1,000. No addresses, ports or user agents | No, observed live |
 | `peer_sampling_window`, `peer_sampling_endpoints` | `0029_peer_sampling.sql` | [Optional checkpoint for the current UTC day](#peer-sampling-checkpoints) | No, observed live |
 | `peer_days` | `0024_peer_days.sql`, `0030_peer_day_minutes.sql` | [Optional](CONFIG.md#bitcoin-nodes) daily outbound IPv4 and IPv6 totals and sampled minutes. Each observation saves the current window with the five-minute count. The [API](API.md#network-observations) separates complete and partial days for the previous 91 UTC dates, excluding today. No addresses or session identifiers. | No, observed live |
 | [`mempool_history`](#mempool_history) | `0004_mempool_history.sql`, `0012_split_lowest_band.sql` (the [split](#fee-bands)) | The mempool sampled once a minute, rolled into hours and days as it ages | No: observed live, lost with the file |
@@ -112,6 +113,16 @@ Migration 0027 adds `versions`, a bounded JSON object containing the [software a
 Migration 0028 adds `geography`, a nullable JSON object up to 64 KiB. The sampler classifies the union of known endpoints and the union of reached endpoints separately with the [bundled DB-IP Lite edition](../data/geoip/README.md). It saves the edition, country counts and the 32 largest autonomous systems per union by endpoint count, breaking ties by ascending AS number. Each system has its number, count and an optional organization name of at most 128 bytes. Smaller systems contribute to a single remainder. Unclassified countries and networks have independent counts, including private addresses. Older rows and samples taken without readable databases have no geography. There is no backfill because the store has no endpoint addresses.
 
 The worker ignores onion, I2P and CJDNS entries. More than 16,384 address book entries or 1,024 peer sessions, malformed IP endpoints or a chain change invalidate that observer’s sample. Only aggregate counts with their group labels, the observation time and its bucket reach SQLite. The writer keeps the latest 2,880 quarter-hour intervals, including the current one, and leaves gaps for missing observations.
+
+### network_rounds
+
+One row for each finished round of the [network observer](OBSERVER.md#in-the-server), keyed by the Unix second it began. `seconds` is how long it ran. `complete` is 0 when its time ran out, and its counts are then a floor. `truncated` is 1 when it heard of more endpoints than a round keeps. `reached` counts the endpoints that completed the handshake over all address families, and `v2` those of them spoken to over the encrypted transport.
+
+`families` is a JSON object of at most 4 KiB with one entry each for `ipv4`, `ipv6` and `onion`: whether the round could dial the family (`measured`), and its `known`, `tried`, `reached` and `unfinished` counts and its failures by cause, as [`OBSERVER.md`](OBSERVER.md#what-is-counted) defines them. An unmeasured family has endpoints known and none tried, which is not zero reachable nodes.
+
+`versions` is a JSON object of at most 64 KiB with two rankings of the reached endpoints: `software`, the 24 most common client and version labels, and `protocol`, the 8 most common protocol versions, each with one more entry that sums the rest. A user agent is a stranger's text and never enters the store: it is read into one of a few client names and a version made of digits and dots, or counted as `Other`.
+
+A round that reached nothing is not kept: it measured this host's connection, not the network. Only the newest 1,000 rounds are kept, about eight months at four a day. Addresses, ports and per-endpoint results never enter the table: a round's sightings are dropped in memory once they are counted.
 
 ### Fee bands
 

@@ -1,4 +1,5 @@
 //! Aggregate observations from the operator's node. Each interval keeps its latest sample.
+pub mod rounds;
 pub mod sampling;
 
 use rusqlite::types::Type;

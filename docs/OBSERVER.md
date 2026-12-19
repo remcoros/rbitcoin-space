@@ -1,6 +1,6 @@
 # The network observer
 
-`crates/observer` counts the Bitcoin nodes anyone can connect to, on the whole network and not only among our node's peers. It is a library: it measures and returns values, and stores and logs nothing. Nothing in the server calls it yet.
+`crates/observer` counts the Bitcoin nodes anyone can connect to, on the whole network and not only among our node's peers. It is a library: it measures and returns values, and stores and logs nothing. The server runs it [when asked to](#in-the-server).
 
 ## What a round does
 
@@ -73,6 +73,24 @@ A message we have no use for is read and dropped unparsed and unchecked. In one 
 ## Families
 
 IPv4 and IPv6 are dialled over plain TCP (`Tcp`). A host with no IPv6 route gives IPv6 no slots, and the family is reported as unmeasured rather than as thousands of failures. Tor v3 addresses are learned and counted as known; no dialer reaches them yet. I2P, CJDNS and Tor v2 addresses are counted as `unsupported` and not kept.
+
+## In the server
+
+With [`{NET}_CRAWL_ENABLED=true`](CONFIG.md#network-observer) the server runs rounds for that network (`crates/server/src/nodes/network.rs`), on mainnet, signet or testnet4. It is off by default.
+
+| | |
+|---|---|
+| When | The first round a minute after start, then one every six hours, counted from the start of the last round kept. A restart does not bring a round forward, rounds missed while the server was down are not made up, and no round starts while the store is not accepting writes ([`STORE.md`](STORE.md#chain)) |
+| Seeds | What the chain's DNS seeds answer at the start of each round. No address is kept from one round to the next |
+| Connections | 512 open at once to IPv4 and 256 to IPv6, 100 new ones a second over both, 5 s to open one |
+| IPv6 | Dialled only when the host's routing table has a route to an IPv6 seed. Otherwise the family is kept as unmeasured |
+| Tor | Counted as known, not dialled |
+| Round | At most 1,000,000 endpoints heard of and two hours. A round cut off by time is kept and marked incomplete |
+| Our name | `/rbitcoin.space:<version>/` as the user agent, so a node's operator can tell who called |
+
+What is kept of a round is one row of counts ([`STORE.md`](STORE.md#network_rounds)): the totals of each family, the failures by cause, how many were reached over V2, and two rankings of what the reached nodes say they run. The addresses a round heard of and reached exist only in memory while it runs and are dropped once they are counted. They are never written to disk, logged or served.
+
+A round that reached nothing is not kept, since it measured this host's connection and not the network, and is logged as [`network_round_failed`](LOGGING.md); a kept round is logged as `network_round_finished`. After a failure the next try is 5 minutes later, doubling up to an hour. Nothing serves the counts yet.
 
 ## Tests
 

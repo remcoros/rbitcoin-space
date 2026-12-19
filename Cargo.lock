@@ -799,6 +799,7 @@ dependencies = [
  "logging",
  "miniz_oxide",
  "node",
+ "observer",
  "serde",
  "serde_json",
  "tokio",

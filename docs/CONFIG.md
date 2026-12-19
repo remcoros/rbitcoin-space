@@ -61,6 +61,14 @@ SIGNET_OBSERVERS='[{"host":"observer.example","port":38332,"user":"observer","pa
 
 Use a trusted private connection for each listener. RPC uses HTTP Basic without TLS. Keep this setting private and use distinct nodes. Duplicate host and port pairs are rejected, but two names can refer to the same machine. Every additional listener gets its own RPC slot, the same checks and reply limits, and eight seconds for the three reads in parallel with the primary. A failed secondary is left out of that snapshot and tried again next time. Its [log event](LOGGING.md) names its position in the array, starting at one. The primary is required for every snapshot.
 
+### Network observer
+
+Set `{NET}_CRAWL_ENABLED=true` to count the nodes of this network that anyone can connect to ([`OBSERVER.md`](OBSERVER.md)). It defaults to off, requires `DATA_DIR`, and is for mainnet, signet and testnet4. It does not ask the node anything and is independent of the mempool and the switches above, but it runs only while the store accepts writes: once the server has confirmed that the configured node is on this network's chain ([`STORE.md`](STORE.md#chain)).
+
+Unlike everything else here, it connects out to strangers: to each public address the network's nodes advertise, on port 1024 or above, once a round, about 300,000 on mainnet. Turn it on only where that traffic is acceptable: some networks and hosting providers treat it as scanning. Its bounds are fixed in the code and listed in [`OBSERVER.md`](OBSERVER.md#in-the-server): at most 100 new connections a second, 512 open at once to IPv4 and 256 to IPv6, and one round every six hours. A round that keeps nothing is tried again sooner: after 5 minutes, then 10, doubling up to an hour. IPv6 is dialled only from a host that has an IPv6 route, and Tor addresses are counted as known and not yet dialled.
+
+Each finished round is one row of counts in [`network_rounds`](STORE.md#network_rounds). No address is stored or logged. Nothing serves the counts yet.
+
 ### Lightning
 
 The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered.

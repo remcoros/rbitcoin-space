@@ -14,6 +14,7 @@ card.workspace = true
 engine.workspace = true
 ln.workspace = true
 node.workspace = true
+observer.workspace = true
 
 axum.workspace = true
 bitcoin.workspace = true
@@ -25,7 +26,7 @@ miniz_oxide.workspace = true
 serde.workspace = true
 # `raw_value`: `rbfLatest` carries the list `/api/v1/replacements` keeps, serialized once.
 serde_json = { workspace = true, features = ["raw_value"] }
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["net", "sync", "time"] }
 tower.workspace = true
 tower-http.workspace = true
 

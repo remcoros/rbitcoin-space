@@ -17,6 +17,7 @@ engine = { path = "crates/engine" }
 ln = { path = "crates/ln" }
 logging = { path = "crates/logging" }
 node = { path = "crates/node" }
+observer = { path = "crates/observer" }
 
 # Link preview cards (crates/card): coverage from outlines, for text and shapes alike. Its std
 # feature only; no libm.

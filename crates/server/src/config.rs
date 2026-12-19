@@ -37,6 +37,16 @@ impl Network {
         }
     }
 
+    /// The network as the observer crawls it; `None` where there is no public network to count.
+    pub(crate) fn chain(self) -> Option<observer::Chain> {
+        match self {
+            Self::Mainnet => Some(observer::Chain::MAINNET),
+            Self::Signet => Some(observer::Chain::SIGNET),
+            Self::Testnet4 => Some(observer::Chain::TESTNET4),
+            Self::Testnet5 | Self::Regtest => None,
+        }
+    }
+
     /// The `chain` a node of this network reports in `getblockchaininfo`.
     pub fn rpc_chain(self) -> &'static str {
         match self {
@@ -138,6 +148,8 @@ pub struct NetworkConfig {
     pub observatory: bool,
     /// Additional operator-owned RPC listeners for this chain's coverage measurements.
     pub observers: Vec<RpcEndpoint>,
+    /// Count the network's reachable nodes by connecting to them (`{NET}_CRAWL_ENABLED`).
+    pub crawl: bool,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -519,6 +531,18 @@ impl Config {
                 if n.observatory && data_dir.is_none() {
                     return Err(format!(
                         "{}_OBSERVATORY_ENABLED needs DATA_DIR",
+                        network.env_prefix()
+                    ));
+                }
+                if n.crawl && data_dir.is_none() {
+                    return Err(format!(
+                        "{}_CRAWL_ENABLED needs DATA_DIR",
+                        network.env_prefix()
+                    ));
+                }
+                if n.crawl && network.chain().is_none() {
+                    return Err(format!(
+                        "{}_CRAWL_ENABLED is for mainnet, signet and testnet4",
                         network.env_prefix()
                     ));
                 }
@@ -1037,6 +1061,11 @@ fn network_config(
         Some("true") => true,
         Some(_) => return Err(format!("{p}_OBSERVATORY_ENABLED must be true or false")),
     };
+    let crawl = match var(&format!("{p}_CRAWL_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(format!("{p}_CRAWL_ENABLED must be true or false")),
+    };
     let observers = if let Some(raw) = extra {
         if !observatory {
             return Err(format!("{p}_OBSERVERS needs {p}_OBSERVATORY_ENABLED"));
@@ -1105,6 +1134,7 @@ fn network_config(
         node_history_key_dir,
         observatory,
         observers,
+        crawl,
         lightning,
         bark,
         arkade,
@@ -1349,6 +1379,32 @@ mod tests {
         let n = &parse(&v).unwrap().networks[0];
         assert!(n.observatory);
         assert!(!n.nodes && !n.node_history);
+    }
+
+    #[test]
+    fn the_crawl_is_off_until_asked_for_and_only_where_there_is_a_network() {
+        let mut v = signet();
+        assert!(!parse(&v).unwrap().networks[0].crawl);
+        v.push(("SIGNET_CRAWL_ENABLED", "yes"));
+        assert!(parse(&v).unwrap_err().contains("SIGNET_CRAWL_ENABLED"));
+        v.pop();
+        v.push(("SIGNET_CRAWL_ENABLED", "true"));
+        assert!(parse(&v).unwrap_err().contains("DATA_DIR"));
+        v.push(("DATA_DIR", "data"));
+        let n = &parse(&v).unwrap().networks[0];
+        assert!(n.crawl);
+        assert!(!n.nodes && !n.observatory);
+
+        let renamed: Vec<_> = v
+            .iter()
+            .map(|(key, value)| (key.replace("SIGNET_", "REGTEST_"), *value))
+            .collect();
+        let regtest: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert!(
+            parse(&regtest)
+                .unwrap_err()
+                .contains("REGTEST_CRAWL_ENABLED is for mainnet")
+        );
     }
 
     #[test]
