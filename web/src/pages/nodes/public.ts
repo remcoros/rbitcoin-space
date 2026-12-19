@@ -1,5 +1,6 @@
 // The public network report (`GET /app/nodes/public`, docs/API.md "Public network") and what the
 // page works out from it.
+import { groupDigits } from "../../lib/format";
 import type { Distribution } from "./distribution";
 
 export const FAMILIES = [
@@ -135,6 +136,64 @@ export function byClient(software: Record<string, number>) {
   rows.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   return { rows, remaining };
 }
+
+/** The ways the Versions view groups the endpoints a round reached. */
+export const KINDS = [
+  { key: "client", label: "Client", title: "Reported clients" },
+  { key: "release", label: "Release", title: "Reported releases" },
+  { key: "protocol", label: "Protocol", title: "Protocol versions" },
+] as const;
+export type Kind = (typeof KINDS)[number]["key"];
+
+/** The groups the server makes of what has no name of its own (`crates/server/src/nodes.rs`). */
+const APART = [
+  {
+    key: "Other",
+    label: "Other clients",
+    means: "Endpoints whose client this server has no name for.",
+  },
+  {
+    key: "Unknown",
+    label: "Unknown",
+    means: "Endpoints whose client could not be read from what they sent.",
+  },
+  {
+    key: "Remaining versions",
+    label: "Smaller groups",
+    means: "Endpoints in groups past the largest the report lists, added up.",
+  },
+] as const;
+
+/**
+ * A round's reached endpoints by what they report, largest first: by client, by a client's
+ * release, or by protocol version. `apart` holds the groups that name nothing, in a fixed order.
+ */
+export function ranked(versions: Round["versions"], kind: Kind) {
+  const counts = new Map<string, number>();
+  const unnamed = new Map<string, number>();
+  const source = kind === "protocol" ? versions.protocol : versions.software;
+  for (const [label, count] of Object.entries(source)) {
+    if (APART.some((group) => group.key === label)) {
+      unnamed.set(label, (unnamed.get(label) ?? 0) + count);
+      continue;
+    }
+    const name = kind === "client" ? label.replace(RELEASE, "") : label;
+    counts.set(name, (counts.get(name) ?? 0) + count);
+  }
+  const rows = [...counts].map(([name, count]) => ({ name, count }));
+  rows.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const apart = APART.flatMap(({ key, label, means }) => {
+    const count = unnamed.get(key);
+    return count === undefined ? [] : [{ name: label, count, means }];
+  });
+  return { rows, apart };
+}
+
+/** A part of a whole in percent, and zero of nothing. */
+export const share = (part: number, whole: number) => (whole === 0 ? 0 : (100 * part) / whole);
+
+/** "1 endpoint", "1 271 endpoints". */
+export const endpoints = (n: number) => `${groupDigits(n)} ${n === 1 ? "endpoint" : "endpoints"}`;
 
 /** The latest round over every family: what it knew of, tried, and how each visit ended. */
 export function coverage(round: Round) {

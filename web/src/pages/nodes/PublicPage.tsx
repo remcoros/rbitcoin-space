@@ -1,7 +1,17 @@
 // The public network: how many Bitcoin nodes anyone could connect to, counted in rounds by the
 // server's network observer (docs/OBSERVER.md). The local node's pages are NodesPage.
 import { useSearchParams } from "@solidjs/router";
-import { createMemo, createSignal, For, lazy, Loading as Pending, onSettled, Show } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  Loading as Pending,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import { describeSeries, formatMoment } from "../../components/chart/scale";
 import { type Column, DataTable } from "../../components/DataTable";
 import { Link } from "../../components/Link";
@@ -19,26 +29,60 @@ import {
   CAUSES,
   change,
   coverage,
+  endpoints,
   FAMILIES,
   type FamilyKey,
   isStale,
   listed,
   type PublicReport,
   type Round,
+  share,
 } from "./public";
+import { Ranks } from "./PublicParts";
+import { Transport } from "./PublicTransport";
+import { Versions } from "./PublicVersions";
 import { Scope } from "./Scope";
 import "./NodesPage.css";
 import "./PublicPage.css";
 
 const Chart = lazy(() => import("../../components/chart/Chart"));
 const PublicMap = lazy(() => import("./PublicMap"));
+const PublicGeography = lazy(() => import("./PublicGeography"));
 
-const COVERAGE = "/nodes/public?view=coverage";
+/** The page's views in the order of its tabs: `?view=` names one, and none is the Overview. */
+const VIEWS = [
+  {
+    key: "overview",
+    label: "Overview",
+    lead: "Nodes anyone can connect to, counted by connecting to every address the network advertises.",
+  },
+  {
+    key: "geography",
+    label: "Geography",
+    lead: "Where the endpoints the latest round reached are, by country and by network.",
+  },
+  {
+    key: "versions",
+    label: "Versions",
+    lead: "The clients, releases and protocol versions the latest round's endpoints report.",
+  },
+  {
+    key: "transport",
+    label: "Transport",
+    lead: "How many endpoints this server spoke to over the encrypted V2 transport, round by round.",
+  },
+  {
+    key: "coverage",
+    label: "Coverage",
+    lead: "How much of the advertised network the latest round tried, and how each visit ended.",
+  },
+] as const;
+type View = (typeof VIEWS)[number]["key"];
+const to = (view: View) => (view === "overview" ? "/nodes/public" : `/nodes/public?view=${view}`);
+const COVERAGE = to("coverage");
 const ALL = { key: "all", label: "All" } as const;
-const share = (part: number, whole: number) => (whole === 0 ? 0 : (100 * part) / whole);
 /** The clients the Overview names; the ones past them are summed in a line under the list. */
 const LISTED = 6;
-const endpoints = (n: number) => `${groupDigits(n)} ${n === 1 ? "endpoint" : "endpoints"}`;
 
 export default function PublicPage() {
   usePageTitle(() => "Public Bitcoin nodes");
@@ -52,7 +96,8 @@ export default function PublicPage() {
 
 function Public(props: { network: Network }) {
   const [search] = useSearchParams();
-  const checking = () => search["view"] === "coverage";
+  const view = (): View => VIEWS.find((v) => v.key === search["view"])?.key ?? "overview";
+  const checking = () => view() === "coverage";
   const [request, { refetch }] = createRequest(
     () => props.network,
     (network, signal) => fetchApp<PublicReport>(network, "/nodes/public", { signal, once: true }),
@@ -88,11 +133,7 @@ function Public(props: { network: Network }) {
       <header class="nodes__head">
         <div>
           <h1>Bitcoin nodes</h1>
-          <p>
-            {checking()
-              ? "How much of the advertised network the latest round tried, and how each visit ended."
-              : "Nodes anyone can connect to, counted by connecting to every address the network advertises."}
-          </p>
+          <p>{VIEWS.find((v) => v.key === view())?.lead}</p>
         </div>
         <Scope network={props.network} current="public" />
       </header>
@@ -105,12 +146,13 @@ function Public(props: { network: Network }) {
         }
       >
         <nav class="nodes__views" aria-label="Public network views">
-          <Link href="/nodes/public" aria-current={checking() ? "false" : "page"}>
-            Overview
-          </Link>
-          <Link href={COVERAGE} aria-current={checking() ? "page" : "false"}>
-            Coverage
-          </Link>
+          <For each={VIEWS}>
+            {(v) => (
+              <Link href={to(v.key)} aria-current={view() === v.key ? "page" : "false"}>
+                {v.label}
+              </Link>
+            )}
+          </For>
         </nav>
         <Show when={request.state === "errored"}>
           <Show
@@ -176,9 +218,28 @@ function Public(props: { network: Network }) {
           {(report) => (
             <>
               <Stamp report={report()} now={now()} checking={checking()} />
-              <Show when={checking()} fallback={<Overview report={report()} />}>
-                <Coverage round={report().latest} />
-              </Show>
+              <Switch fallback={<Overview report={report()} />}>
+                <Match when={view() === "geography"}>
+                  <Pending
+                    fallback={
+                      <div class="public__mapwait">
+                        <Loading label="Loading the map" />
+                      </div>
+                    }
+                  >
+                    <PublicGeography round={report().latest} />
+                  </Pending>
+                </Match>
+                <Match when={view() === "versions"}>
+                  <Versions round={report().latest} />
+                </Match>
+                <Match when={view() === "transport"}>
+                  <Transport report={report()} />
+                </Match>
+                <Match when={checking()}>
+                  <Coverage round={report().latest} />
+                </Match>
+              </Switch>
             </>
           )}
         </Show>
@@ -301,7 +362,12 @@ function Overview(props: { report: PublicReport }) {
           </p>
         </section>
         <section class="panel public__where" aria-labelledby="public-where">
-          <h2 id="public-where">Where they are</h2>
+          <div class="public__title">
+            <h2 id="public-where">Where they are</h2>
+            <Show when={round().geography}>
+              <Link href={to("geography")}>Countries and networks</Link>
+            </Show>
+          </div>
           <Show
             when={round().geography}
             fallback={
@@ -328,7 +394,9 @@ function Overview(props: { report: PublicReport }) {
       <Trend report={props.report} />
       <div class="nodes__groups">
         <section>
-          <SectionHeader title="Reported clients" />
+          <SectionHeader title="Reported clients">
+            <Link href={to("versions")}>All versions</Link>
+          </SectionHeader>
           <Ranks rows={clients().rows.slice(0, LISTED)} total={round().reached} />
           <Show when={others().length > 0}>
             <p class="public__foot">
@@ -344,7 +412,9 @@ function Overview(props: { report: PublicReport }) {
           </Show>
         </section>
         <section>
-          <SectionHeader title="Transport used" />
+          <SectionHeader title="Transport used">
+            <Link href={to("transport")}>V2 share by round</Link>
+          </SectionHeader>
           <Ranks rows={transports()} total={round().reached} />
           <p class="public__foot">V1 and V2 describe the connection this server made.</p>
         </section>
@@ -365,26 +435,6 @@ function Overview(props: { report: PublicReport }) {
         <p>The client and version of an endpoint are what it reports about itself.</p>
       </More>
     </>
-  );
-}
-
-/** A short ranking: each name with its bar, count and share of `total`. Names are data, shown as text. */
-function Ranks(props: { rows: readonly { name: string; count: number }[]; total: number }) {
-  return (
-    <Show when={props.rows.length > 0} fallback={<Empty title="Nothing reached in this round" />}>
-      <For each={props.rows} keyed={(row) => row.name}>
-        {(row) => (
-          <div class="nodes__rank">
-            <span>{row().name}</span>
-            <span class="nodes__bar" aria-hidden="true">
-              <span style={{ "--share": `${share(row().count, props.total)}%` }} />
-            </span>
-            <span class="mono">{groupDigits(row().count)}</span>
-            <span class="mono">{percent(share(row().count, props.total))}</span>
-          </div>
-        )}
-      </For>
-    </Show>
   );
 }
 
@@ -577,7 +627,7 @@ function Coverage(props: { round: Round }) {
           when={props.round.complete}
           fallback={
             <p class="public__warn">
-              This round ran out of time before every endpoint was tried. Its counts are a floor,
+              This round ran out of time before every visit was finished. Its counts are a floor,
               and it stays out of changes between rounds.
             </p>
           }

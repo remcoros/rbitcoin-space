@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, Loading as Pending, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading as Pending, onSettled, Show } from "solid-js";
 import { More } from "../../components/More";
 import { Periods } from "../../components/Periods";
 import { SectionHeader } from "../../components/SectionHeader";
@@ -10,6 +10,7 @@ import type { Network } from "../../lib/network";
 import { createReport, periods } from "./reports";
 import { concentration, type GeographyReport, type Population } from "./distribution";
 import { Atlas } from "./Atlas";
+import { Credits } from "./Credits";
 import "./Geography.css";
 
 const Chart = lazy(() => import("../../components/chart/Chart"));
@@ -52,10 +53,44 @@ export default function Geography(props: { network: Network }) {
                     </p>
                   </Show>
                   <Atlas
-                    report={result().data}
-                    snapshot={sample()}
-                    population={population()}
-                    choose={setPopulation}
+                    current={sample()[population()]}
+                    set={population()}
+                    note={
+                      population() === "known"
+                        ? "Some addresses may be unreachable."
+                        : "Outbound connections at this reading."
+                    }
+                    earlier={{
+                      day: result().data.day_ago?.[population()],
+                      week: result().data.week_ago?.[population()],
+                    }}
+                    control={
+                      <div class="geo__toggle" role="group" aria-label="Endpoint set">
+                        <For each={["known", "reached"] as const}>
+                          {(p) => (
+                            <button
+                              type="button"
+                              aria-pressed={p === population() ? "true" : "false"}
+                              onClick={() => setPopulation(p)}
+                            >
+                              {p === "known" ? "Known" : "Reached"}
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    }
+                    foot={
+                      <p
+                        class={[
+                          "geo__time",
+                          { geo__partial: sample().reporting < sample().observers },
+                        ]}
+                      >
+                        {sample().reporting < sample().observers ? "Partial coverage · " : ""}
+                        {sample().reporting} of {sample().observers} observers ·{" "}
+                        {formatUtc(sample().time, false)}
+                      </p>
+                    }
                   />
                 </>
               )}
@@ -112,17 +147,7 @@ export default function Geography(props: { network: Network }) {
                 Changes in observers or database editions can affect comparisons.
               </p>
             </More>
-            <div class="geo__line geo__credits">
-              <span>
-                <a rel="noopener noreferrer" href="https://db-ip.com/">
-                  IP Geolocation by DB-IP
-                </a>
-                <Show when={result().data.latest}> · {result().data.latest?.edition} edition</Show>
-              </span>
-              <a rel="noopener noreferrer" href="https://www.naturalearthdata.com/">
-                Map by Natural Earth
-              </a>
-            </div>
+            <Credits edition={result().data.latest?.edition} />
           </>
         )}
       </Show>

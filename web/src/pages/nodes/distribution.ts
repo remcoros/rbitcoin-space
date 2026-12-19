@@ -61,6 +61,26 @@ export function byNetwork(d: Distribution, base: Distribution | undefined) {
   }));
 }
 
+/**
+ * How concentrated one reading is: the endpoints its five largest countries and five largest
+ * networks hold, out of all of them, the unplaced included.
+ */
+export function measure(d: Distribution): Concentration & { countries: number; placed: number } {
+  const five = (counts: number[]) => {
+    counts.sort((a, b) => b - a);
+    return counts.slice(0, 5).reduce((sum, n) => sum + n, 0);
+  };
+  const counts = Object.values(d.countries);
+  const placed = counts.reduce((sum, n) => sum + n, 0);
+  return {
+    total: placed + d.unknown_country,
+    placed,
+    countries: counts.length,
+    top_five_countries: five(counts),
+    top_five_networks: five(d.networks.map((n) => n.count)),
+  };
+}
+
 export function concentration(report: GeographyReport, set: Population) {
   const samples = report.points;
   const metrics = samples.map((p) => p[set]);

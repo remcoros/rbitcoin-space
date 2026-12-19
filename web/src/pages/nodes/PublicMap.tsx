@@ -3,6 +3,7 @@ import { createMemo, For, Show } from "solid-js";
 import { type Column, DataTable } from "../../components/DataTable";
 import { More } from "../../components/More";
 import { groupDigits } from "../../lib/format";
+import { Credits } from "./Credits";
 import { byCountry, type Distribution } from "./distribution";
 import { percent } from "./endpoints";
 import { band, GRATICULE, legend, outlines } from "./world";
@@ -71,17 +72,7 @@ export default function PublicMap(props: { reached: Distribution; edition: strin
           />
         </More>
       </Show>
-      <div class="geo__line geo__credits">
-        <span>
-          <a rel="noopener noreferrer" href="https://db-ip.com/">
-            IP Geolocation by DB-IP
-          </a>{" "}
-          · {props.edition} edition
-        </span>
-        <a rel="noopener noreferrer" href="https://www.naturalearthdata.com/">
-          Map by Natural Earth
-        </a>
-      </div>
+      <Credits edition={props.edition} />
     </div>
   );
 }

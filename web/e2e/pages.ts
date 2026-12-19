@@ -373,6 +373,21 @@ export const PAGES: SweptPage[] = [
   },
   // Regtest has no observer, so the public network's rounds are stubbed.
   { path: "/regtest/nodes/public", stub: stubPublic, ready: (p) => p.getByRole("slider") },
+  {
+    path: "/regtest/nodes/public?view=geography",
+    stub: stubPublic,
+    ready: (p) => p.getByRole("combobox", { name: "Country on map" }),
+  },
+  {
+    path: "/regtest/nodes/public?view=versions",
+    stub: stubPublic,
+    ready: (p) => p.getByRole("group", { name: "Version type" }),
+  },
+  {
+    path: "/regtest/nodes/public?view=transport",
+    stub: stubPublic,
+    ready: (p) => p.getByRole("slider"),
+  },
   { path: "/regtest/nodes/public?view=coverage", stub: stubPublic, ready: table },
   // Regtest's own answer, then mainnet's recorded week: every level with its share and meter.
   { path: "/regtest/fees/score" },
