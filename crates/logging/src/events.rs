@@ -442,6 +442,15 @@ pub struct NetworkRoundFailed {
 }
 event!(NetworkRoundFailed, "network_round_failed", Warn);
 
+/// The Tor client a round was to reach Tor services through did not answer, so the round left
+/// them untried. A fixed label, never the client's address.
+#[derive(Debug, Serialize)]
+pub struct NetworkTorUnavailable {
+    pub network: &'static str,
+    pub error: &'static str,
+}
+event!(NetworkTorUnavailable, "network_tor_unavailable", Warn);
+
 /// The peer directory could not be refreshed. No upstream text is logged.
 #[derive(Debug, Serialize)]
 pub struct PeerSampleFailed {
@@ -2080,6 +2089,10 @@ mod tests {
                 network: n,
                 error: "no_seeds",
                 failures: 2,
+            }),
+            both(&NetworkTorUnavailable {
+                network: n,
+                error: "no_answer",
             }),
             both(&PeerSampleFailed {
                 network: n,

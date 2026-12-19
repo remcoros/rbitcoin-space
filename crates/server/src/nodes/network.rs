@@ -14,13 +14,14 @@ use engine::history::{HOUR, unix_now};
 use engine::peers::Versions;
 use engine::peers::rounds::{self, Failed, Families, Family};
 use engine::store::{Gate, Store};
-use logging::events::{NetworkRoundFailed, NetworkRoundFinished};
+use logging::events::{NetworkRoundFailed, NetworkRoundFinished, NetworkTorUnavailable};
 use node::rpc::{self, AddressBook, Reached, Rpc};
-use observer::{Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Transport};
+use observer::{Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Tor, Transport};
 use serde::Serialize;
-use tokio::net::UdpSocket;
-use tokio::sync::Notify;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::net::{UdpSocket, lookup_host};
+use tokio::sync::{Notify, Semaphore};
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::payload::Payload;
 use super::{ranked_versions, rpc_error, software, software_label};
@@ -39,6 +40,17 @@ const DIALS_PER_SECOND: u32 = 100;
 /// Endpoints one round will hear of: about three times what mainnet advertised in 2026.
 const MAX_CANDIDATES: usize = 1_000_000;
 const CONNECT: Duration = Duration::from_secs(5);
+/// Tor services visited at once, where there is a Tor client. One C Tor client carries this many
+/// on one core; past it the client falls behind and services time out that would have answered
+/// (docs/OBSERVER.md).
+const ONION: usize = 48;
+/// The same limit over every network's round, since they all go through the one client and
+/// start together: with a limit each, four networks would ask it for four times what it carries.
+static TOR: Semaphore = Semaphore::const_new(ONION);
+/// Addresses of the Tor client's name that a round asks. A name has one or two.
+const PROXY_ADDRESSES: usize = 8;
+/// How long Tor has to find a service and meet it: several relays' time, not one connection's.
+const TOR_CONNECT: Duration = Duration::from_secs(30);
 /// How long the node has to answer with its address book, where a round starts from it.
 const BOOK: Duration = Duration::from_secs(10);
 /// Rows of each ranking a round keeps. The rest are summed into one.
@@ -96,7 +108,9 @@ async fn schedule(ctx: &NetworkContext, store: &Store, chain: Chain) {
             // Asked after the wait, not before it: a round whose counts the store would refuse
             // is an hour of connections for nothing.
             match store.gate() {
-                Gate::Open => round(store, chain, node.as_ref()).await.map(Outcome::Kept),
+                Gate::Open => round(ctx, store, chain, node.as_ref())
+                    .await
+                    .map(Outcome::Kept),
                 Gate::Refused => Ok(Outcome::Refused),
                 Gate::Held | Gate::Waiting => Ok(Outcome::Waiting),
             }
@@ -310,7 +324,12 @@ fn dialable(book: AddressBook) -> Vec<Seed> {
         .collect()
 }
 
-async fn round(store: &Store, chain: Chain, node: Option<&Rpc>) -> Result<Kept, &'static str> {
+async fn round(
+    ctx: &NetworkContext,
+    store: &Store,
+    chain: Chain,
+    node: Option<&Rpc>,
+) -> Result<Kept, &'static str> {
     let seeds = seeds(&chain, node).await?;
     if seeds.is_empty() {
         return Err("no_seeds");
@@ -324,10 +343,26 @@ async fn round(store: &Store, chain: Chain, node: Option<&Rpc>) -> Result<Kept, 
         Some(to) if routed(to).await => IPV6,
         _ => 0,
     };
+    // Tor services are dialled only through a Tor client that answers now. One that is down
+    // leaves the family unmeasured for this round, as a missing route leaves IPv6.
+    let tor = match &ctx.config.crawl_tor {
+        Some(proxy) => match tor(proxy).await {
+            Ok(tor) => Some(tor),
+            Err(error) => {
+                logging::emit(&NetworkTorUnavailable {
+                    network: ctx.config.network.name(),
+                    error,
+                });
+                None
+            }
+        },
+        None => None,
+    };
     let dial = Arc::new(Tcp {
         connect: CONNECT,
         ipv4: IPV4,
         ipv6,
+        tor,
     });
     let limits = Limits {
         max_candidates: MAX_CANDIDATES,
@@ -339,6 +374,15 @@ async fn round(store: &Store, chain: Chain, node: Option<&Rpc>) -> Result<Kept, 
     let (started, began) = (unix_now(), Instant::now());
     let found = observer::crawl(chain, seeds, dial, &limits).await;
     let seconds = began.elapsed().as_secs();
+    // A client that answered at the start and was gone for most of the visits: the family's
+    // count says more of the client than of the network, and the operator is told.
+    let onion = found.family(observer::Family::OnionV3);
+    if onion.measured && onion.failed.local.saturating_mul(2) > onion.tried {
+        logging::emit(&NetworkTorUnavailable {
+            network: ctx.config.network.name(),
+            error: "lost",
+        });
+    }
     // Tens of thousands of user agents to read: off the async workers. The sightings, the only
     // place a round's addresses are, are dropped there.
     let round = tokio::task::spawn_blocking(move || counts(started, seconds, &found))
@@ -357,6 +401,41 @@ async fn round(store: &Store, chain: Chain, node: Option<&Rpc>) -> Result<Kept, 
     };
     rounds::record(store, round).await.map_err(|e| e.label())?;
     Ok(kept)
+}
+
+/// The operator's Tor client at `proxy`, if it answers. The name is looked up each round: beside
+/// the server in a compose file, the client's address is whatever the last restart gave it.
+async fn tor(proxy: &str) -> Result<Tor, &'static str> {
+    let Ok(Ok(found)) = timeout(CONNECT, lookup_host(proxy)).await else {
+        return Err("resolve");
+    };
+    let found: Vec<SocketAddr> = found.collect();
+    if found.is_empty() {
+        return Err("resolve");
+    }
+    answering(found).await.ok_or("no_answer")
+}
+
+/// The first of the client's addresses to answer as a Tor client. A name can resolve to an IPv6
+/// and an IPv4 address where the client listens on one, so they are asked together: each has
+/// the whole of `Tor::READY`, and one that stays silent costs the others nothing.
+async fn answering(addresses: Vec<SocketAddr>) -> Option<Tor> {
+    let mut asked = JoinSet::new();
+    for proxy in addresses.into_iter().take(PROXY_ADDRESSES) {
+        let tor = Tor {
+            proxy,
+            slots: ONION,
+            connect: TOR_CONNECT,
+            shared: Some(&TOR),
+        };
+        asked.spawn(async move { tor.ready().await.then_some(tor) });
+    }
+    while let Some(answer) = asked.join_next().await {
+        if let Ok(Some(tor)) = answer {
+            return Some(tor);
+        }
+    }
+    None
 }
 
 /// Whether this host has a route to `to`, asked of its routing table: connecting a UDP socket
@@ -523,6 +602,73 @@ mod tests {
         assert_eq!(report["latest"]["started"], 7);
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn tor_services_get_slots_only_from_a_tor_client_that_answers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        // A SOCKS port that takes requests without a password, as a Tor client's does.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = listener.local_addr().unwrap();
+        let client = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0u8; 3];
+            stream.read_exact(&mut hello).await.unwrap();
+            stream.write_all(&[5, 0]).await.unwrap();
+            hello
+        });
+        let found = tor(&proxy.to_string()).await.unwrap();
+        assert_eq!((found.proxy, found.slots), (proxy, ONION));
+        // Every network's round is handed the one limit.
+        assert!(found.shared.is_some_and(|limit| std::ptr::eq(limit, &TOR)));
+        assert_eq!(client.await.unwrap(), [5, 1, 0]);
+
+        // The listener is gone: nothing answers at its port now.
+        assert_eq!(tor(&proxy.to_string()).await.err(), Some("no_answer"));
+
+        // Something that is not SOCKS, such as a web server, is not a Tor client.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
+        });
+        assert_eq!(tor(&other.to_string()).await.err(), Some("no_answer"));
+
+        // A name with two addresses where the client listens at the second: it is found there.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0u8; 3];
+            stream.read_exact(&mut hello).await.unwrap();
+            stream.write_all(&[5, 0]).await.unwrap();
+        });
+        let found = answering(vec![proxy, second]).await.unwrap();
+        assert_eq!(found.proxy, second);
+        assert_eq!(answering(vec![proxy, other]).await.map(|t| t.proxy), None);
+
+        // A first address that takes the connection and says nothing does not use up the time
+        // of the second: the client is found there at once, not when the first is given up.
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mute = silent.local_addr().unwrap();
+        let held = tokio::spawn(async move {
+            let _held = silent.accept().await;
+            std::future::pending::<()>().await;
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let second = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut hello = [0u8; 3];
+            stream.read_exact(&mut hello).await.unwrap();
+            stream.write_all(&[5, 0]).await.unwrap();
+        });
+        let found = timeout(Duration::from_secs(5), answering(vec![mute, second])).await;
+        assert_eq!(found.unwrap().map(|t| t.proxy), Some(second));
+        held.abort();
     }
 
     #[test]

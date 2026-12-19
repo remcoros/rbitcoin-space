@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Semaphore;
 use tokio::task::{Id, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
 
@@ -181,7 +182,7 @@ pub async fn crawl<D: Dial>(
     let mut open: HashMap<Id, Family> = HashMap::new();
     let mut turn = 0;
     loop {
-        let next = frontier.ready(&open, turn);
+        let next = frontier.ready(&open, turn, &[false; Family::ALL.len()]);
         if next.is_none() && visits.is_empty() {
             break;
         }
@@ -215,13 +216,34 @@ pub async fn crawl<D: Dial>(
                 }
             }
             _ = pace.tick(), if next.is_some() => {
-                let Some(waiting) = next.and_then(|family| frontier.take(family)) else {
+                // A family whose limit is shared with other crawls needs a place there too. With
+                // none free its endpoints stay where they are, uncounted and undialled, and the
+                // tick goes to the next family with one waiting: a limit another crawl has filled
+                // must not cost this one's other families their dials.
+                let mut full = [false; Family::ALL.len()];
+                let taken = loop {
+                    let Some(family) = frontier.ready(&open, turn, &full) else {
+                        break None;
+                    };
+                    let place = match dial.shared(family).map(Semaphore::try_acquire) {
+                        Some(Ok(place)) => Some(place),
+                        Some(Err(_)) => {
+                            if let Some(full) = full.get_mut(family.index()) {
+                                *full = true;
+                            }
+                            continue;
+                        }
+                        None => None,
+                    };
+                    break frontier.take(family).map(|waiting| (waiting, place));
+                };
+                let Some((waiting, place)) = taken else {
                     continue;
                 };
+                // The turn passes only at a tick: a pass of the loop that joins a finished
+                // visit must not cost a family its place.
+                turn = waiting.endpoint.family().index() + 1;
                 let Waiting { endpoint, seeded, transport, first, mut budget } = waiting;
-                // The turn passes only when a dial is made: a pass of the loop that joins a
-                // finished visit must not cost a family its place.
-                turn = endpoint.family().index() + 1;
                 // An endpoint is tried once, however many connections that takes.
                 if let (None, Some(count)) = (first, round.families.get_mut(endpoint.family().index())) {
                     count.tried += 1;
@@ -229,6 +251,8 @@ pub async fn crawl<D: Dial>(
                 let (dial, timing) = (Arc::clone(&dial), limits.timing);
                 let user_agent = limits.user_agent.clone();
                 let handle = visits.spawn(async move {
+                    // Kept until the visit is over, connection and all.
+                    let _place = place;
                     let outcome = async {
                         let stream = dial.dial(endpoint).await?;
                         session::observe(stream, &chain, &user_agent, &timing, transport, &mut budget).await
@@ -409,7 +433,8 @@ impl Frontier {
         }
     }
 
-    /// Puts an endpoint back for its second connection, ahead of those not yet tried.
+    /// Puts an endpoint back at the front of its queue for its second connection, ahead of those
+    /// not yet tried.
     fn again(&mut self, waiting: Waiting) {
         if let Some(queue) = self.queues.get_mut(waiting.endpoint.family().index()) {
             queue.push_front(waiting);
@@ -417,8 +442,14 @@ impl Frontier {
     }
 
     /// A family with an endpoint waiting and a free slot, looking first at the one whose `turn`
-    /// it is. Families take turns, so one with a long queue does not use every dial.
-    fn ready(&self, open: &HashMap<Id, Family>, turn: usize) -> Option<Family> {
+    /// it is and past those marked `full`. Families take turns, so one with a long queue does
+    /// not use every dial.
+    fn ready(
+        &self,
+        open: &HashMap<Id, Family>,
+        turn: usize,
+        full: &[bool; Family::ALL.len()],
+    ) -> Option<Family> {
         for step in 0..Family::ALL.len() {
             let at = (turn + step) % Family::ALL.len();
             let (Some(&family), Some(queue), Some(&slots)) =
@@ -427,7 +458,7 @@ impl Frontier {
                 continue;
             };
             let busy = open.values().filter(|&&f| f == family).count();
-            if !queue.is_empty() && busy < slots {
+            if !queue.is_empty() && busy < slots && full.get(at) != Some(&true) {
                 return Some(family);
             }
         }

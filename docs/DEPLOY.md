@@ -509,7 +509,7 @@ A Tor container beside the server publishes the site as a v3 onion service. Tor 
 
 Without a proxy, `/api` and `/app` answers go out uncompressed except for [Bitcoin node reports](API.md#bitcoin-nodes) that use `deflate`. Pages and `/assets` are precompressed.
 
-**To bump Tor:** set `TOR_VERSION` in `deploy/tor/Dockerfile` to the version Alpine's pinned release ships (move the Alpine digest too if it needs a newer release) and merge. The release workflow publishes `ghcr.io/smolcars/rbitcoin-space-tor:<version>` once ([`CI.md`](CI.md#releases)); then set that tag and its digest in `compose.onion.yml` and run step 1's command. The address and the key stay the same.
+**To bump Tor:** set `TOR_VERSION` in `deploy/tor/Dockerfile` to the version Alpine's pinned release ships (move the Alpine digest too if it needs a newer release) and merge. The release workflow publishes `ghcr.io/smolcars/rbitcoin-space-tor:<version>` once ([`CI.md`](CI.md#releases)); then set that tag and its digest in `compose.onion.yml`, and in `compose.crawl.yml`, which runs the same image as the [observer's Tor client](#count-tor-nodes-too), and run step 1's command. The address and the key stay the same.
 
 ## Under mempool.space's frontend
 
@@ -888,6 +888,37 @@ Off unless `MAINNET_LIGHTNING_ENABLED=true` ([`CONFIG.md`](CONFIG.md#lightning))
 
 It keeps a 32-byte node key (created on first start, readable by the server's user only; it identifies the peer and holds no funds), its graph and saved answers (35 MB with 36,200 channels) in `/data/lightning/mainnet/`. Deleting that directory costs a fresh sync (273 s and 56 MB of gossip); deleting the SQLite file loses the record of closed channels ([`STORE.md`](STORE.md#ln_channels)). Plan for 250 to 330 MB more memory.
 
+#### Network observer
+
+Off unless `MAINNET_CRAWL_ENABLED=true` ([`CONFIG.md`](CONFIG.md#network-observer)). On, the server **connects out to strangers**: to each public address the network's nodes advertise, in rounds whose size and pace are fixed ([`OBSERVER.md`](OBSERVER.md#in-the-server)). Some hosting providers and networks treat that as scanning, so turn it on only where the traffic is acceptable. Nothing is published or listened on, and the compose file needs no change. What an outbound firewall blocks is counted as unreachable.
+
+#### Count Tor nodes too
+
+A round visits the network's Tor services only through a Tor client you run. Without one they are counted as known and not visited.
+
+1. In `.env`, beside the observer's switch: `CRAWL_TOR_PROXY=tor:9050`.
+
+2. Start the client with [`deploy/compose.crawl.yml`](../deploy/compose.crawl.yml):
+
+   ```sh
+   docker compose -f compose.yml -f compose.crawl.yml up -d
+   ```
+
+   With the tunnel, the proxy or the onion service, put this file's `-f` after theirs, here and in every later command. It runs the image of the [onion service](#as-a-tor-onion-service) as a client, in a container of its own: a round's load stays off the Tor that serves the site, and this one holds no key. Its SOCKS port is published nowhere, takes no password, and carries connections to Tor services only (`OnionTrafficOnly`). The compose network can reach it, and so can any process on the Docker host.
+
+3. Check after the next round. The first starts a minute after the server does; with a round already stored, the next starts six hours after that one did.
+
+   ```sh
+   curl -s http://127.0.0.1:8080/app/nodes/public | jq '.latest.families.onion | {measured, reached, local: .failed.local}'   # true, more than 0, 0
+   docker compose -f compose.yml -f compose.crawl.yml logs server | grep network_tor_unavailable   # nothing
+   ```
+
+   Behind the tunnel or a proxy in a container the server's port is not published: ask the site's own address, `https://explorer.example.com/app/nodes/public`.
+
+The client is C Tor, with one setting of its own for this load. That setting, what a mainnet round costs the client, and how many services the server visits at once are [measured](OBSERVER.md#through-tor). Tor logs a warning for each advertised key that is no valid service's, without the name; they are peers' inventions and not a fault.
+
+A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
+
 #### Add a network
 
 The compose file runs one node. For a second, add a node service with its own name and volumes, and give the server that network's six variables. For signet beside mainnet, in `compose.yml`:
@@ -945,6 +976,7 @@ From [`SECURITY.md`](SECURITY.md), for the operator:
 - [ ] `.env`, `server.env` and `rpc.cookie` are readable by their owners only, and the password is long and random.
 - [ ] Behind a tunnel: `cloudflared/credentials.json` is mode `400`, owned by 65532, and nowhere else but your backups; `cert.pem` is not on the server.
 - [ ] As an onion service: `172.30.111.3` is not in `TRUSTED_PROXIES`, and the key backup is owner-only and offline.
+- [ ] With a Tor client for the observer: its SOCKS port is published nowhere, and `CRAWL_TOR_PROXY` names that client and nothing else.
 - [ ] The limits are at their defaults or raised for a stated reason; none is switched off (none can be).
 - [ ] `BROADCAST_ENABLED=false` if you do not want the site to relay transactions.
 - [ ] The image is pinned to a version, and you watch the releases for security fixes.

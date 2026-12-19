@@ -57,13 +57,13 @@ Peers choose what they advertise, so each address is a stranger asking us to con
 
 | Bound | Value |
 |---|---|
-| Where a connection may go | A public IPv4 or IPv6 address, or a Tor v3 service. Private, loopback, link-local, shared (`100.64.0.0/10`), documentation, 6to4, Teredo and multicast ranges are refused, and so is an IPv4 address wrapped in IPv6 that fails the IPv4 test. Only an `Endpoint` can be dialled, and one cannot be built for a refused address |
+| Where a connection may go | A public IPv4 or IPv6 address, or a Tor v3 service through the operator's Tor client ([families](#families)). Private, loopback, link-local, shared (`100.64.0.0/10`), documentation, 6to4, Teredo and multicast ranges are refused, and so is an IPv4 address wrapped in IPv6 that fails the IPv4 test. Only an `Endpoint` can be dialled, and one cannot be built for a refused address |
 | Which ports | 1024 and above on an IP address: lower ports belong to well-known services. Any but zero on a Tor service, whose ports are its own |
 | Visits to one endpoint | One a round, of at most two connections ([two transports](#two-transports)) |
 | Ports of one address | 8 a round (`MAX_PORTS`) beside the chain's default port, so a peer cannot point us at every port of someone else's machine, nor hide a node behind ports named first |
 | Addresses taken from one peer | 2,000 (`MAX_LEARNED`): a full answer is 1,000 |
 | Endpoints heard of in a round | `Limits::max_candidates`. Past it new addresses are dropped and the round reports `truncated` |
-| Connections open at once | `Dial::slots`, for each family on its own |
+| Connections open at once | `Dial::slots`, for each family on its own. A family can also have a limit it shares with other crawls (`Dial::shared`): a visit takes its place there before it is counted or opened, and a crawl with no place waits its turn without holding up its other families |
 | New connections a second | `Limits::dials_per_second`, second connections included |
 | Bytes read from one endpoint | 4 MiB a round over its connections, and 1 MiB a message |
 | Time | `Timing` bounds each part of a visit, our own writes included, so a peer that stops reading cannot hold one open. `Limits::round` bounds the whole round |
@@ -72,7 +72,11 @@ A message we have no use for is read and dropped unparsed and unchecked. In one 
 
 ## Families
 
-IPv4 and IPv6 are dialled over plain TCP (`Tcp`). A host with no IPv6 route gives IPv6 no slots, and the family is reported as unmeasured rather than as thousands of failures. Tor v3 addresses are learned and counted as known; no dialer reaches them yet. I2P, CJDNS and Tor v2 addresses are counted as `unsupported` and not kept.
+IPv4 and IPv6 are dialled over plain TCP (`Tcp`). A host with no IPv6 route gives IPv6 no slots, and the family is reported as unmeasured rather than as thousands of failures. I2P, CJDNS and Tor v2 addresses are counted as `unsupported` and not kept.
+
+Tor v3 services are dialled through a Tor client's SOCKS port (`Tor`), where the operator runs one. A peer advertises a service as its 32-byte key. We write the service's name from the key ourselves (`src/onion.rs`: the key, a two-byte SHA3-256 checksum and the version, in base32) and ask the client for that name and port, so nothing a peer wrote is sent to the client as text. An IP address is never sent through the client, and a Tor service is never dialled without it. With no client the family has no slots: its addresses are learned and counted as known, and it is reported as unmeasured.
+
+What the client says of a service is counted like a TCP connection's end, whether it says it in SOCKS's own codes, as C Tor does, or in Tor's codes for services, as Arti does. No such service, nothing on that port, a failed introduction or rendezvous, or a key that is no valid service's, which a peer is free to advertise, is `unreachable`. Tor giving up the wait is a connect timeout, and so is our own limit running out (`Tor::connect`), which is longer than TCP's because Tor finds a service and meets it over several relays. A client that is gone, busy past that limit, or answers with something that is not a whole SOCKS reply is our own trouble and is `local`, as a full socket table is. The stream the client hands back is the service's own: both transports and every bound above apply to it unchanged.
 
 ## In the server
 
@@ -82,9 +86,9 @@ With [`{NET}_CRAWL_ENABLED=true`](CONFIG.md#network-observer) the server runs ro
 |---|---|
 | When | The first round a minute after start, then one every six hours, counted from the start of the last round kept. A restart does not bring a round forward, rounds missed while the server was down are not made up, and no round starts while the store is not accepting writes ([`STORE.md`](STORE.md#chain)) |
 | Seeds | What the chain's DNS seeds answer at the start of each round. Testnet 5 has none, so its rounds start from the configured node's address book instead: one `getnodeaddresses` a round, of which only the addresses a round may dial are taken. No address is kept from one round to the next |
-| Connections | 512 open at once to IPv4 and 256 to IPv6, 100 new ones a second over both, 5 s to open one |
+| Connections | 512 open at once to IPv4 and 256 to IPv6, 100 new ones a second over every family, 5 s to open one |
 | IPv6 | Dialled only when the host's routing table has a route to an IPv6 seed. Otherwise the family is kept as unmeasured |
-| Tor | Counted as known, not dialled |
+| Tor | With [`CRAWL_TOR_PROXY`](CONFIG.md#network-observer) set, 48 services at once through that Tor client, over every network's round together since they share the client, and 30 s to reach one. Each round first looks the client's name up (5 s) and asks whether it is there, at each address the name resolves to, the first eight at most (15 s in all): one that does not answer leaves the family unmeasured for that round and is logged as [`network_tor_unavailable`](LOGGING.md). A round in which more than half of the Tor visits failed on our side, after a client that answered at the start, is logged the same way (`lost`); the round is kept as it is, with those visits under our own failures. Without the setting, counted as known and not dialled |
 | Round | At most 1,000,000 endpoints heard of and two hours. A round cut off by time is kept and marked incomplete |
 | Our name | `/rbitcoin.space:<version>/` as the user agent, so a node's operator can tell who called |
 
@@ -94,7 +98,7 @@ A round that reached nothing is not kept, since it measured this host's connecti
 
 ## Tests
 
-The crate's tests open no socket. `tests/lab.rs` builds a private network in memory whose peers speak through rust-bitcoin's message types, a second implementation of the protocol, and checks that a round finds exactly the listeners in it: every node from one seed, each once however often it is advertised, and none of a node of another chain, a web server, a mute listener, one that hangs up or one that never acknowledges. Its V2 peers answer through the `bip324` crate's responder, with random bytes and a decoy before their first packet: a node that accepts only V2 is reached on the second connection, an advertised transport is tried first, and a key exchange that never ends is given up. `src/wire.rs` checks our messages against rust-bitcoin's encoding in both directions, and that no truncated or altered message panics.
+The crate's tests open no socket: the SOCKS exchange with a Tor client is checked over an in-memory pipe, and the service names against published ones and Python's SHA3-256. `tests/lab.rs` builds a private network in memory whose peers speak through rust-bitcoin's message types, a second implementation of the protocol, and checks that a round finds exactly the listeners in it: every node from one seed, each once however often it is advertised, and none of a node of another chain, a web server, a mute listener, one that hangs up or one that never acknowledges. Its V2 peers answer through the `bip324` crate's responder, with random bytes and a decoy before their first packet: a node that accepts only V2 is reached on the second connection, an advertised transport is tried first, and a key exchange that never ends is given up. `src/wire.rs` checks our messages against rust-bitcoin's encoding in both directions, and that no truncated or altered message panics.
 
 ## A round against a real network
 
@@ -104,6 +108,12 @@ cargo run --release -p observer --example crawl -- mainnet 25 256 60   # minutes
 ```
 
 It prints totals only: no address is printed or kept. It connects out from the machine it runs on to every public IPv4 endpoint the chain's peers advertise, so run it where that traffic is acceptable.
+
+With a Tor client running, name its SOCKS port and the round visits Tor services through it too:
+
+```sh
+TOR_PROXY=127.0.0.1:9050 cargo run --release -p observer --example crawl -- signet
+```
 
 ## Measured
 
@@ -128,3 +138,27 @@ Most advertised addresses are stale: one in thirty answered on mainnet. That is 
 Speaking both transports reaches nodes that V1 alone counts as closed. On signet an rbitcoin node, which accepts only V2, and two bridges appeared, and the closed count fell from 8 to 5. On mainnet six rbitcoin nodes appeared and the closed count fell from 694 to 672. The rounds ran minutes to hours apart, so their totals differ by more than the transport. Four in five of the nodes reached on mainnet were spoken to over V2. These figures were not compared with another observer's.
 
 Testnet 5 is small. A round in the server on the same day started from the 85 addresses in its node's address book, heard of 129 IPv4 endpoints and reached 12 of them in 7 seconds, all over V2: ten Bitcoin Core 32.1.0, one 32.99.0 and one rbitcoin.
+
+### Through Tor
+
+On 2026-12-19, from the same connection, through C Tor 0.4.9.17 in a container beside the round.
+
+Signet, in the server: a round of 47 s knew of 113 Tor services, tried them all and reached 38. 69 were unreachable, 6 timed out and none failed on our side. With IPv4's 155 the round reached 193.
+
+On mainnet the Tor client is the limit, and a round that asks too much of it counts the client and not the network. C Tor does this work on one thread. Ten-minute stretches of a mainnet round, each with a client of its own:
+
+| Client, services at once | Visits | Reached | Timed out | The client's CPU, of one core |
+|---|---|---|---|---|
+| C Tor, 32 | 1,921 | 76.3% | 0.8% | 33 to 42% |
+| C Tor, 48 | 2,607 | 75.3% | 0.6% | 63 to 100% |
+| C Tor, 64 | 2,424 | 74.5% | 2.1% | 100% |
+| C Tor with `MaxCircuitDirtiness 60`, 64 | 3,892 | 73.5% | 0.7% | 62 to 80% |
+| C Tor with `MaxCircuitDirtiness 60`, 96 | 4,374 | 74.2% | 1.6% | 85 to 100% |
+| Arti 2.5.1, 64 | 4,612 | 65.4% | 0.5% | 14 to 19%, over several threads |
+| Arti 2.5.1, 128 | 8,472 | 69.4% | 0.6% | 33 to 42%, over several threads |
+
+C Tor's load grows with the circuits it holds open. By default it keeps a circuit for reuse until ten minutes after its last use, and a round never comes back to a service. With that limit at one minute (`MaxCircuitDirtiness 60`, which [`compose.crawl.yml`](../deploy/compose.crawl.yml) sets) it retires them sooner and carries about twice the visits. Past its one core it falls behind: services that would have answered time out, and it visits fewer in the same time, not more. Hence 48 at once in the server.
+
+Arti carries several times the visits with CPU to spare, and answers in Tor's own codes, which the dialer reads. It found fewer of the same services, though: of the first 2,500 connections asked for, 76% opened through Arti in each of two runs, against 81% and 82% through C Tor. Its memory grew by about 65 MB a minute at 128 at once, to 666 MB after ten minutes. So the compose file runs C Tor.
+
+A whole mainnet round at 48 at once, run from the example through C Tor with `MaxCircuitDirtiness 60`, ended complete after 4,447 s: 74 minutes of the two hours a round may take. It knew of 19,936 Tor services, tried them all and reached 12,428. 6,566 were unreachable, 580 closed the connection, 294 timed out, 68 were silent and none failed on our side. That is three in five over a whole round, against three in four in the ten-minute stretches above. With IPv4's 7,343 of 228,328 the round reached 19,771 endpoints, 16,478 of them over V2. The Tor client used 28 to 79% of its one core, read every five minutes, and its memory rose from 142 MB to 577 MB, levelling off in the last ten minutes. It kept that memory once the round was over: 554 MB three quarters of an hour later, with nothing asked of it.

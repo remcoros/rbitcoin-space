@@ -151,6 +151,9 @@ pub struct NetworkConfig {
     pub observers: Vec<RpcEndpoint>,
     /// Count the network's reachable nodes by connecting to them (`{NET}_CRAWL_ENABLED`).
     pub crawl: bool,
+    /// The Tor client a round reaches Tor services through, as `host:port` of its SOCKS port
+    /// (`CRAWL_TOR_PROXY`, one for every network). Unset, Tor services are known and not tried.
+    pub crawl_tor: Option<String>,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
@@ -514,9 +517,19 @@ impl Config {
             },
         };
 
+        // One Tor client for every network's rounds, checked even where no network is set.
+        let crawl_tor = match var("CRAWL_TOR_PROXY") {
+            None => None,
+            Some(proxy) => match host_port(&proxy) {
+                Some((_, Some(_))) => Some(proxy),
+                _ => return Err("CRAWL_TOR_PROXY must be host:port".into()),
+            },
+        };
+
         let mut networks = Vec::new();
         for network in Network::ALL {
-            if let Some(n) = network_config(network, &var)? {
+            if let Some(mut n) = network_config(network, &var)? {
+                n.crawl_tor.clone_from(&crawl_tor);
                 if n.lightning.is_some() && data_dir.is_none() {
                     return Err(format!(
                         "{}_LIGHTNING_ENABLED needs DATA_DIR: the peer keeps its graph and history there",
@@ -1136,6 +1149,8 @@ fn network_config(
         observatory,
         observers,
         crawl,
+        // One setting for every network, which the caller fills in.
+        crawl_tor: None,
         lightning,
         bark,
         arkade,
@@ -1412,6 +1427,39 @@ mod tests {
             .collect();
         let testnet5: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert!(parse(&testnet5).unwrap().networks[0].crawl);
+    }
+
+    #[test]
+    fn the_tor_client_for_the_crawl_is_one_address_and_port() {
+        let mut v = signet();
+        assert_eq!(parse(&v).unwrap().networks[0].crawl_tor, None);
+        for proxy in ["tor:9050", "127.0.0.1:9050", "[::1]:9050"] {
+            v.push(("CRAWL_TOR_PROXY", proxy));
+            assert_eq!(
+                parse(&v).unwrap().networks[0].crawl_tor.as_deref(),
+                Some(proxy)
+            );
+            v.pop();
+        }
+        for bad in [
+            "tor",
+            "tor:",
+            "tor:0",
+            "tor:99999",
+            "socks5://tor:9050",
+            "tor:9050/x",
+        ] {
+            v.push(("CRAWL_TOR_PROXY", bad));
+            let error = parse(&v).unwrap_err();
+            assert!(
+                error.contains("CRAWL_TOR_PROXY must be host:port"),
+                "{bad}: {error}"
+            );
+            v.pop();
+        }
+        // It is one setting for the server, so it is checked with no network set too.
+        let error = parse(&[("CRAWL_TOR_PROXY", "tor")]).unwrap_err();
+        assert!(error.contains("CRAWL_TOR_PROXY must be host:port"));
     }
 
     #[test]

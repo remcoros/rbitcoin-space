@@ -32,6 +32,7 @@ mod chain;
 mod crawl;
 mod dial;
 mod endpoint;
+mod onion;
 mod seeds;
 mod session;
 mod transport;
@@ -39,7 +40,7 @@ mod wire;
 
 pub use chain::Chain;
 pub use crawl::{Ended, Failures, FamilyCount, Limits, MAX_PORTS, Round, Sighting, crawl};
-pub use dial::{Dial, Tcp};
+pub use dial::{Dial, Tcp, Tor};
 pub use endpoint::{Endpoint, Family, Host, MIN_PORT};
 pub use seeds::resolve;
 pub use session::{MAX_LEARNED, Timing};

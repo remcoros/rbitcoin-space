@@ -11,7 +11,8 @@ publish.workspace = true
 # Only its double SHA-256, for a message's checksum. The lab's peers also speak with its message
 # types, so our own encoding and decoding are checked against a second implementation.
 bitcoin.workspace = true
-tokio = { workspace = true, features = ["rt", "time"] }
+# `sync` for the limit a family's visits can share across crawls.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 bip324 = { version = "0.11.1", default-features = false }
 getrandom = "0.2.17"
 
