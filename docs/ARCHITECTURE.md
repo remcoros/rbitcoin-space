@@ -30,6 +30,7 @@ rbitcoin.space is a sidecar: one Rust server beside a stock rbitcoin node, a sta
 | `ln` | `crates/ln` | The gossip-only LDK peer and Lightning graph tracking |
 | `arkade` | `crates/arkade` | A typed client for an Arkade server's public indexer, over HTTPS: the bounded lookup behind the Arkade VTXO page |
 | `bark` | `crates/bark` | Bark VTXOs: the Bark server's `GetVtxo` call over HTTP/2 and TLS, our own decoder of its wire format, and the exit chain rebuilt and checked ([`ARK.md`](ARK.md)) |
+| `observer` | `crates/observer` | A bounded crawl of the Bitcoin nodes the network advertises: the handshake, address discovery and the count of reachable endpoints ([`OBSERVER.md`](OBSERVER.md)). Not yet used by the server |
 | `card` | `crates/card` | Link preview cards: a transaction's or block's figures drawn as a PNG from a typed value, with no I/O, clock or node, in the site's font ([`FRONTEND.md`](FRONTEND.md#link-previews)) |
 | `logging` | `crates/logging` | Typed log events, their catalogue and the non-blocking writer ([`LOGGING.md`](LOGGING.md)). Only the server emits; libraries report through values |
 | `lint` | `crates/lint` | Checks on the workspace's own source that clippy cannot express, run as its tests: none of it ships ([`CI.md`](CI.md#rules-for-tests)) |
