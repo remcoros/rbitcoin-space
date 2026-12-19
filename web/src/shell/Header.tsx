@@ -15,24 +15,31 @@ const NAV = [
   { href: "/blocks", label: "Blocks", match: (p: string) => /^\/blocks?(\/|$)/.test(p) },
   { href: "/mempool", label: "Mempool", match: (p: string) => /^\/(mempool|rbf)(\/|$)/.test(p) },
   { href: "/mining", label: "Mining", match: (p: string) => /^\/mining(\/|$)/.test(p) },
-  { href: "/nodes", label: "Nodes", match: (p: string) => p === "/nodes" },
+  // One of the two shows: the public network's count where the server keeps one, else its own node.
+  { href: "/nodes/public", label: "Nodes", match: (p: string) => /^\/nodes(\/public)?$/.test(p) },
+  { href: "/nodes", label: "Nodes", match: (p: string) => /^\/nodes(\/public)?$/.test(p) },
   { href: "/lightning", label: "Lightning", match: (p: string) => /^\/lightning(\/|$)/.test(p) },
   { href: "/ark", label: "Ark", match: (p: string) => /^\/ark(\/|$)/.test(p) },
 ];
 
 /**
  * The tabs a network offers: Lightning only where its operator switched it on, Ark only where it
- * has an implementation. Both lists come from the server; while it has not answered, neither shows.
+ * has an implementation, Nodes where the server publishes its node's peers or counts the public
+ * network. The lists come from the server; while it has not answered, none of the three shows.
+ * Nodes opens the public network's count where there is one, and the local node's pages elsewhere.
  */
 export function tabs(
   network: Network,
   lightning: readonly Network[] | undefined,
   ark: Partial<Record<Network, string[]>> | undefined,
   nodes?: readonly Network[],
+  crawl?: readonly Network[],
 ) {
+  const counted = crawl?.includes(network) === true;
   return NAV.filter(
     (item) =>
-      (item.href !== "/nodes" || nodes?.includes(network) === true) &&
+      (item.href !== "/nodes/public" || counted) &&
+      (item.href !== "/nodes" || (!counted && nodes?.includes(network) === true)) &&
       (item.href !== "/lightning" || (lightning?.includes(network) ?? false)) &&
       (item.href !== "/ark" || (ark?.[network]?.length ?? 0) > 0),
   );
@@ -45,12 +52,20 @@ export function Header(props: {
   /** The networks with Lightning switched on, from the server. */
   lightning: Accessor<readonly Network[] | undefined>;
   nodes: Accessor<readonly Network[] | undefined>;
+  /** The networks whose public nodes the server counts. */
+  crawl: Accessor<readonly Network[] | undefined>;
 }) {
   const location = useLocation();
   const isRouting = useIsRouting();
   const page = () => stripNetwork(location.pathname);
   const nav = () =>
-    tabs(networkFromPath(location.pathname), props.lightning(), props.ark(), props.nodes());
+    tabs(
+      networkFromPath(location.pathname),
+      props.lightning(),
+      props.ark(),
+      props.nodes(),
+      props.crawl(),
+    );
   let search: HTMLInputElement | undefined;
   /** The search's text while it has focus: the palette opened from it starts there. */
   const typed = () =>

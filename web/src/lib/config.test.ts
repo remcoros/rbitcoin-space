@@ -12,6 +12,7 @@ describe("parseConfig", () => {
       lightning: [],
       nodes: [],
       observatory: [],
+      crawl: [],
       broadcast: false,
     });
   });
@@ -26,6 +27,7 @@ describe("parseConfig", () => {
       ark: {},
       nodes: [],
       observatory: [],
+      crawl: [],
       lightning: [],
       broadcast: false,
     });
@@ -58,6 +60,14 @@ describe("parseConfig", () => {
       parseConfig({ networks, observatory: ["signet", "liquid", 1] })?.observatory,
     ).toStrictEqual(networks);
     expect(parseConfig({ networks, observatory: true })?.observatory).toStrictEqual([]);
+  });
+
+  it("keeps only known networks for the public network's count", () => {
+    const networks = ["signet"];
+    expect(parseConfig({ networks, crawl: ["signet", "liquid", 1] })?.crawl).toStrictEqual(
+      networks,
+    );
+    expect(parseConfig({ networks, crawl: true })?.crawl).toStrictEqual([]);
   });
 
   it("keeps the known networks with Lightning on", () => {

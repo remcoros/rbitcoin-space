@@ -15,6 +15,7 @@ import { useNetwork, usePageTitle } from "../../lib/page";
 import { loadConfig } from "../../lib/config";
 import { AddressBook } from "./AddressBook";
 import { endpointChange } from "./endpoints";
+import { Scope } from "./Scope";
 import "./NodesPage.css";
 
 const Geography = lazy(() => import("./Geography"));
@@ -155,9 +156,12 @@ function Observations(props: { network: Network }) {
                     : "Peers connected to this explorer’s node. Each connection counts once."}
           </p>
         </div>
-        <Show when={!reportView() && request.latest}>
-          {(data) => <p>Observed {formatUtc(data().summary.time)}</p>}
-        </Show>
+        <div class="nodes__aside">
+          <Scope network={props.network} current="local" />
+          <Show when={!reportView() && request.latest}>
+            {(data) => <p>Observed {formatUtc(data().summary.time)}</p>}
+          </Show>
+        </div>
       </header>
       <Show
         when={offersBook() || reportView() || request.latest?.summary.observation !== undefined}

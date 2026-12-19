@@ -121,6 +121,89 @@ export async function stubGeography(page: Page) {
   );
 }
 
+/** A public network report of three rounds: IPv6 dialled in the first alone, the second cut off. */
+export async function stubPublic(page: Page) {
+  const interval = 21_600;
+  const started = Math.floor(Date.now() / 1000) - 3600;
+  const none = {
+    unreachable: 0,
+    connect_timeout: 0,
+    closed: 0,
+    silent: 0,
+    wrong_network: 0,
+    malformed: 0,
+    local: 0,
+  };
+  const idle = { measured: false, tried: 0, reached: 0, unfinished: 0, failed: none };
+  const round = { seconds: 2912, complete: true, reached: 8412, v2: 6124, onion: null };
+  // Both node pages listed as on, so the switch between them is drawn and swept too.
+  await page.route(/\/app\/config$/, async (route) => {
+    const response = await route.fetch();
+    const config = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: { ...config, nodes: ["regtest"], crawl: ["regtest"] },
+    });
+  });
+  await page.route("**/regtest/app/nodes/public", (route) =>
+    route.fulfill({
+      json: {
+        interval,
+        latest: {
+          ...round,
+          started,
+          truncated: false,
+          families: {
+            ipv4: {
+              measured: true,
+              known: 54_491,
+              tried: 54_491,
+              reached: 8412,
+              unfinished: 0,
+              failed: { ...none, connect_timeout: 42_302, unreachable: 3120, closed: 657 },
+            },
+            ipv6: { ...idle, known: 21_034 },
+            onion: { ...idle, known: 14_192 },
+          },
+          versions: {
+            software: {
+              "Bitcoin Core 31.1.0": 5210,
+              "Bitcoin Knots 29.2.0": 1616,
+              "btcd 0.25.0": 159,
+              "Remaining versions": 1427,
+            },
+            protocol: { "70016": 8412 },
+          },
+          geography: {
+            edition: "2026-12",
+            reached: {
+              countries: { US: 2308, DE: 1620, FR: 548, FI: 512, CA: 410, GB: 380 },
+              unknown_country: 2634,
+              networks: [{ asn: 64496, organization: "Example", count: 8412 }],
+              other_networks: 0,
+              unknown_network: 0,
+            },
+          },
+        },
+        rounds: [
+          { ...round, started: started - 2 * interval, reached: 10_150, ipv4: 8190, ipv6: 1960 },
+          {
+            ...round,
+            started: started - interval,
+            seconds: 7200,
+            complete: false,
+            reached: 5020,
+            v2: 3650,
+            ipv4: 5020,
+            ipv6: null,
+          },
+          { ...round, started, ipv4: 8412, ipv6: null },
+        ],
+      },
+    }),
+  );
+}
+
 const table = (page: Page) => page.getByRole("table").first();
 const outputs = (page: Page) => page.getByRole("list", { name: "Outputs" });
 const balance = (page: Page) => page.getByRole("button", { name: /^Copy the exact balance/ });
@@ -288,6 +371,9 @@ export const PAGES: SweptPage[] = [
     stub: stubAddressBook,
     ready: (p) => p.getByRole("slider"),
   },
+  // Regtest has no observer, so the public network's rounds are stubbed.
+  { path: "/regtest/nodes/public", stub: stubPublic, ready: (p) => p.getByRole("slider") },
+  { path: "/regtest/nodes/public?view=coverage", stub: stubPublic, ready: table },
   // Regtest's own answer, then mainnet's recorded week: every level with its share and meter.
   { path: "/regtest/fees/score" },
   {

@@ -306,6 +306,12 @@ impl Pages {
                     "The peers connected to this explorer's {on} node, their reported software and connections over time."
                 ),
             },
+            [_, Some("nodes"), Some("public"), None] if ctx.config.crawl => Head {
+                title: "Public Bitcoin nodes".into(),
+                description: format!(
+                    "The Bitcoin nodes on {on} that anyone can connect to, counted by connecting to each: how many answer, where they are, what they run and how they are reached."
+                ),
+            },
             [_, Some("lightning"), None, None] => Head {
                 title: "Lightning".into(),
                 description: format!(

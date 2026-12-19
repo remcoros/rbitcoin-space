@@ -9,6 +9,29 @@ describe("tabs", () => {
     expect(labels("mainnet", [], {}, ["signet"])).not.toContain("Nodes");
   });
 
+  it("opens the public network's count where the server keeps one, and its own node elsewhere", () => {
+    const nodes = (...args: Parameters<typeof tabs>) =>
+      tabs(...args)
+        .filter((t) => t.label === "Nodes")
+        .map((t) => t.href);
+    expect(nodes("signet", [], {}, ["signet"], ["signet"])).toStrictEqual(["/nodes/public"]);
+    expect(nodes("signet", [], {}, [], ["signet"])).toStrictEqual(["/nodes/public"]);
+    expect(nodes("signet", [], {}, ["signet"], ["mainnet"])).toStrictEqual(["/nodes"]);
+    expect(nodes("mainnet", [], {}, ["signet"], ["signet"])).toStrictEqual([]);
+  });
+
+  it("marks Nodes on the local node's pages and on the public network's", () => {
+    for (const tab of tabs("signet", [], {}, ["signet"], ["signet"]).filter(
+      (t) => t.label === "Nodes",
+    )) {
+      expect(["/nodes", "/nodes/public", "/blocks"].map((p) => tab.match(p))).toStrictEqual([
+        true,
+        true,
+        false,
+      ]);
+    }
+  });
+
   it("offers Lightning only on the networks the server has it on", () => {
     expect(labels("testnet4", ["mainnet", "signet"], {})).toStrictEqual([
       "Blocks",

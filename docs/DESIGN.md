@@ -663,6 +663,8 @@ On Coverage, version adoption pairs a ranked list with the selected group’s sh
 
 Geography places a shaded map beside the rankings, with the map first on phones. Five blue shades encode the share of all known or reached endpoints. Unobserved countries stay neutral. The selected country has an accent outline, a matching list highlight and a keyboard-accessible menu with its count and share. Each ranking bar scales to the leader. Changes are endpoint counts. The concentration chart uses a common 0–100% scale. The observation time, observer participation, unknown counts and DB-IP credit stay visible.
 
+The public network's page keeps the title and adds a control of two, Public network and Local node, at the title's far end where a network has both. The page it is on is the raised, accent-coloured half. Its Overview opens with the round's stamp in words (complete in the positive colour, cut off in the caution colour), then two panels: the count of reachable endpoints over one bar split by address family, and the shaded map with its three largest countries. IPv4 is `--series-1`, IPv6 `--series-2` and Tor `--ln-tor`, each named beside its swatch. A family that was not dialled has no segment and reads "Not measured" with its known count. The round's known and tried counts, and what the count means, sit at the foot of its panel. The map uses Geography's five shades and credits, is not a control, and lists every country in a table behind a disclosure. The chart's line stands over a cut axis, so a change of one percent shows, and a round cut off is a hollow diamond. Coverage splits one bar by how the visits ended: reached in `--series-1`, no handshake in `--series-3`, unfinished in `--series-2`.
+
 ### Lightning (not in the prototype)
 
 ```text

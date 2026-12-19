@@ -2,18 +2,8 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { formatUtc, groupDigits } from "../../lib/format";
 import { percent } from "./endpoints";
 import { byCountry, byNetwork, type Population, type GeographyReport } from "./distribution";
-import world from "./world.json";
+import { band, GRATICULE, legend, outlines, shapes } from "./world";
 
-const shapes: Record<string, string> = world;
-const outlines = Object.entries(shapes);
-const legend = ["None", "<0.5%", "0.5–2%", "2–5%", "5–10%", "10%+"];
-function band(share: number) {
-  if (share === 0) return 0;
-  if (share < 0.5) return 1;
-  if (share < 2) return 2;
-  if (share < 5) return 3;
-  return share < 10 ? 4 : 5;
-}
 function change(count: number, previous: number | undefined) {
   if (previous === undefined) return "—";
   return (count > previous ? "+" : "") + groupDigits(count - previous);
@@ -89,10 +79,7 @@ export function Atlas(props: {
           aria-hidden="true"
           onPointerLeave={() => setHover(undefined)}
         >
-          <path
-            class="geo__grid"
-            d="M40 155H960M20 215H980M5 272H995M25 332H975M65 390H935M500 38V436M419 40Q409 252 418 424M580 40Q591 252 582 424M350 40Q319 252 341 424M650 40Q681 252 659 424M272 40Q229 252 264 424M728 40Q771 252 736 424M200 40Q119 252 186 424M800 40Q881 252 814 424M128 40Q25 252 108 424M872 40Q975 252 892 424"
-          />
+          <path class="geo__grid" d={GRATICULE} />
           <For each={outlines}>
             {([code, path]) => {
               const count = () => current().countries[code] ?? 0;

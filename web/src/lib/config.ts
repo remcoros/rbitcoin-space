@@ -12,6 +12,8 @@ export interface AppConfig {
   lightning: Network[];
   nodes: Network[];
   observatory?: Network[];
+  /** The networks whose public nodes this server counts (`{NET}_CRAWL_ENABLED`). */
+  crawl?: Network[];
   /** Whether the server sends transactions (`BROADCAST_ENABLED`); the broadcast page needs it. */
   broadcast: boolean;
 }
@@ -40,6 +42,7 @@ export function parseConfig(body: unknown): AppConfig | null {
   const nodes = "nodes" in body && Array.isArray(body.nodes) ? body.nodes : [];
   const observatory =
     "observatory" in body && Array.isArray(body.observatory) ? body.observatory : [];
+  const crawl = "crawl" in body && Array.isArray(body.crawl) ? body.crawl : [];
   const broadcast = "broadcast" in body && body.broadcast === true;
   return {
     networks: known(networks),
@@ -48,6 +51,7 @@ export function parseConfig(body: unknown): AppConfig | null {
     lightning: known(lightning),
     nodes: known(nodes),
     observatory: known(observatory),
+    crawl: known(crawl),
     broadcast,
   };
 }
