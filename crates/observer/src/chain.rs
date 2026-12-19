@@ -8,7 +8,8 @@ pub struct Chain {
     pub magic: [u8; 4],
     pub default_port: u16,
     /// Hosts whose DNS answers are nodes of this chain. Each is only a starting point: a round
-    /// learns the rest from the peers themselves.
+    /// learns the rest from the peers themselves. Empty where the chain has none, and a round
+    /// starts from what its caller brings.
     pub dns_seeds: &'static [&'static str],
 }
 
@@ -45,5 +46,12 @@ impl Chain {
             "seed.testnet4.bitcoin.sprovoost.nl",
             "seed.testnet4.wiz.biz",
         ],
+    };
+    /// Testnet 5 (BIP 95). Nobody runs a DNS seed for it yet.
+    pub const TESTNET5: Chain = Chain {
+        name: "testnet5",
+        magic: *b"FIVE",
+        default_port: 18353,
+        dns_seeds: &[],
     };
 }

@@ -52,7 +52,7 @@ impl Geography {
         let (country, asn) = DATABASES.as_ref()?;
         Some(Self {
             edition: EDITION.trim().into(),
-            known: distribution(book.0.iter(), country, asn),
+            known: distribution(book.0.keys(), country, asn),
             reached: distribution(reached, country, asn),
         })
     }
@@ -168,7 +168,13 @@ mod tests {
             socket("fd00::1"),
             socket("::ffff:10.1.2.3"),
         ];
-        let book = AddressBook(public.into_iter().chain(private).collect());
+        let book = AddressBook(
+            public
+                .into_iter()
+                .chain(private)
+                .map(|socket| (socket, false))
+                .collect(),
+        );
         let data = Geography::measure(&book, public.iter()).unwrap();
         assert_eq!(data.known.unknown_country as usize, private.len());
         assert_eq!(data.known.unknown_network as usize, private.len());
@@ -197,7 +203,7 @@ mod tests {
                 .map(|i| {
                     // Spread the lookup keys across unrelated IPv4 ranges.
                     let ip = std::net::Ipv4Addr::from(i.wrapping_mul(2_654_435_761));
-                    SocketAddr::new(ip.into(), port)
+                    (SocketAddr::new(ip.into(), port), false)
                 })
                 .collect(),
         );

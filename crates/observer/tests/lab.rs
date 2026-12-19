@@ -604,7 +604,8 @@ async fn run(lab: Lab, seeds: &[Endpoint]) -> (Round, Arc<Lab>) {
 
 async fn run_with(lab: Lab, seeds: &[Endpoint], limits: Limits) -> (Round, Arc<Lab>) {
     let lab = Arc::new(lab);
-    let round = crawl(CHAIN, seeds.iter().copied(), Arc::clone(&lab), &limits).await;
+    let seeds = seeds.iter().map(|&seed| (seed, Transport::V1));
+    let round = crawl(CHAIN, seeds, Arc::clone(&lab), &limits).await;
     (round, lab)
 }
 
@@ -1066,6 +1067,39 @@ async fn the_advertised_transport_is_tried_first() {
     assert_eq!((transport(v4(4)), dials(&lab, v4(4))), (Transport::V1, 1));
     let count = round.family(Family::Ipv4);
     assert_eq!((count.tried, count.reached), (4, 4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_seed_is_first_tried_on_the_transport_it_came_with() {
+    let lab = Arc::new(Lab::new([
+        (v4(1), speaking(Speaks::Both, &[])),
+        (v4(2), speaking(Speaks::V2, &[])),
+        // Named as speaking V2 by a source that was wrong.
+        (v4(3), speaking(Speaks::V1, &[])),
+        (v4(4), speaking(Speaks::Both, &[])),
+    ]));
+    let seeds = [
+        (v4(1), Transport::V2),
+        (v4(2), Transport::V2),
+        (v4(3), Transport::V2),
+        (v4(4), Transport::V1),
+    ];
+    let round = crawl(CHAIN, seeds, Arc::clone(&lab), &limits()).await;
+
+    assert_eq!(reached(&round), [v4(1), v4(2), v4(3), v4(4)].into());
+    let transport = |e| {
+        round
+            .reached
+            .iter()
+            .find(|s| s.endpoint == e)
+            .unwrap()
+            .transport
+    };
+    assert_eq!((transport(v4(1)), dials(&lab, v4(1))), (Transport::V2, 1));
+    assert_eq!((transport(v4(2)), dials(&lab, v4(2))), (Transport::V2, 1));
+    assert_eq!((transport(v4(3)), dials(&lab, v4(3))), (Transport::V1, 2));
+    assert_eq!((transport(v4(4)), dials(&lab, v4(4))), (Transport::V1, 1));
+    assert!(round.reached.iter().all(|s| s.seeded));
 }
 
 #[tokio::test(start_paused = true)]

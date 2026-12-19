@@ -1,7 +1,7 @@
 //! Rounds of the network observer (docs/OBSERVER.md): the count of Bitcoin nodes anyone can
 //! connect to, taken by going to them. Only counts are kept. No address a round hears of or
 //! reaches is written to disk or to the log, and none outlives its round in memory.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -15,14 +15,15 @@ use engine::peers::Versions;
 use engine::peers::rounds::{self, Failed, Families, Family};
 use engine::store::{Gate, Store};
 use logging::events::{NetworkRoundFailed, NetworkRoundFinished};
-use observer::{Chain, Ended, FamilyCount, Limits, Tcp, Timing, Transport};
+use node::rpc::{self, AddressBook, Rpc};
+use observer::{Chain, Ended, Endpoint, FamilyCount, Limits, Tcp, Timing, Transport};
 use serde::Serialize;
 use tokio::net::UdpSocket;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::payload::Payload;
-use super::{ranked_versions, software, software_label};
+use super::{ranked_versions, rpc_error, software, software_label};
 use crate::{ApiError, NetworkContext};
 
 /// From one round's start to the next. A mainnet round takes about forty minutes.
@@ -38,6 +39,8 @@ const DIALS_PER_SECOND: u32 = 100;
 /// Endpoints one round will hear of: about three times what mainnet advertised in 2026.
 const MAX_CANDIDATES: usize = 1_000_000;
 const CONNECT: Duration = Duration::from_secs(5);
+/// How long the node has to answer with its address book, where a round starts from it.
+const BOOK: Duration = Duration::from_secs(10);
 /// Rows of each ranking a round keeps. The rest are summed into one.
 const SOFTWARE: usize = 24;
 const PROTOCOLS: usize = 8;
@@ -62,6 +65,29 @@ pub(crate) async fn run(ctx: Arc<NetworkContext>) {
 async fn schedule(ctx: &NetworkContext, store: &Store, chain: Chain) {
     let network = ctx.config.network.name();
     let mut failures = 0u32;
+    // A chain nobody runs a DNS seed for starts each round from what the configured node has
+    // heard of: one read of its address book, on a connection of its own.
+    let node = if chain.dns_seeds.is_empty() {
+        let to = &ctx.config.rpc;
+        let limits = rpc::Limits {
+            timeout: BOOK,
+            max_response_bytes: 4 << 20,
+            max_concurrent: 1,
+        };
+        match Rpc::with_limits(&to.host, to.port, &to.user, to.password.expose(), limits) {
+            Ok(node) => Some(node),
+            Err(_) => {
+                logging::emit(&NetworkRoundFailed {
+                    network,
+                    error: "rpc_config",
+                    failures: 1,
+                });
+                return;
+            }
+        }
+    } else {
+        None
+    };
     sleep(WARM_UP).await;
     loop {
         let kept = async {
@@ -70,7 +96,7 @@ async fn schedule(ctx: &NetworkContext, store: &Store, chain: Chain) {
             // Asked after the wait, not before it: a round whose counts the store would refuse
             // is an hour of connections for nothing.
             match store.gate() {
-                Gate::Open => round(store, chain).await.map(Outcome::Kept),
+                Gate::Open => round(store, chain, node.as_ref()).await.map(Outcome::Kept),
                 Gate::Refused => Ok(Outcome::Refused),
                 Gate::Held | Gate::Waiting => Ok(Outcome::Waiting),
             }
@@ -249,8 +275,43 @@ struct Kept {
     v2: u32,
 }
 
-async fn round(store: &Store, chain: Chain) -> Result<Kept, &'static str> {
-    let seeds = observer::resolve(&chain).await;
+/// A place to start and the transport to try there first.
+type Seed = (Endpoint, Transport);
+
+/// Where a round starts: what the chain's DNS seeds answer, or the address book of `node`.
+async fn seeds(chain: &Chain, node: Option<&Rpc>) -> Result<Vec<Seed>, &'static str> {
+    match node {
+        // DNS says nothing of what an address speaks.
+        None => Ok(observer::resolve(chain)
+            .await
+            .into_iter()
+            .map(|seed| (seed, Transport::V1))
+            .collect()),
+        Some(node) => node.address_book().await.map(dialable).map_err(rpc_error),
+    }
+}
+
+/// A node's book is what strangers advertised to it: only what a round may dial is taken, and
+/// the rest of it is dropped here. The transport is the one the advertisement names, as for an
+/// address a round hears from a peer.
+fn dialable(book: AddressBook) -> Vec<Seed> {
+    // An IPv4 address and its IPv4-mapped form are one endpoint, V2 if either was advertised so.
+    // In no order: a round takes few ports of one address, and must not take the same ones each
+    // time.
+    let mut seeds = HashMap::new();
+    for (socket, v2) in book.into_endpoints() {
+        if let Some(endpoint) = Endpoint::from_socket(socket) {
+            *seeds.entry(endpoint).or_default() |= v2;
+        }
+    }
+    seeds
+        .into_iter()
+        .map(|(endpoint, v2)| (endpoint, if v2 { Transport::V2 } else { Transport::V1 }))
+        .collect()
+}
+
+async fn round(store: &Store, chain: Chain, node: Option<&Rpc>) -> Result<Kept, &'static str> {
+    let seeds = seeds(&chain, node).await?;
     if seeds.is_empty() {
         return Err("no_seeds");
     }
@@ -258,7 +319,7 @@ async fn round(store: &Store, chain: Chain) -> Result<Kept, &'static str> {
     // as unmeasured, not as a hundred thousand failures.
     let ipv6 = seeds
         .iter()
-        .find_map(|seed| seed.socket().filter(SocketAddr::is_ipv6));
+        .find_map(|(seed, _)| seed.socket().filter(SocketAddr::is_ipv6));
     let ipv6 = match ipv6 {
         Some(to) if routed(to).await => IPV6,
         _ => 0,
@@ -454,6 +515,35 @@ mod tests {
         assert_eq!(report["latest"]["started"], 7);
         store.close().await;
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_may_be_dialled_is_taken_from_a_node_s_book() {
+        let rows = serde_json::json!([
+            {"network": "ipv4", "address": "8.8.8.8", "port": 18353, "services": 2057},
+            {"network": "ipv6", "address": "2001:4860:4860::8888", "port": 18353, "services": 9},
+            {"network": "ipv4", "address": "9.9.9.9", "port": 18353},
+            {"network": "ipv4", "address": "1.1.1.1", "port": 18353, "services": 9},
+            {"network": "ipv6", "address": "::ffff:1.1.1.1", "port": 18353, "services": 2057},
+            {"network": "ipv4", "address": "8.8.4.4", "port": 443},
+            {"network": "ipv4", "address": "192.168.1.9", "port": 18353},
+            {"network": "ipv4", "address": "127.0.0.1", "port": 18353},
+            {"network": "ipv6", "address": "fd00::1", "port": 18353},
+            {"network": "onion", "address": "hidden", "port": 18353},
+        ]);
+        let book = serde_json::from_str::<AddressBook>(&rows.to_string()).unwrap();
+        let mut taken = dialable(book);
+        taken.sort_unstable_by_key(|(endpoint, _)| *endpoint);
+        let public = |ip: &str| Endpoint::from_ip(ip.parse().unwrap(), 18353).unwrap();
+        let mut expected = [
+            (public("8.8.8.8"), Transport::V2),
+            (public("2001:4860:4860::8888"), Transport::V1),
+            (public("9.9.9.9"), Transport::V1),
+            // Named twice, once in each form: one endpoint, and V2 because one of them said so.
+            (public("1.1.1.1"), Transport::V2),
+        ];
+        expected.sort_unstable_by_key(|(endpoint, _)| *endpoint);
+        assert_eq!(taken, expected);
     }
 
     fn found() -> observer::Round {

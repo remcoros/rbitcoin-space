@@ -6,7 +6,7 @@
 
 A node's own peers are a few dozen of the network's listeners, so no amount of watching them counts the network ([`STORE.md`](STORE.md#address_book_counts)). A round goes to the listeners instead:
 
-1. It starts from seeds: what the chain's DNS seeds answer (`resolve`), or endpoints a caller kept from an earlier round.
+1. It starts from seeds: what the chain's DNS seeds answer (`resolve`), or endpoints its caller brings. Testnet 5 has no DNS seeds, so a round of it always starts from the second.
 2. It opens a connection to each endpoint and completes the ordinary Bitcoin handshake: our `version`, the peer's `version`, both `verack`s. It speaks either transport ([below](#two-transports)).
 3. It asks for the addresses the peer knows (`getaddr`, as every node asks its peers), reads the answer and closes the connection.
 4. Every address it has not heard before joins the queue. The round ends when the queue is empty or its time is up.
@@ -17,7 +17,7 @@ It sends no transaction or block and asks for none, relays nothing, and keeps no
 
 Bitcoin nodes speak the legacy transport in the clear (V1), the encrypted one of BIP 324 (V2), or both. Most accept both; rbitcoin accepts only V2, and older nodes only V1. A round that spoke one would not see the other's nodes, so it speaks both:
 
-- An endpoint is first tried on the transport its advertisement names: V2 when the address came with the service bit that says so (`P2P_V2`, bit 11), V1 otherwise and for seeds.
+- An endpoint is first tried on the transport its advertisement names: V2 when the address came with the service bit that says so (`P2P_V2`, bit 11), V1 otherwise. A seed from DNS comes with no such bit and is tried on V1 first; one from a node's address book comes with the bit that node heard.
 - When the connection opens and the handshake then fails in a way the wrong transport explains, the endpoint is tried once more on the other, over a new connection. From V1 that is a peer that hangs up. From V2 it is one that hangs up, answers with something that is not a key exchange, or says nothing.
 - An endpoint that does not accept the connection is not tried again. No endpoint gets more than two connections in a round, and it is counted once: as reached on the transport that worked, or as one failure. Of two failures the V1 one is kept, because only V1 can tell a node of another chain from a closed door.
 
@@ -76,12 +76,12 @@ IPv4 and IPv6 are dialled over plain TCP (`Tcp`). A host with no IPv6 route give
 
 ## In the server
 
-With [`{NET}_CRAWL_ENABLED=true`](CONFIG.md#network-observer) the server runs rounds for that network (`crates/server/src/nodes/network.rs`), on mainnet, signet or testnet4. It is off by default.
+With [`{NET}_CRAWL_ENABLED=true`](CONFIG.md#network-observer) the server runs rounds for that network (`crates/server/src/nodes/network.rs`), on any network but regtest. It is off by default.
 
 | | |
 |---|---|
 | When | The first round a minute after start, then one every six hours, counted from the start of the last round kept. A restart does not bring a round forward, rounds missed while the server was down are not made up, and no round starts while the store is not accepting writes ([`STORE.md`](STORE.md#chain)) |
-| Seeds | What the chain's DNS seeds answer at the start of each round. No address is kept from one round to the next |
+| Seeds | What the chain's DNS seeds answer at the start of each round. Testnet 5 has none, so its rounds start from the configured node's address book instead: one `getnodeaddresses` a round, of which only the addresses a round may dial are taken. No address is kept from one round to the next |
 | Connections | 512 open at once to IPv4 and 256 to IPv6, 100 new ones a second over both, 5 s to open one |
 | IPv6 | Dialled only when the host's routing table has a route to an IPv6 seed. Otherwise the family is kept as unmeasured |
 | Tor | Counted as known, not dialled |
@@ -126,3 +126,5 @@ On 2026-12-18, from one home connection with no IPv6 route, so IPv4 only. Every 
 Most advertised addresses are stale: one in thirty answered on mainnet. That is the cost of a round, and why its time and its dials are bounded rather than its list filtered: an address is not known to be dead until it is tried.
 
 Speaking both transports reaches nodes that V1 alone counts as closed. On signet an rbitcoin node, which accepts only V2, and two bridges appeared, and the closed count fell from 8 to 5. On mainnet six rbitcoin nodes appeared and the closed count fell from 694 to 672. The rounds ran minutes to hours apart, so their totals differ by more than the transport. Four in five of the nodes reached on mainnet were spoken to over V2. These figures were not compared with another observer's.
+
+Testnet 5 is small. A round in the server on the same day started from the 85 addresses in its node's address book, heard of 129 IPv4 endpoints and reached 12 of them in 7 seconds, all over V2: ten Bitcoin Core 32.1.0, one 32.99.0 and one rbitcoin.

@@ -56,6 +56,7 @@ async fn main() {
         ipv6: 0,
     });
     let started = std::time::Instant::now();
+    let seeds = seeds.into_iter().map(|seed| (seed, Transport::V1));
     let round = crawl(chain, seeds, dial, &limits).await;
 
     println!(

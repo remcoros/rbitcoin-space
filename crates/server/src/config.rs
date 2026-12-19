@@ -43,7 +43,8 @@ impl Network {
             Self::Mainnet => Some(observer::Chain::MAINNET),
             Self::Signet => Some(observer::Chain::SIGNET),
             Self::Testnet4 => Some(observer::Chain::TESTNET4),
-            Self::Testnet5 | Self::Regtest => None,
+            Self::Testnet5 => Some(observer::Chain::TESTNET5),
+            Self::Regtest => None,
         }
     }
 
@@ -542,7 +543,7 @@ impl Config {
                 }
                 if n.crawl && network.chain().is_none() {
                     return Err(format!(
-                        "{}_CRAWL_ENABLED is for mainnet, signet and testnet4",
+                        "{}_CRAWL_ENABLED is for a public network, and regtest has none",
                         network.env_prefix()
                     ));
                 }
@@ -1403,8 +1404,14 @@ mod tests {
         assert!(
             parse(&regtest)
                 .unwrap_err()
-                .contains("REGTEST_CRAWL_ENABLED is for mainnet")
+                .contains("REGTEST_CRAWL_ENABLED is for a public network")
         );
+        let renamed: Vec<_> = v
+            .iter()
+            .map(|(key, value)| (key.replace("SIGNET_", "TESTNET5_"), *value))
+            .collect();
+        let testnet5: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert!(parse(&testnet5).unwrap().networks[0].crawl);
     }
 
     #[test]

@@ -142,16 +142,19 @@ impl Round {
 
 /// Visits `seeds`, then every endpoint a reached peer advertises, each once, until none is left
 /// or the round's time is up. Dropping the future abandons the round and closes what is open.
+///
+/// A seed comes with the transport to try first: V2 when whoever named it says it speaks that,
+/// V1 when nothing is known of it. The other is still tried when the first is refused.
 pub async fn crawl<D: Dial>(
     chain: Chain,
-    seeds: impl IntoIterator<Item = Endpoint>,
+    seeds: impl IntoIterator<Item = (Endpoint, Transport)>,
     dial: Arc<D>,
     limits: &Limits,
 ) -> Round {
     let slots = Family::ALL.map(|family| dial.slots(family));
     let mut frontier = Frontier::new(limits.max_candidates, slots, chain.default_port);
-    for seed in seeds {
-        frontier.offer(seed, true, false);
+    for (seed, first) in seeds {
+        frontier.offer(seed, true, first == Transport::V2);
     }
     let mut round = Round {
         ended: Ended::Complete,
