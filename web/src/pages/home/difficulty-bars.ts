@@ -1,26 +1,22 @@
 // The difficulty panel's bars: the period's block intervals (docs/API.md "Difficulty adjustment"),
 // grouped so each bar is the average time between the blocks of a few in a row.
-import { PERIOD } from "../../lib/difficulty";
-
 /** `/app/difficulty/blocks`: `intervals[i]` is the seconds block `start + i` took, or null. */
 export interface DifficultyBlocks {
   start: number;
   intervals: (number | null)[];
 }
 
-export function isDifficultyBlocks(v: unknown): v is DifficultyBlocks {
+/** `period`: the blocks in the network's difficulty period, the most a reply can hold. */
+export function isDifficultyBlocks(v: unknown, period: number): v is DifficultyBlocks {
   if (typeof v !== "object" || v === null) return false;
   const d = v as Record<string, unknown>;
   return (
     typeof d["start"] === "number" &&
     Array.isArray(d["intervals"]) &&
-    d["intervals"].length <= PERIOD &&
+    d["intervals"].length <= period &&
     d["intervals"].every((s) => s === null || (typeof s === "number" && Number.isFinite(s)))
   );
 }
-
-/** The target spacing, seconds: a bar under it is faster than one block every ten minutes. */
-export const SPACING = 600;
 
 /** One bar: a group of the period's blocks. */
 export interface Bar {
@@ -31,11 +27,15 @@ export interface Bar {
 }
 
 /**
- * The period's `PERIOD / perBar` bars, oldest first: a group of blocks still to come has none
+ * The period's `period / perBar` bars, oldest first: a group of blocks still to come has none
  * mined. Timestamps need not rise, so an average can be under zero; the drawing floors it.
  */
-export function groupBars(intervals: readonly (number | null)[], perBar: number): Bar[] {
-  return Array.from({ length: Math.ceil(PERIOD / perBar) }, (_, i) => {
+export function groupBars(
+  intervals: readonly (number | null)[],
+  perBar: number,
+  period: number,
+): Bar[] {
+  return Array.from({ length: Math.ceil(period / perBar) }, (_, i) => {
     const group = intervals.slice(i * perBar, (i + 1) * perBar);
     const known = group.filter((s): s is number => s !== null);
     return {
@@ -45,37 +45,41 @@ export function groupBars(intervals: readonly (number | null)[], perBar: number)
   });
 }
 
-/** The top of the bars' scale, seconds: twice the target spacing, so ten minutes is half way up. */
-export const TOP = 2 * SPACING;
+/**
+ * The top of the bars' scale, seconds: twice `spacing`, the network's target time between blocks,
+ * so the target is half way up.
+ */
+export const top = (spacing: number): number => 2 * spacing;
 
 /** Whether a bar's average reaches past the scale, so it is drawn cut, with a mark. */
-export const offScale = (b: Bar): boolean => (b.average ?? 0) > TOP;
+export const offScale = (b: Bar, spacing: number): boolean => (b.average ?? 0) > top(spacing);
 
 /**
  * The bars past the scale in words, so they are never told by shape alone: `One group averaged
  * 60 min, off the scale.`; undefined when none is.
  */
-export function offScaleText(bars: readonly Bar[]): string | undefined {
-  const over = bars.filter((b) => offScale(b));
+export function offScaleText(bars: readonly Bar[], spacing: number): string | undefined {
+  const over = bars.filter((b) => offScale(b, spacing));
   if (over.length === 0) return undefined;
   let most = 0;
   for (const b of over) most = Math.max(most, b.average ?? 0);
   // Rounded to the minute it could read as the scale's own top: say it is past it.
   const minutes = Math.round(most / 60);
-  const longest = minutes * 60 <= TOP ? `just over ${TOP / 60} min` : `${minutes} min`;
+  const longest =
+    minutes * 60 <= top(spacing) ? `just over ${top(spacing) / 60} min` : `${minutes} min`;
   return over.length === 1
     ? `One group averaged ${longest}, off the scale.`
     : `${over.length} groups off the scale, the longest averaging ${longest}.`;
 }
 
 /** The bars in words, for a screen reader: `52 bars so far, 30 faster than 10 minutes`. */
-export function barsSummary(bars: readonly Bar[], perBar: number): string {
+export function barsSummary(bars: readonly Bar[], perBar: number, spacing: number): string {
   const drawn = bars.filter((b) => b.average !== undefined);
-  const faster = drawn.filter((b) => (b.average ?? 0) < SPACING).length;
-  const off = offScaleText(bars);
+  const faster = drawn.filter((b) => (b.average ?? 0) < spacing).length;
+  const off = offScaleText(bars, spacing);
   return `Average time between blocks this period, ${perBar} blocks to a bar: ${drawn.length} ${
     drawn.length === 1 ? "bar" : "bars"
-  } so far, ${faster} faster than 10 minutes.${off ? ` ${off}` : ""}`;
+  } so far, ${faster} faster than ${spacing / 60} minutes.${off ? ` ${off}` : ""}`;
 }
 
 /** Block times as accepted: the tip hash they were stamped with. */

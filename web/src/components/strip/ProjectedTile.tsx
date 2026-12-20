@@ -5,7 +5,7 @@ import { type Layer, Strata, strataLayers, strataMark, strataSide } from "../Str
 import "../BlockBox.css";
 import { formatFeeRate, groupDigits } from "../../lib/format";
 import { Link } from "../Link";
-import { type Network, paths } from "../../lib/network";
+import { blockMinutes, type Network, paths } from "../../lib/network";
 import type { StripMark } from "./mark";
 import type { ProjectedTile as Tile } from "./projection";
 
@@ -48,7 +48,9 @@ const ORDINALS = ["Next block", "Second block", "Third block", "Fourth block"];
 export function projectedTitle(t: Pick<Tile, "slot" | "blocks">, network: Network): string {
   if (t.blocks > 1) return `+${groupDigits(t.blocks)} blocks`;
   if (t.slot === 0) return "Next block";
-  return network === "regtest" ? (ORDINALS[t.slot] ?? "Later") : `In ~${(t.slot + 1) * 10} min`;
+  return network === "regtest"
+    ? (ORDINALS[t.slot] ?? "Later")
+    : `In ~${(t.slot + 1) * blockMinutes(network)} min`;
 }
 
 /** What a screen reader hears for a tile. */
@@ -147,7 +149,11 @@ export function ProjectedTile(props: {
             </Show>
             <span class="strip-tile__foot">
               <span class="num">{groupDigits(tile().txs)} tx</span>
-              <span>{tile().slot === 0 && props.network !== "regtest" ? "~10 min" : ""}</span>
+              <span>
+                {tile().slot === 0 && props.network !== "regtest"
+                  ? `~${blockMinutes(props.network)} min`
+                  : ""}
+              </span>
             </span>
           </Link>
           <span class="strip-tile__pool" />

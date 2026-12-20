@@ -716,7 +716,7 @@ pub struct DifficultyBlockTimesRead {
     pub network: &'static str,
     /// The tip they were read for.
     pub height: u32,
-    /// Headers read, at most 2016.
+    /// Headers read, at most a difficulty period's: 2016, or 8064 on Shrincsnet.
     pub headers: u32,
     pub duration_ms: f64,
 }

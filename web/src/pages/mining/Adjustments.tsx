@@ -5,7 +5,7 @@ import { DataTable } from "../../components/DataTable";
 import { Link } from "../../components/Link";
 import { SectionHeader } from "../../components/SectionHeader";
 import { TimeAgo } from "../../components/Time";
-import { change, PERIOD, retargets } from "../../lib/difficulty";
+import { change, periodBlocks, retargets } from "../../lib/difficulty";
 import { groupDigits } from "../../lib/format";
 import { NETWORK_NAMES, type Network, paths } from "../../lib/network";
 import type { MiningData } from "./data";
@@ -38,7 +38,7 @@ export function Adjustments(props: { network: Network; past: MiningData<Adjustme
   return (
     <section class="mining-section" aria-labelledby="mining-adjustments-title">
       <SectionHeader title="Difficulty adjustments" id="mining-adjustments-title">
-        Every {groupDigits(PERIOD)} blocks
+        Every {groupDigits(periodBlocks(props.network))} blocks
       </SectionHeader>
       <Section
         what="the past adjustments"

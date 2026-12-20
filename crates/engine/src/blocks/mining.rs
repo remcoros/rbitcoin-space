@@ -5,7 +5,6 @@ use bitcoin::BlockHash;
 
 use super::Coinbase;
 use super::db::{get, int, read_hash};
-use crate::difficulty::INTERVAL;
 use crate::mining::pools::Pools;
 use crate::store::{Error, OptionalExtension, Read, Sql, Store, params};
 
@@ -213,16 +212,19 @@ pub struct Retarget {
 }
 
 /// Retargets at heights in `from..=to` whose previous period's first block is stored at or above
-/// `floor` too, oldest first. `floor` is the bottom of the history the caller answers from, so a
-/// retarget is never measured against a row below a gap.
+/// `floor` too, oldest first. `interval` is the network's blocks in a difficulty period
+/// ([`crate::difficulty::interval`]). `floor` is the bottom of the history the caller answers
+/// from, so a retarget is never measured against a row below a gap.
 pub async fn retargets(
     store: &Store,
+    interval: u32,
     floor: u32,
     from: u32,
     to: u32,
 ) -> Result<Vec<Retarget>, Error> {
-    let first = from.max(INTERVAL).div_ceil(INTERVAL) * INTERVAL;
-    let heights: Vec<u32> = (first..=to).step_by(INTERVAL as usize).collect();
+    let interval = interval.max(1);
+    let first = from.max(interval).div_ceil(interval) * interval;
+    let heights: Vec<u32> = (first..=to).step_by(interval as usize).collect();
     let heights = serde_json::to_string(&heights).unwrap_or_default();
     store
         .read(Read::Mining, move |sql| {
@@ -232,7 +234,7 @@ pub async fn retargets(
                  WHERE a.height IN (SELECT value FROM json_each(?1)) AND b.height >= ?3 \
                  ORDER BY a.height",
             )?;
-            let rows = stmt.query_map(params![heights, INTERVAL, floor], |r| {
+            let rows = stmt.query_map(params![heights, interval, floor], |r| {
                 Ok(Retarget {
                     height: get(r, 0)?,
                     time: get(r, 1)?,

@@ -6,7 +6,7 @@ import { useNow } from "../lib/clock";
 import {
   change,
   createAdjustment,
-  PERIOD,
+  periodBlocks,
   paceText,
   periodText,
   retargets,
@@ -73,9 +73,10 @@ function Adjustment(props: {
   const progress = () => Math.min(1, Math.max(0, (d()?.progressPercent ?? 0) / 100));
   const paceTitle = () => {
     const a = d();
-    return a ? paceText(a) : undefined;
+    return a ? paceText(a, props.network) : undefined;
   };
-  const pace = () => Math.min(1, Math.max(0, (d()?.expectedBlocks ?? 0) / PERIOD));
+  const pace = () =>
+    Math.min(1, Math.max(0, (d()?.expectedBlocks ?? 0) / periodBlocks(props.network)));
 
   return (
     <Show
@@ -101,10 +102,10 @@ function Adjustment(props: {
         )}
         <figcaption class="difficulty__caption">
           <span class="num difficulty__count">
-            <Show when={d()}>{(a) => <>{periodText(a())}</>}</Show>
+            <Show when={d()}>{(a) => <>{periodText(a(), props.network)}</>}</Show>
           </span>
           <span class="difficulty__pace-text">
-            <Show when={d()}>{(a) => <>{paceText(a())}</>}</Show>
+            <Show when={d()}>{(a) => <>{paceText(a(), props.network)}</>}</Show>
           </span>
         </figcaption>
       </figure>

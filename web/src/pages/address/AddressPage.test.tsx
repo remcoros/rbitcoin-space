@@ -665,7 +665,7 @@ describe("address page", () => {
     serve({ "/app/config": { networks: ["mainnet", "signet"], version: "0" } });
     const tb = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
     const el = open(`/address/${tb}`);
-    expect(text(el)).toContain("This is a Signet, Testnet4 or Testnet5 address");
+    expect(text(el)).toContain("This is a Signet, Testnet4, Testnet5 or Shrincsnet address");
     await until(() => expect(el.querySelector(".address-elsewhere a")).not.toBeNull());
     const links = [...el.querySelectorAll(".address-elsewhere a")];
     expect(links.map((a) => [text(a), a.getAttribute("href")])).toStrictEqual([
@@ -723,7 +723,9 @@ describe("address page", () => {
     it("points a test network address on mainnet to the networks that serve it", async () => {
       serve({ "/app/config": { networks: ["mainnet", "regtest"], version: "0" } });
       const el = open(`/address/${TSP}`);
-      expect(text(el)).toContain("This is a Signet, Testnet4, Testnet5 or Regtest address");
+      expect(text(el)).toContain(
+        "This is a Signet, Testnet4, Testnet5, Shrincsnet or Regtest address",
+      );
       await until(() => expect(el.querySelector(".address-elsewhere a")).not.toBeNull());
       expect(el.querySelector(".address-elsewhere a")?.getAttribute("href")).toBe(
         `/regtest/address/${TSP}`,

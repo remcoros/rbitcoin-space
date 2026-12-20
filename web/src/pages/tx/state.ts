@@ -5,7 +5,7 @@
 import type { TxStatus } from "../../lib/esplora";
 import { formatFeeRate, formatSize, groupDigits } from "../../lib/format";
 import type { LiveStatus } from "../../lib/live";
-import type { Network } from "../../lib/network";
+import { blockMinutes, type Network } from "../../lib/network";
 import {
   isTxid,
   linksOf,
@@ -230,16 +230,7 @@ export function announcement(before: Shown, after: Shown, child = false): string
   return after.kind === "gone" ? "No longer in the mempool." : undefined;
 }
 
-/** Average block interval in minutes; regtest has none (blocks come when someone mines one). */
-const INTERVAL_MIN: Record<Network, number | undefined> = {
-  mainnet: 10,
-  signet: 10,
-  testnet4: 10,
-  testnet5: 10,
-  regtest: undefined,
-};
-
-/** "40 minutes", "2 hours", "1 hour 10 minutes": whole blocks of ten minutes, so coarse already. */
+/** "40 minutes", "2 hours", "1 hour 10 minutes": whole blocks of the network's pace, so coarse already. */
 export function duration(minutes: number): string {
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
@@ -278,7 +269,8 @@ export function place(p: Position, network: Network): Place {
     p.aheadTxs === 0
       ? "Nothing is ahead of it: no waiting transaction would be mined before it."
       : `${txs} (${formatSize(p.aheadVsize)}) would be mined before it.`;
-  const interval = INTERVAL_MIN[network];
+  // Regtest has no pace: its blocks come when someone mines one.
+  const interval = network === "regtest" ? undefined : blockMinutes(network);
   let when: string;
   if (interval === undefined) {
     when = "Regtest has no block schedule: it confirms when someone mines a block.";

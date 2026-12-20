@@ -107,6 +107,9 @@
   .dec-net[data-net="testnet5"] {
     --dec-net: var(--network-testnet5);
   }
+  .dec-net[data-net="shrincsnet"] {
+    --dec-net: var(--network-shrincsnet);
+  }
   .dec-net[data-net="regtest"] {
     --dec-net: var(--network-regtest);
   }

@@ -53,8 +53,10 @@ describe("the estimate", () => {
   it("assumes ten minutes a block from now", () => {
     const h = nextHalving(978_484, 210_000);
     const now = Date.UTC(2026, 11, 2, 14, 50);
-    const at = h ? halvingAt(h, now) : Number.NaN;
+    const at = h ? halvingAt(h, now, "mainnet") : Number.NaN;
     expect(at - now).toBe(71_516 * 600_000);
+    // Shrincsnet's signet aims for a block every 150 seconds.
+    expect((h ? halvingAt(h, now, "shrincsnet") : Number.NaN) - now).toBe(71_516 * 150_000);
     expect(halvingDay(at)).toBe("12 Apr 2028");
     expect(untilFar(at, now)).toBe("in 1 year, 131 days");
   });

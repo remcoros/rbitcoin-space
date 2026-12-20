@@ -372,6 +372,7 @@ const WORDS: &[&str] = &[
     "Signet",
     "Testnet4",
     "Testnet5",
+    "Shrincsnet",
     "Regtest",
     "Transaction ",
     "Block ",
@@ -393,6 +394,19 @@ const WORDS: &[&str] = &[
     "UTC min Next Second Third Fourth Fifth Sixth Seventh Eighth Later",
     "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",
 ];
+
+#[test]
+fn a_projected_tile_counts_in_the_networks_block_time() {
+    let label = layout::projected_label;
+    assert_eq!(label(0, Network::Mainnet), "~10 min");
+    assert_eq!(label(2, Network::Signet), "~30 min");
+    // Shrincsnet's blocks aim for 150 seconds.
+    assert_eq!(label(0, Network::Shrincsnet), "~2.5 min");
+    assert_eq!(label(1, Network::Shrincsnet), "~5 min");
+    assert_eq!(label(2, Network::Shrincsnet), "~7.5 min");
+    assert_eq!(label(7, Network::Shrincsnet), "~20 min");
+    assert_eq!(label(0, Network::Regtest), "Next");
+}
 
 #[test]
 fn every_string_a_card_can_show_has_its_glyphs() {

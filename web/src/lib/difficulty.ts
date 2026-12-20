@@ -3,7 +3,7 @@
 import { type Accessor, createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { fetchStamped, withRetry } from "./api";
 import { formatUtc, groupDigits } from "./format";
-import type { Network } from "./network";
+import { blockMinutes, blockSeconds, type Network } from "./network";
 
 /** `/api/v1/difficulty-adjustment`, the fields this page reads. */
 export interface DifficultyAdjustment {
@@ -17,7 +17,11 @@ export interface DifficultyAdjustment {
   expectedBlocks: number;
 }
 
-export const PERIOD = 2016;
+/** The target time a difficulty period takes, in seconds: two weeks on every network. */
+const PERIOD_SECONDS = 14 * 24 * 60 * 60;
+
+/** Blocks in a difficulty period: two weeks of them at the network's pace, so 8 064 on Shrincsnet. */
+export const periodBlocks = (network: Network): number => PERIOD_SECONDS / blockSeconds(network);
 
 const KEYS = [
   "progressPercent",
@@ -72,21 +76,23 @@ export function until(at: number, now: number): string {
 export const retargetUtc = (ms: number): string => formatUtc(Math.floor(ms / 1000), false);
 
 /** Blocks mined in this period, from the reply: `1 795 of 2 016 blocks`. */
-export function periodText(d: DifficultyAdjustment): string {
-  const mined = Math.min(PERIOD, Math.max(0, PERIOD - d.remainingBlocks));
-  return `${groupDigits(mined)} of ${groupDigits(PERIOD)} blocks`;
+export function periodText(d: DifficultyAdjustment, network: Network): string {
+  const all = periodBlocks(network);
+  const mined = Math.min(all, Math.max(0, all - d.remainingBlocks));
+  return `${groupDigits(mined)} of ${groupDigits(all)} blocks`;
 }
 
-/** Where the period would be at one block every ten minutes, compared with where it is. */
-export function paceText(d: DifficultyAdjustment): string {
-  const mined = PERIOD - d.remainingBlocks;
+/** Where the period would be at the network's target pace, compared with where it is. */
+export function paceText(d: DifficultyAdjustment, network: Network): string {
+  const mined = periodBlocks(network) - d.remainingBlocks;
   const ahead = Math.round(mined - d.expectedBlocks);
-  if (ahead === 0) return "Blocks are arriving at the target pace of one every 10 minutes.";
+  const pace = `one every ${blockMinutes(network)} minutes`;
+  if (ahead === 0) return `Blocks are arriving at the target pace of ${pace}.`;
   const n = Math.abs(ahead);
   const blocks = `${groupDigits(n)} ${n === 1 ? "block" : "blocks"}`;
   return ahead > 0
-    ? `${blocks} ahead of one every 10 minutes, so blocks are coming faster than the target.`
-    : `${blocks} behind one every 10 minutes, so blocks are coming slower than the target.`;
+    ? `${blocks} ahead of ${pace}, so blocks are coming faster than the target.`
+    : `${blocks} behind ${pace}, so blocks are coming slower than the target.`;
 }
 
 /** The answer can trail a new tip by a moment; ask again this often, this many times. */

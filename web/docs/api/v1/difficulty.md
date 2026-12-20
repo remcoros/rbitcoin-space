@@ -2,11 +2,11 @@
 
 Where the chain stands in its difficulty period and what the next adjustment is expected to do, and what software answers these routes.
 
-Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1` and `/testnet5/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
+Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1`, `/testnet5/api/v1` and `/shrincsnet/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
 
 ## GET /api/v1/difficulty-adjustment
 
-Progress through the current 2016-block period and the expected change at the next adjustment. The period's blocks are read once per new block, and the fields that depend on the time, such as `estimatedRetargetDate` and `expectedBlocks`, are worked out again on each request.
+Progress through the current difficulty period and the expected change at the next adjustment. A period is 2016 blocks, and 8064 on Shrincsnet, whose blocks aim for 150 seconds, not 10 minutes. The period's blocks are read once per new block, and the fields that depend on the time, such as `estimatedRetargetDate` and `expectedBlocks`, are worked out again on each request.
 
 ```sh
 curl https://rbitcoin.space/api/v1/difficulty-adjustment
@@ -29,20 +29,20 @@ curl https://rbitcoin.space/api/v1/difficulty-adjustment
 }
 ```
 
-| Field                   | Means                                                                                                                                                            |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `progressPercent`       | Blocks mined after the period's first block, out of 2016, in percent                                                                                             |
-| `difficultyChange`      | The expected change at the next adjustment, in percent, if the rest of the period goes at its average pace so far. Exact once the tip is the period's last block |
-| `estimatedRetargetDate` | When the next period's first block is expected, Unix milliseconds: the wall clock now plus `remainingTime`                                                       |
-| `remainingBlocks`       | Blocks still to mine, up to and including the next period's first block                                                                                          |
-| `remainingTime`         | `remainingBlocks` times `timeAvg`, milliseconds                                                                                                                  |
-| `previousRetarget`      | The change at the adjustment that started this period, in percent                                                                                                |
-| `previousTime`          | The timestamp of this period's first block, Unix seconds                                                                                                         |
-| `nextRetargetHeight`    | The height of the next period's first block                                                                                                                      |
-| `timeAvg`               | The average time between this period's blocks so far, from their timestamps, in milliseconds. 600000 while the tip is the period's first block                   |
-| `adjustedTimeAvg`       | Always equal to `timeAvg`                                                                                                                                        |
-| `timeOffset`            | Always `0`                                                                                                                                                       |
-| `expectedBlocks`        | The blocks the period would have by now at one every 10 minutes                                                                                                  |
+| Field                   | Means                                                                                                                                                                                     |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `progressPercent`       | Blocks mined after the period's first block, out of the period's blocks, in percent                                                                                                       |
+| `difficultyChange`      | The expected change at the next adjustment, in percent, if the rest of the period goes at its average pace so far. Exact once the tip is the period's last block                          |
+| `estimatedRetargetDate` | When the next period's first block is expected, Unix milliseconds: the wall clock now plus `remainingTime`                                                                                |
+| `remainingBlocks`       | Blocks still to mine, up to and including the next period's first block                                                                                                                   |
+| `remainingTime`         | `remainingBlocks` times `timeAvg`, milliseconds                                                                                                                                           |
+| `previousRetarget`      | The change at the adjustment that started this period, in percent                                                                                                                         |
+| `previousTime`          | The timestamp of this period's first block, Unix seconds                                                                                                                                  |
+| `nextRetargetHeight`    | The height of the next period's first block                                                                                                                                               |
+| `timeAvg`               | The average time between this period's blocks so far, from their timestamps, in milliseconds. The target spacing (600000; 150000 on Shrincsnet) while the tip is the period's first block |
+| `adjustedTimeAvg`       | Always equal to `timeAvg`                                                                                                                                                                 |
+| `timeOffset`            | Always `0`                                                                                                                                                                                |
+| `expectedBlocks`        | The blocks the period would have by now at the target spacing: one every 10 minutes, or every 150 seconds on Shrincsnet                                                                   |
 
 The projection follows the consensus rule: the adjustment measures the time from the period's first block to its last, clamps it to between a quarter of and four times two weeks, and stops at the network's minimum difficulty. Because it measures block timestamps, the projected next difficulty counts the rest of the period from now, or from the tip's timestamp when that is later. `estimatedRetargetDate` is always counted from the wall clock now.
 
@@ -51,6 +51,7 @@ The projection follows the consensus rule: the adjustment measures the time from
 | Mainnet, signet | Nothing. Signet has its own, lower minimum difficulty                                                                                                                                                                                                                                                                  |
 | Testnet4        | BIP94: an adjustment scales the difficulty of the period's first block, because its last is often a minimum-difficulty block. `difficultyChange` and `previousRetarget` describe that real difficulty. Miners often stamp blocks up to two hours ahead, which is why the projection can start from the tip's timestamp |
 | Testnet 5       | As mainnet, with no minimum-difficulty blocks. Its minimum difficulty is about 1,048,561, its genesis block's                                                                                                                                                                                                          |
+| Shrincsnet      | A signet whose blocks aim for 150 seconds. The period is still two weeks, so it is 8064 blocks, and `timeAvg`, `expectedBlocks` and the expected change count against 150 seconds                                                                                                                                      |
 
 The answer carries the chain-tip headers naming the tip it was worked out on. `Age` gives its age in seconds when the server cannot confirm it is current; the last answer is still served. `Cache-Control: public, max-age=1`.
 

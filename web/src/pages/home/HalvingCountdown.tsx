@@ -10,11 +10,11 @@ import {
   nextHalving,
   untilFar,
 } from "../../lib/halving";
-import type { Network } from "../../lib/network";
+import { blockMinutes, type Network } from "../../lib/network";
 
 /**
  * The countdown to the next halving, from the strip's tip: how far through the interval the chain
- * is, the subsidy it brings, the blocks left and when, at one block every ten minutes from now. It
+ * is, the subsidy it brings, the blocks left and when, at the network's target pace from now. It
  * wears the difficulty adjustment's classes, so the two views read alike.
  */
 export function HalvingCountdown(props: {
@@ -34,7 +34,7 @@ export function HalvingCountdown(props: {
   };
   const at = () => {
     const a = h();
-    return a ? halvingAt(a, now() * 1000) : Number.NaN;
+    return a ? halvingAt(a, now() * 1000, props.network) : Number.NaN;
   };
 
   return (
@@ -106,7 +106,7 @@ export function HalvingCountdown(props: {
           </div>
           <div
             class="difficulty__stat"
-            title="The date assumes one block every ten minutes from now."
+            title={`The date assumes one block every ${blockMinutes(props.network)} minutes from now.`}
           >
             <dt class="difficulty__label">Expected</dt>
             <dd class="difficulty__value">

@@ -30,6 +30,10 @@ pub struct BlockchainInfo {
     pub pruned: bool,
     /// The last height rbitcoin has pruned, absent until it drops data.
     pub pruneheight: Option<u32>,
+    /// A signet's block-signing challenge, in hex; absent on every other chain. It tells a
+    /// custom signet from the default one, which share the chain name `signet`.
+    #[serde(default)]
+    pub signet_challenge: Option<String>,
 }
 
 /// `getblockheader` with `verbose = true`.

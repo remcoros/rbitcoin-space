@@ -2,7 +2,14 @@
 // All of it is under the site's base path (`lib/site.ts`), which these helpers add and take off.
 import { BASE_PATH, stripBase, underBase } from "./site";
 
-export const NETWORKS = ["mainnet", "signet", "testnet4", "testnet5", "regtest"] as const;
+export const NETWORKS = [
+  "mainnet",
+  "signet",
+  "testnet4",
+  "testnet5",
+  "shrincsnet",
+  "regtest",
+] as const;
 export type Network = (typeof NETWORKS)[number];
 
 export const NETWORK_NAMES: Record<Network, string> = {
@@ -10,11 +17,22 @@ export const NETWORK_NAMES: Record<Network, string> = {
   signet: "Signet",
   testnet4: "Testnet4",
   testnet5: "Testnet5",
+  shrincsnet: "Shrincsnet",
   regtest: "Regtest",
 };
 
-/** Whether a Lightning peer can run here: LDK, which runs it, has no Testnet 5. */
-export const hasLightning = (network: Network): boolean => network !== "testnet5";
+/**
+ * Whether a Lightning peer can run here. LDK, which runs it, has no Testnet 5; Shrincsnet shares
+ * signet's genesis block, so the gossip a peer there would hear is signet's.
+ */
+export const hasLightning = (network: Network): boolean =>
+  network !== "testnet5" && network !== "shrincsnet";
+
+/** Seconds between blocks the network aims for: Shrincsnet's signet sets 150, the others keep 600. */
+export const blockSeconds = (network: Network): number => (network === "shrincsnet" ? 150 : 600);
+
+/** The same in minutes, for a sentence: 10, or 2.5 on Shrincsnet. */
+export const blockMinutes = (network: Network): number => blockSeconds(network) / 60;
 
 export function isNetwork(value: unknown): value is Network {
   return typeof value === "string" && (NETWORKS as readonly string[]).includes(value);

@@ -2,7 +2,7 @@
 
 Live data without polling: new blocks, mempool statistics and fees, the projected blocks, replacements, and one transaction's or a few addresses' activity as it happens. It speaks mempool.space's socket protocol, so a client written for it mostly works unchanged; the differences that matter are at the end.
 
-The socket is `wss://rbitcoin.space/api/v1/ws` on mainnet, and `wss://rbitcoin.space/signet/api/v1/ws`, `wss://rbitcoin.space/testnet4/api/v1/ws` and `wss://rbitcoin.space/testnet5/api/v1/ws` on the others. Each socket speaks for its own network. There is no key and no account, and any website may open it.
+The socket is `wss://rbitcoin.space/api/v1/ws` on mainnet, and `wss://rbitcoin.space/signet/api/v1/ws`, `wss://rbitcoin.space/testnet4/api/v1/ws`, `wss://rbitcoin.space/testnet5/api/v1/ws` and `wss://rbitcoin.space/shrincsnet/api/v1/ws` on the others. Each socket speaks for its own network. There is no key and no account, and any website may open it.
 
 ## Messages
 

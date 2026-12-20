@@ -15,15 +15,20 @@ pub enum Network {
     Testnet4,
     /// BIP 95. rust-bitcoin and LDK have no such network: it takes testnet4's address forms.
     Testnet5,
+    /// SHRINCSnet (<https://shrincsnet.com/>), a custom signet for post-quantum proposals. It
+    /// shares the default signet's chain name, genesis block and address forms; its block-signing
+    /// challenge ([`Network::signet_challenge`]) and its 150 s blocks tell it apart.
+    Shrincsnet,
     Regtest,
 }
 
 impl Network {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Mainnet,
         Self::Signet,
         Self::Testnet4,
         Self::Testnet5,
+        Self::Shrincsnet,
         Self::Regtest,
     ];
 
@@ -33,6 +38,7 @@ impl Network {
             Self::Signet => "signet",
             Self::Testnet4 => "testnet4",
             Self::Testnet5 => "testnet5",
+            Self::Shrincsnet => "shrincsnet",
             Self::Regtest => "regtest",
         }
     }
@@ -44,7 +50,8 @@ impl Network {
             Self::Signet => Some(observer::Chain::SIGNET),
             Self::Testnet4 => Some(observer::Chain::TESTNET4),
             Self::Testnet5 => Some(observer::Chain::TESTNET5),
-            Self::Regtest => None,
+            // One public node: nothing a round could count.
+            Self::Shrincsnet | Self::Regtest => None,
         }
     }
 
@@ -52,10 +59,23 @@ impl Network {
     pub fn rpc_chain(self) -> &'static str {
         match self {
             Self::Mainnet => "main",
-            Self::Signet => "signet",
+            // A custom signet's node says `signet` too.
+            Self::Signet | Self::Shrincsnet => "signet",
             Self::Testnet4 => "testnet4",
             Self::Testnet5 => "testnet5",
             Self::Regtest => "regtest",
+        }
+    }
+
+    /// The block-signing challenge a node of this network must report beside its chain
+    /// (`getblockchaininfo`'s `signet_challenge`), in lower-case hex. `None` where the chain
+    /// name alone names the network: the default signet takes any signet, as it always has.
+    pub fn signet_challenge(self) -> Option<&'static str> {
+        match self {
+            Self::Shrincsnet => {
+                Some("512103e315631984f5d5cbe7e95fe0cf05e9807e90a951c63fa4c01935e59286fb612551ae")
+            }
+            Self::Mainnet | Self::Signet | Self::Testnet4 | Self::Testnet5 | Self::Regtest => None,
         }
     }
 
@@ -66,6 +86,7 @@ impl Network {
             Self::Signet => "/signet",
             Self::Testnet4 => "/testnet4",
             Self::Testnet5 => "/testnet5",
+            Self::Shrincsnet => "/shrincsnet",
             Self::Regtest => "/regtest",
         }
     }
@@ -76,6 +97,7 @@ impl Network {
             Self::Signet => "SIGNET",
             Self::Testnet4 => "TESTNET4",
             Self::Testnet5 => "TESTNET5",
+            Self::Shrincsnet => "SHRINCSNET",
             Self::Regtest => "REGTEST",
         }
     }
@@ -86,7 +108,9 @@ impl Network {
             Self::Mainnet => Some(ln::Network::Bitcoin),
             Self::Signet => Some(ln::Network::Signet),
             Self::Testnet4 => Some(ln::Network::Testnet4),
-            Self::Testnet5 => None,
+            // SHRINCSnet shares the default signet's genesis block, so LDK's signet would sync
+            // that network's channels, none of them on this chain.
+            Self::Testnet5 | Self::Shrincsnet => None,
             Self::Regtest => Some(ln::Network::Regtest),
         }
     }
@@ -554,8 +578,9 @@ impl Config {
                 }
                 if n.crawl && network.chain().is_none() {
                     return Err(format!(
-                        "{}_CRAWL_ENABLED is for a public network, and regtest has none",
-                        network.env_prefix()
+                        "{}_CRAWL_ENABLED is for a public network of many nodes, and {} is not one",
+                        network.env_prefix(),
+                        network.name()
                     ));
                 }
                 if let Some(dir) = &n.node_history_key_dir
@@ -1161,10 +1186,16 @@ fn lightning_config(
 ) -> Result<LightningConfig, String> {
     let p = network.env_prefix();
     let Some(chain) = network.ln() else {
-        return Err(format!(
-            "{p}_LIGHTNING_ENABLED cannot be true: LDK, the Lightning library, does not know {}",
-            network.name()
-        ));
+        let why = if network == Network::Shrincsnet {
+            "shrincsnet's first block is signet's, so its Lightning gossip would be signet's"
+                .to_owned()
+        } else {
+            format!(
+                "LDK, the Lightning library, does not know {}",
+                network.name()
+            )
+        };
+        return Err(format!("{p}_LIGHTNING_ENABLED cannot be true: {why}"));
     };
     let d = ln::Config::new(chain, PathBuf::new());
     let peers = match var(&format!("{p}_LIGHTNING_PEERS")) {
@@ -1454,6 +1485,18 @@ mod tests {
             .collect();
         let testnet5: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
         assert!(parse(&testnet5).unwrap().networks[0].crawl);
+        // SHRINCSnet has one public node: nothing to count.
+        let renamed: Vec<_> = v
+            .iter()
+            .map(|(key, value)| (key.replace("SIGNET_", "SHRINCSNET_"), *value))
+            .collect();
+        let shrincsnet: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let e = parse(&shrincsnet).unwrap_err();
+        assert!(
+            e.contains("SHRINCSNET_CRAWL_ENABLED is for a public network")
+                && e.contains("shrincsnet"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -1705,6 +1748,27 @@ mod tests {
         let c = parse_owned(&renamed("TESTNET5", &[])).unwrap();
         assert_eq!(c.networks[0].network, Network::Testnet5);
         assert_eq!(c.networks[0].network.path_prefix(), "/testnet5");
+        // SHRINCSnet shares the default signet's genesis block: LDK's signet would be that
+        // network's graph, so Lightning is refused there too.
+        let mut s = renamed("SHRINCSNET", &on);
+        s.push((
+            "SHRINCSNET_LIGHTNING_PEERS".into(),
+            format!("{peer}@203.0.113.1:9735"),
+        ));
+        let e = parse_owned(&s).unwrap_err();
+        assert!(
+            e.contains("SHRINCSNET_LIGHTNING_ENABLED cannot be true")
+                && e.contains("first block is signet's"),
+            "{e}"
+        );
+        let c = parse_owned(&renamed("SHRINCSNET", &[])).unwrap();
+        let network = c.networks[0].network;
+        assert_eq!(network, Network::Shrincsnet);
+        assert_eq!(network.path_prefix(), "/shrincsnet");
+        // Its node says `signet`; the challenge tells it from the default signet.
+        assert_eq!(network.rpc_chain(), Network::Signet.rpc_chain());
+        assert!(network.signet_challenge().is_some());
+        assert_eq!(Network::Signet.signet_challenge(), None);
     }
 
     #[test]

@@ -22,7 +22,7 @@ import {
   timedBefore,
   truncateMiddle,
 } from "../../lib/format";
-import { paths } from "../../lib/network";
+import { blockSeconds, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
 import { type BlockSummary, fetchSummaries, knownSummary } from "../../lib/summary";
 import { parseHeight, shownParam } from "../block/chain";
@@ -35,18 +35,17 @@ const API_PAGE = 10;
 /** Summary requests in flight at once on this page. */
 const IN_FLIGHT = 2;
 
-/** A time to mine from which its bar is amber, and the time that fills the bar, in seconds. */
-const SLOW = 20 * 60;
-const FULL = 30 * 60;
-
 /**
- * A block's time to mine, with a bar under it as long as the time (full at 30 min, a tick at the
- * 10-minute average) that turns amber from 20 min. A time before the parent's, and a slow one,
- * explain themselves on hover and focus.
+ * A block's time to mine, with a bar under it as long as the time (full at three times `target`,
+ * the network's average in seconds, with a tick at it) that turns amber from twice it: 30, 10 and
+ * 20 min on most networks. A time before the parent's, and a slow one, explain themselves on hover
+ * and focus.
  */
-function TimeToMine(props: { seconds: number; parent: number }) {
+function TimeToMine(props: { seconds: number; parent: number; target: number }) {
   const s = props.seconds;
   const text = formatInterval(s);
+  const SLOW = 2 * props.target;
+  const FULL = 3 * props.target;
   return (
     <>
       {s < 0 ? (
@@ -54,8 +53,8 @@ function TimeToMine(props: { seconds: number; parent: number }) {
           {EARLY_NOTE}
         </Note>
       ) : s >= SLOW ? (
-        <Note focusable title="Slow: 20 min or more" figure={text}>
-          Blocks come every 10 min on average.
+        <Note focusable title={`Slow: ${SLOW / 60} min or more`} figure={text}>
+          {`Blocks come every ${props.target / 60} min on average.`}
         </Note>
       ) : (
         text
@@ -72,10 +71,14 @@ function TimeToMine(props: { seconds: number; parent: number }) {
 /** A row's fee facts: here, still loading, or given up on. */
 type RowFacts = BlockSummary | "failed" | undefined;
 
-/** `parentOf(b, i)`: the block mined before row `i`, when the page has it. */
+/**
+ * `parentOf(b, i)`: the block mined before row `i`, when the page has it. `target`: the network's
+ * average time between blocks, in seconds.
+ */
 const columns = (
   factsOf: (id: string) => RowFacts,
   parentOf: (b: Block, i: number) => Block | undefined,
+  target: () => number,
 ) => [
   {
     header: "Height",
@@ -111,7 +114,11 @@ const columns = (
     cell: (b: Block | null, i: number) => {
       if (!b) return <Skel size="s" />;
       const p = parentOf(b, i);
-      return p ? <TimeToMine seconds={b.timestamp - p.timestamp} parent={p.height} /> : MISSING;
+      return p ? (
+        <TimeToMine seconds={b.timestamp - p.timestamp} parent={p.height} target={target()} />
+      ) : (
+        MISSING
+      );
     },
   },
   {
@@ -271,7 +278,7 @@ export default function BlocksPage() {
     const p = fetched()?.[i + 1];
     return p?.id === b.previousblockhash ? p : undefined;
   };
-  const table = columns(factsOf, parentOf);
+  const table = columns(factsOf, parentOf, () => blockSeconds(network()));
 
   createEffect(
     () => [list(), network()] as const,

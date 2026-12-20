@@ -23,7 +23,7 @@ export const routes: RouteDefinition[] = [
   // Pages that are the same on every network have one path, outside the prefixes.
   ...decode,
   {
-    path: ["/", "/signet", "/testnet4", "/testnet5", "/regtest"],
+    path: ["/", "/signet", "/testnet4", "/testnet5", "/shrincsnet", "/regtest"],
     children: [
       ...home,
       ...projected,

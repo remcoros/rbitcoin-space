@@ -49,6 +49,20 @@ Esplora and Electrum have no authentication: never let anything but the server r
 
 The required node knows `--network testnet5` (BIP 95). It has no DNS seeds yet, so add `--connect=<host>:18353` to the node's `command`, naming a Testnet 5 node you trust. There is no Lightning on it ([`CONFIG.md`](CONFIG.md#lightning)).
 
+#### Shrincsnet
+
+[Shrincsnet](https://shrincsnet.com/) is a signet for testing post-quantum proposals. It needs a node built from rbitcoin's `master` at 2026-12-13 or later (a nightly image; no release has it yet), started as a signet with that network's settings, which its site publishes. On 2026-12-20 they were:
+
+```
+--network signet
+--signet-challenge 512103e315631984f5d5cbe7e95fe0cf05e9807e90a951c63fa4c01935e59286fb612551ae
+--signet-block-time 150
+--test-activation-height p2mr@1850
+--connect shrincsnet.com:38333
+```
+
+The compose file's `NETWORK` does not cover it: run the node beside it ([The node in another compose project](#the-node-in-another-compose-project)) with these and the flags in the table above, and name it in the `SHRINCSNET_*` variables. The server checks the challenge above against the node's ([`CONFIG.md`](CONFIG.md#networks)), and counts its difficulty period as 8,064 blocks of 150 seconds. Activation heights are the node's business: when Shrincsnet activates another proposal, the node needs its flag (and often a newer build), the server nothing. There is no Lightning on it and its nodes are not counted ([`CONFIG.md`](CONFIG.md#lightning)).
+
 ### The host
 
 Linux with Docker Engine and the Compose plugin, on amd64 or arm64. The node needs what rbitcoin needs for the chain; the server needs little ([measured](#one-day-on-mainnet) with mainnet, signet and testnet4, the mempool engine on each and Lightning on mainnet, without visitors):
@@ -705,7 +719,7 @@ docker compose up -d
 
 - List only the networks you run; leave out the Lightning line without Lightning.
 - `cp -p` keeps the graph's modification time, which records when it was last caught up. The node key (`node_key`) stays behind: the new instance makes its own.
-- A file from another network's node is refused (`store_open_failed`), and so is one from a newer release; an older release's is migrated forward ([upgrading](#upgrading)).
+- A file from another network's node is refused (`store_open_failed`), and so is one from a newer release; an older release's is migrated forward ([upgrading](#upgrading)). The one pair the check cannot tell apart is signet and Shrincsnet, whose first block is the same: never copy one's file under the other's name.
 - It worked when the first `block_backfill_progress` has `totals_done` and `rates_done` both `true`. The deployment seeded its three networks and the graph this way on 2026-11-14.
 
 ### The first start
@@ -991,7 +1005,7 @@ Read [the log](#watching-it) and `/readyz`.
 |---|---|---|
 | The server stops at once | `config_invalid` with the variable's name (never its value) | Fix that variable. A network needs all six of its variables or none ([`CONFIG.md`](CONFIG.md#networks)) |
 | Pages load but nothing from the chain; `/readyz` `503` with `rpc` `unreachable` | `rpc_unreachable`, `electrum_unreachable` and `mempool_poll_failed` with `unavailable`, repeating | The node is down or its address is wrong: `docker compose ps`, `docker compose logs node`, then the `*_HOST`, `*_PORT` and `*_ADDR` settings |
-| `/readyz` `503` with `rpc` `wrong_network` and `store` `waiting`; pages show another chain's blocks | `rpc_wrong_network` with `network`, the one configured, and `node_chain`, the node's | The `{NET}_*` variables point at another network's node, often a `MAINNET_*` line left beside a test network's. Fix them and `docker compose up -d`. Nothing was written to the store meanwhile ([`STORE.md`](STORE.md#chain)); a node repointed while the server ran may have had up to 30 s of its data written |
+| `/readyz` `503` with `rpc` `wrong_network` and `store` `waiting`; pages show another chain's blocks | `rpc_wrong_network` with `network`, the one configured, and `node_chain`, the node's | The `{NET}_*` variables point at another network's node, often a `MAINNET_*` line left beside a test network's; for `SHRINCSNET_*`, a signet with another challenge (`node_chain` `signet:` and the challenge's first digits). Fix them and `docker compose up -d`. Nothing was written to the store meanwhile ([`STORE.md`](STORE.md#chain)); a node repointed while the server ran may have had up to 30 s of its data written |
 | `/readyz` `503` with `rpc` `auth_failed` | `rpc_auth_failed`, then `mempool_poll_failed` with `auth` | The password in `.env` and the one in `rpc.cookie` differ. Make them equal and `docker compose up -d --force-recreate` |
 | Address pages show an error; `/readyz` `address_index` `off` | `address_index_off`, and `http_request` with `status` `503` and `endpoint` `script_stats` or `script_txs` | Turn on the node's `--sh-index` and restart the node; the server asks again on reconnect and logs `address_index_on` |
 | Visitors get `429` on pages they barely used | `proxy_header_ignored`; `requests_refused` every minute with `untrusted_forwarded` or `proxy_keyed` close to `total` | [Client addresses](#client-addresses) are not set up. `untrusted_forwarded`: `TRUSTED_PROXIES` is not the proxy's address; `proxy_keyed`: the proxy does not send `TRUSTED_PROXY_HEADER` |

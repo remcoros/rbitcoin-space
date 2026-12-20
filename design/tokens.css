@@ -4,7 +4,7 @@
  * Import this file unchanged: it holds only @font-face and custom properties, no selectors for elements.
  *
  * Theme: light by default, dark from the OS, and either forced with <html data-theme="light|dark">.
- * Network: <html data-network="mainnet|signet|testnet4|testnet5|regtest"> sets --color-network.
+ * Network: <html data-network="mainnet|signet|testnet4|testnet5|shrincsnet|regtest"> sets --color-network.
  */
 
 @font-face {
@@ -126,6 +126,7 @@
   --network-signet: #0b7285;
   --network-testnet4: #8a5a00;
   --network-testnet5: #4f6d10;
+  --network-shrincsnet: #1f4fb8;
   --network-regtest: #56616a;
   --color-network: var(--network-mainnet);
 
@@ -278,6 +279,7 @@
     --network-signet: #4fc3d9;
     --network-testnet4: #f0b43c;
     --network-testnet5: #a8d05a;
+    --network-shrincsnet: #7ea8ff;
     --network-regtest: #9aa4ab;
     --shadow-panel: none;
     --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 28px rgb(0 0 0 / 0.45);
@@ -353,6 +355,7 @@
   --network-signet: #4fc3d9;
   --network-testnet4: #f0b43c;
   --network-testnet5: #a8d05a;
+  --network-shrincsnet: #7ea8ff;
   --network-regtest: #9aa4ab;
   --shadow-panel: none;
   --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 28px rgb(0 0 0 / 0.45);
@@ -361,6 +364,7 @@
 :root[data-network="signet"] { --color-network: var(--network-signet); }
 :root[data-network="testnet4"] { --color-network: var(--network-testnet4); }
 :root[data-network="testnet5"] { --color-network: var(--network-testnet5); }
+:root[data-network="shrincsnet"] { --color-network: var(--network-shrincsnet); }
 :root[data-network="regtest"] { --color-network: var(--network-regtest); }
 
 /* Reduced motion: nothing moves or scales; short opacity fades remain. */

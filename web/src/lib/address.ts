@@ -16,7 +16,7 @@ export interface Recognised {
   /** The form the API and the node use: bech32 and a public key in lower case, base58 as given. */
   address: string;
   type: AddressType;
-  /** The networks an address of this form belongs to. Signet, testnet4 and Testnet 5 share their forms. */
+  /** The networks an address of this form belongs to. Signet, testnet4, Testnet 5 and Shrincsnet share their forms. */
   networks: readonly Network[];
 }
 
@@ -32,7 +32,13 @@ export const TYPE_NAMES: Record<AddressType, { short: string; long: string }> = 
   sp: { short: "Silent payments", long: "Silent payments (BIP352): each payment is a new output" },
 };
 
-const TEST_NETWORKS: readonly Network[] = ["signet", "testnet4", "testnet5", "regtest"];
+const TEST_NETWORKS: readonly Network[] = [
+  "signet",
+  "testnet4",
+  "testnet5",
+  "shrincsnet",
+  "regtest",
+];
 const EVERY_NETWORK: readonly Network[] = ["mainnet", ...TEST_NETWORKS];
 /** A public key in hex: compressed (66 digits, `02` or `03` first) or not (130, `04` first). */
 const KEY = /^(?:0[23][0-9a-f]{64}|04[0-9a-f]{128})$/;
@@ -49,7 +55,7 @@ export function scriptKey(script: string): string | undefined {
 }
 const BECH32_NETWORKS: Record<string, readonly Network[]> = {
   bc: ["mainnet"],
-  tb: ["signet", "testnet4", "testnet5"],
+  tb: ["signet", "testnet4", "testnet5", "shrincsnet"],
   bcrt: ["regtest"],
 };
 const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";

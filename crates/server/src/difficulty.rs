@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use bitcoin::params::{self, Params};
 use bitcoin::{BlockHash, CompactTarget};
-use engine::difficulty::{Block, INTERVAL, Period, TESTNET5, chain_times, period_start};
+use engine::difficulty::{
+    Block, Period, SHRINCSNET, TESTNET5, chain_times, interval, period_start,
+};
 use logging::events::{
     DifficultyBlockTimesRead, DifficultyComputed, DifficultyRefreshFailed, DifficultyRetried,
 };
@@ -23,6 +25,9 @@ use tokio::time::timeout_at;
 
 use crate::NetworkContext;
 use crate::config::Network;
+
+/// The most headers the node answers one Electrum `blockchain.block.headers` call with.
+const HEADERS_A_CALL: u32 = 2016;
 
 /// After a failed refresh, the first retry; doubled on each failure up to [`RETRY_MAX`].
 const RETRY_MIN: Duration = Duration::from_secs(1);
@@ -250,7 +255,7 @@ async fn refresh(ctx: &NetworkContext) -> Result<(), Failure> {
     }
     // After the answer, so a failed read here never holds the answer back.
     if ctx.difficulty.times().is_none_or(|t| t.tip != tip.hash) {
-        let start = period_start(tip.height);
+        let start = period_start(params(ctx.config.network), tip.height);
         let times = period_times(ctx, start, &tip)
             .await
             .map_err(|error| Failure {
@@ -273,7 +278,9 @@ async fn refresh(ctx: &NetworkContext) -> Result<(), Failure> {
 async fn answer(ctx: &NetworkContext, tip: &Tip) -> Result<(), (u32, &'static str)> {
     let started = Instant::now();
     let failed = |e| (tip.height, e);
-    let start = period_start(tip.height);
+    let network = ctx.config.network;
+    let rules = params(network);
+    let start = period_start(rules, tip.height);
     let first = if start == tip.height {
         Block {
             height: start,
@@ -283,7 +290,7 @@ async fn answer(ctx: &NetworkContext, tip: &Tip) -> Result<(), (u32, &'static st
     } else {
         fetch(&ctx.esplora, start, tip.hash).await.map_err(failed)?
     };
-    let previous = match start.checked_sub(INTERVAL) {
+    let previous = match start.checked_sub(interval(rules)) {
         Some(height) => Some(
             fetch(&ctx.esplora, height, tip.hash)
                 .await
@@ -291,15 +298,8 @@ async fn answer(ctx: &NetworkContext, tip: &Tip) -> Result<(), (u32, &'static st
         ),
         None => None,
     };
-    let network = ctx.config.network;
-    let period = Period::new(
-        params(network),
-        tip.height,
-        tip.header.time.into(),
-        first,
-        previous,
-    )
-    .map_err(|e| failed(e.label()))?;
+    let period = Period::new(rules, tip.height, tip.header.time.into(), first, previous)
+        .map_err(|e| failed(e.label()))?;
     let computed = SystemTime::now();
     ctx.difficulty.answer.send_replace(Some(Answer {
         period,
@@ -319,7 +319,8 @@ async fn answer(ctx: &NetworkContext, tip: &Tip) -> Result<(), (u32, &'static st
 
 /// The timestamps [`Times`] holds, for the period starting at `start` up to `tip`. A block that
 /// extends the last tip in the same period adds its own; anything else reads the headers from
-/// Electrum in one call (at most 2016: the tip's own comes with the tip).
+/// Electrum, [`HEADERS_A_CALL`] a call: one call where a period is 2016 blocks (the tip's own
+/// comes with the tip), four on SHRINCSnet, whose period is 8064.
 async fn period_times(
     ctx: &NetworkContext,
     start: u32,
@@ -339,21 +340,26 @@ async fn period_times(
     let started = Instant::now();
     let from = start.saturating_sub(1);
     let count = tip.height.checked_sub(from).ok_or("wrong_height")?;
-    let headers = if count == 0 {
-        Vec::new()
-    } else {
-        ctx.electrum
-            .block_headers(from, count)
+    let mut headers = Vec::new();
+    let mut next = from;
+    while next < tip.height {
+        let ask = (tip.height - next).min(HEADERS_A_CALL);
+        let page = ctx
+            .electrum
+            .block_headers(next, ask)
             .await
             .map_err(|e| match e {
                 electrum::Error::Timeout => "timeout",
                 electrum::Error::Disconnected => "disconnected",
                 electrum::Error::Protocol(_) => "decode",
                 _ => "unavailable",
-            })?
-    };
-    if headers.len() != count as usize {
-        return Err("wrong_height");
+            })?;
+        // Fewer than asked: the chain is shorter than the tip said, so it moved.
+        if page.len() != ask as usize {
+            return Err("wrong_height");
+        }
+        headers.extend(page);
+        next += ask;
     }
     // Headers from another branch than the tip's: the chain moved since the tip was taken.
     let times = chain_times(&headers, &tip.header).ok_or("tip_moved")?;
@@ -392,24 +398,25 @@ async fn fetch(esplora: &Esplora, height: u32, tip: BlockHash) -> Result<Block, 
     })
 }
 
-/// The network as rust-bitcoin names it, for address forms. It has no Testnet 5, which uses
-/// testnet4's, as rbitcoin does.
+/// The network as rust-bitcoin names it, for address forms and the genesis block. It has no
+/// Testnet 5, which uses testnet4's, as rbitcoin does; SHRINCSnet is a signet.
 pub(crate) fn chain(network: Network) -> bitcoin::Network {
     match network {
         Network::Mainnet => bitcoin::Network::Bitcoin,
-        Network::Signet => bitcoin::Network::Signet,
+        Network::Signet | Network::Shrincsnet => bitcoin::Network::Signet,
         Network::Testnet4 | Network::Testnet5 => bitcoin::Network::Testnet4,
         Network::Regtest => bitcoin::Network::Regtest,
     }
 }
 
 /// The network's proof-of-work rules.
-fn params(network: Network) -> &'static Params {
+pub(crate) fn params(network: Network) -> &'static Params {
     match network {
         Network::Mainnet => &params::MAINNET,
         Network::Signet => &params::SIGNET,
         Network::Testnet4 => &params::TESTNET4,
         Network::Testnet5 => &TESTNET5,
+        Network::Shrincsnet => &SHRINCSNET,
         Network::Regtest => &params::REGTEST,
     }
 }

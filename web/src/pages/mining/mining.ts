@@ -438,6 +438,8 @@ const NOTES: Record<Network, string | undefined> = {
     "Testnet4 lets anyone mine a block at the minimum difficulty when none has been found for 20 minutes, so its hashrate estimate swings widely and pool shares change from day to day.",
   // Testnet 5 has no minimum-difficulty exception (BIP 95): its figures read as mainnet's.
   testnet5: undefined,
+  shrincsnet:
+    "Shrincsnet is a signet: its blocks are signed by its authorized signers, not won by competing miners. The pool list names none of them, so blocks show as Unknown, and the hashrate says little about the network.",
   regtest:
     "Regtest blocks are made on demand by whoever runs the node, at the minimum difficulty. There are no pools and the hashrate is not meaningful here; the block figures are real.",
 };

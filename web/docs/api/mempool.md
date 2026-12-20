@@ -2,7 +2,7 @@
 
 The node's unconfirmed transactions: their count and fee spread, their txids, the newest arrivals, and the fee rates the node estimates. These are rbitcoin's Esplora routes. A successful answer is the node's own body. Parameters are checked here first, and an error is this server's own JSON, for example `400` `{"error": "invalid txid"}` for a malformed txid.
 
-Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api` and `/testnet5/api` on the others. Answers here change every moment, so each is cached for one second.
+Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api`, `/testnet5/api` and `/shrincsnet/api` on the others. Answers here change every moment, so each is cached for one second.
 
 ## GET /api/mempool
 

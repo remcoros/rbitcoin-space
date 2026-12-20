@@ -2,7 +2,7 @@
 
 One transaction by its txid: its fields, raw bytes, confirmation, merkle proofs and what spent its outputs. Also outputs looked up by their place in a block, which needs no address index. These are rbitcoin's Esplora routes. A successful answer is the node's own body. Parameters are checked here first, and an error is this server's own JSON, for example `400` `{"error": "invalid txid"}` for a malformed txid.
 
-Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api` and `/testnet5/api` on the others. To send a transaction, see [Broadcast](/docs/api/broadcast).
+Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api`, `/testnet5/api` and `/shrincsnet/api` on the others. To send a transaction, see [Broadcast](/docs/api/broadcast).
 
 ## GET /api/tx/:txid
 

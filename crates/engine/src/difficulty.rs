@@ -3,7 +3,8 @@
 //! the server fetches them. Each network's rules and what the answer means: `docs/API.md`.
 //!
 //! The consensus rules this follows:
-//! - A period is 2016 blocks. The first block of the next period gets new bits.
+//! - A period is two weeks of blocks at the network's target spacing ([`interval`]): 2016 at a
+//!   block every 600 s. The first block of the next period gets new bits.
 //! - The retarget measures the time from the period's first block to its last: 2015 intervals,
 //!   not 2016, so a period mined at exactly 600 s a block still raises difficulty slightly.
 //! - The measured time is clamped to a quarter and four times two weeks, so difficulty moves at
@@ -15,6 +16,8 @@
 //! - Regtest never retargets.
 //! - Testnet 5 (BIP 95) retargets as mainnet does, with no minimum-difficulty blocks and a
 //!   proof-of-work limit of its genesis block's bits ([`TESTNET5`]).
+//! - SHRINCSnet is a signet with a block every 150 s, so its period is 8064 blocks
+//!   ([`SHRINCSNET`]).
 
 use std::sync::LazyLock;
 
@@ -31,12 +34,25 @@ pub static TESTNET5: LazyLock<Params> = LazyLock::new(|| {
     p
 });
 
-/// Blocks in a difficulty period.
-pub const INTERVAL: u32 = 2016;
+/// SHRINCSnet's rules: signet's with a block every 150 s (its `signetblocktime`). The two-week
+/// timespan stays, as in Bitcoin Core and rbitcoin, so a period is 8064 blocks.
+pub static SHRINCSNET: LazyLock<Params> = LazyLock::new(|| {
+    let mut p = Params::new(Network::Signet);
+    p.pow_target_spacing = 150;
+    p
+});
+
+/// Blocks in a difficulty period: the target timespan's worth at the target spacing. 2016 on
+/// every network with a block every ten minutes.
+pub fn interval(params: &Params) -> u32 {
+    u32::try_from(params.difficulty_adjustment_interval())
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
 
 /// The height of the first block of the period `height` is in.
-pub fn period_start(height: u32) -> u32 {
-    height - height % INTERVAL
+pub fn period_start(params: &Params, height: u32) -> u32 {
+    height - height % interval(params)
 }
 
 /// A block as far as this module cares.
@@ -117,7 +133,7 @@ pub struct Period {
 /// The answer, in the units `/api/v1/difficulty-adjustment` uses.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Estimate {
-    /// Blocks after the period's first, out of 2016.
+    /// Blocks after the period's first, out of the period's ([`interval`]).
     pub progress_percent: f64,
     /// Expected change at the next retarget, in percent, if the rest of the period is mined at
     /// this period's average pace.
@@ -150,9 +166,10 @@ impl Period {
         start: Block,
         previous: Option<Block>,
     ) -> Result<Self, Invalid> {
-        if start.height != period_start(tip_height)
-            || previous.map(|p| p.height) != start.height.checked_sub(INTERVAL)
-            || start.height.checked_add(INTERVAL).is_none()
+        let interval = interval(params);
+        if start.height != period_start(params, tip_height)
+            || previous.map(|p| p.height) != start.height.checked_sub(interval)
+            || start.height.checked_add(interval).is_none()
         {
             return Err(Invalid::Height);
         }
@@ -186,19 +203,21 @@ impl Period {
     pub fn estimate(&self, now_ms: u64) -> Estimate {
         let params = self.params;
         let spacing = params.pow_target_spacing as f64;
+        let interval = interval(params);
         let mined = self.tip_height - self.start.height;
-        let remaining_blocks = INTERVAL - mined;
+        let remaining_blocks = interval - mined;
         let avg = if mined == 0 {
             spacing
         } else {
             self.tip_time.saturating_sub(self.start.time) as f64 / f64::from(mined)
         };
-        // When the period's last block (height start + 2015) is or is expected to be mined.
-        let last = if mined == INTERVAL - 1 {
+        // When the period's last block (the one before the next's first) is or is expected to
+        // be mined.
+        let last = if mined == interval - 1 {
             self.tip_time as f64
         } else {
             (now_ms as f64 / 1000.0).max(self.tip_time as f64)
-                + f64::from(INTERVAL - 1 - mined) * avg
+                + f64::from(interval - 1 - mined) * avg
         };
         let timespan = (last - self.start.time as f64).round() as i64;
         let current = Target::from_compact(self.start.bits);
@@ -206,14 +225,14 @@ impl Period {
         let remaining_ms = (f64::from(remaining_blocks) * avg * 1000.0).round() as u64;
         let since_start = now_ms as f64 / 1000.0 - self.start.time as f64;
         Estimate {
-            progress_percent: f64::from(mined) / f64::from(INTERVAL) * 100.0,
+            progress_percent: f64::from(mined) / f64::from(interval) * 100.0,
             difficulty_change: (ratio(current, next) - 1.0) * 100.0,
             estimated_retarget_ms: now_ms.saturating_add(remaining_ms),
             remaining_blocks,
             remaining_ms,
             previous_retarget: self.previous_change,
             previous_time: self.start.time,
-            next_retarget_height: self.start.height + INTERVAL,
+            next_retarget_height: self.start.height + interval,
             time_avg_ms: (avg * 1000.0).round() as u64,
             expected_blocks: (since_start / spacing).max(0.0),
         }

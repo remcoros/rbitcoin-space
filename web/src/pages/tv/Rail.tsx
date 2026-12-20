@@ -13,7 +13,7 @@ import {
 import type { Block } from "../../lib/esplora";
 import { groupDigits } from "../../lib/format";
 import { HALVING_INTERVAL, halvingAt, halvingDay, nextHalving, untilFar } from "../../lib/halving";
-import { NETWORK_NAMES, type Network } from "../../lib/network";
+import { blockMinutes, NETWORK_NAMES, type Network } from "../../lib/network";
 import { knownSummary } from "../../lib/summary";
 import { sinceText, sinceTitle, subsidyText } from "./tv";
 
@@ -81,12 +81,13 @@ function Adjustment(props: { network: Network; tip: Accessor<string | undefined>
     >
       {(d) => (
         <>
-          <p class="tv-rail__value num" title={paceText(d())}>
+          <p class="tv-rail__value num" title={paceText(d(), props.network)}>
             <span aria-hidden="true">{change(d().difficultyChange).arrow} </span>
             {change(d().difficultyChange).text}
           </p>
           <p class="tv-rail__line num">
-            <b>{until(d().estimatedRetargetDate, now() * 1000)}</b>, {periodText(d())}
+            <b>{until(d().estimatedRetargetDate, now() * 1000)}</b>,{" "}
+            {periodText(d(), props.network)}
           </p>
           <Bar share={d().progressPercent / 100} />
         </>
@@ -125,7 +126,7 @@ function Halving(props: { network: Network; height: Accessor<number | undefined>
   };
   const at = () => {
     const a = h();
-    return a ? halvingAt(a, now() * 1000) : Number.NaN;
+    return a ? halvingAt(a, now() * 1000, props.network) : Number.NaN;
   };
   return (
     <section class="tv-rail__cell" aria-labelledby="tv-halving-title">
@@ -140,7 +141,7 @@ function Halving(props: { network: Network; height: Accessor<number | undefined>
           >
             <p
               class="tv-rail__value num"
-              title={`Expected ${halvingDay(at())}, at one block every ten minutes from now.`}
+              title={`Expected ${halvingDay(at())}, at one block every ${blockMinutes(props.network)} minutes from now.`}
             >
               {untilFar(at(), now() * 1000)}
             </p>

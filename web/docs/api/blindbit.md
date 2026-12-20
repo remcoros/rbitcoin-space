@@ -2,7 +2,7 @@
 
 The BlindBit v1 oracle routes, which a silent payments wallet scans to find payments to it: each block's tweaks, its taproot outputs, what it spent, and two compact filters. They are rbitcoin's own BlindBit v1 handlers, with the node's bodies and content types. Point a BlindBit v1 client at the prefix and it reads them unchanged.
 
-Every route here is under `/api/blindbit/v1` on mainnet, `/signet/api/blindbit/v1`, `/testnet4/api/blindbit/v1` and `/testnet5/api/blindbit/v1` on the others. They need the node's silent payments index. A height the index does not hold is `404`; while it holds none, `/info` and `/block-height` are `503`.
+Every route here is under `/api/blindbit/v1` on mainnet, `/signet/api/blindbit/v1`, `/testnet4/api/blindbit/v1`, `/testnet5/api/blindbit/v1` and `/shrincsnet/api/blindbit/v1` on the others. They need the node's silent payments index. A height the index does not hold is `404`; while it holds none, `/info` and `/block-height` are `503`.
 
 ## GET /api/blindbit/v1/info
 

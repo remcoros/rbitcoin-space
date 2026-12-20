@@ -14,7 +14,7 @@ The server reads its configuration from the environment once, at startup. Invali
 
 ## Networks
 
-A network is enabled when all six of its variables are set, and disabled when none are. Setting only some is an error. `{NET}` is one of `MAINNET`, `SIGNET`, `TESTNET4`, `TESTNET5`, `REGTEST`. Mainnet is served at `/`, the others under `/signet`, `/testnet4`, `/testnet5` and `/regtest`; a disabled network's paths are a 404. Testnet 5 needs a peer for its node ([`DEPLOY.md`](DEPLOY.md#testnet-5)).
+A network is enabled when all six of its variables are set, and disabled when none are. Setting only some is an error. `{NET}` is one of `MAINNET`, `SIGNET`, `TESTNET4`, `TESTNET5`, `SHRINCSNET`, `REGTEST`. Mainnet is served at `/`, the others under `/signet`, `/testnet4`, `/testnet5`, `/shrincsnet` and `/regtest`; a disabled network's paths are a 404. Testnet 5 needs a peer for its node ([`DEPLOY.md`](DEPLOY.md#testnet-5)). Shrincsnet is one particular signet, the test network for post-quantum proposals: its node is started with that network's settings ([`DEPLOY.md`](DEPLOY.md#shrincsnet)), and the server takes a node for it only when the node signs blocks with Shrincsnet's challenge (a signet with any other is `rpc` `wrong_network`). `SIGNET` takes a signet with any challenge.
 
 | Variable | Format |
 |---|---|
@@ -63,7 +63,7 @@ Use a trusted private connection for each listener. RPC uses HTTP Basic without 
 
 ### Network observer
 
-Set `{NET}_CRAWL_ENABLED=true` to count the nodes of this network that anyone can connect to ([`OBSERVER.md`](OBSERVER.md)). It defaults to off, requires `DATA_DIR`, and is for every network but regtest. It is independent of the mempool and the switches above, and asks the node nothing except on testnet5, which has no DNS seeds: there each round starts from the node's address book (one `getnodeaddresses`), so it counts the network that node has heard of. It runs only while the store accepts writes: once the server has confirmed that the configured node is on this network's chain ([`STORE.md`](STORE.md#chain)).
+Set `{NET}_CRAWL_ENABLED=true` to count the nodes of this network that anyone can connect to ([`OBSERVER.md`](OBSERVER.md)). It defaults to off, requires `DATA_DIR`, and is for every network but regtest and Shrincsnet, which is a network of a few nodes with no seeds (setting it there stops the server at startup). It is independent of the mempool and the switches above, and asks the node nothing except on testnet5, which has no DNS seeds: there each round starts from the node's address book (one `getnodeaddresses`), so it counts the network that node has heard of. It runs only while the store accepts writes: once the server has confirmed that the configured node is on this network's chain ([`STORE.md`](STORE.md#chain)).
 
 Unlike everything else here, it connects out to strangers: to each public address the network's nodes advertise, on port 1024 or above, once a round, about 300,000 on mainnet. Turn it on only where that traffic is acceptable: some networks and hosting providers treat it as scanning. Its bounds are fixed in the code and listed in [`OBSERVER.md`](OBSERVER.md#in-the-server): at most 100 new connections a second, 512 open at once to IPv4 and 256 to IPv6, and one round every six hours. A round that keeps nothing is tried again sooner: after 5 minutes, then 10, doubling up to an hour. IPv6 is dialled only from a host that has an IPv6 route.
 
@@ -73,7 +73,7 @@ Each finished round is one row of counts in [`network_rounds`](STORE.md#network_
 
 ### Lightning
 
-The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered.
+The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered. `SHRINCSNET_LIGHTNING_ENABLED=true` stops it too: Lightning tells networks apart by their first block, and Shrincsnet's is signet's, so a peer there would hear signet's gossip.
 
 | Variable | Default | What it does |
 |---|---|---|

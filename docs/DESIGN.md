@@ -145,7 +145,7 @@ A node's code is drawn in the colour the node announces, so each node's code loo
 
 ### Network
 
-`<html data-network="mainnet|signet|testnet4|testnet5|regtest">` sets `--color-network`.
+`<html data-network="mainnet|signet|testnet4|testnet5|shrincsnet|regtest">` sets `--color-network`.
 
 | Token | Light | Dark |
 |---|---|---|
@@ -153,9 +153,10 @@ A node's code is drawn in the colour the node announces, so each node's code loo
 | `--network-signet` | `#0b7285` | `#4fc3d9` |
 | `--network-testnet4` | `#8a5a00` | `#f0b43c` |
 | `--network-testnet5` | `#4f6d10` | `#a8d05a` |
+| `--network-shrincsnet` | `#1f4fb8` | `#7ea8ff` |
 | `--network-regtest` | `#56616a` | `#9aa4ab` |
 
-Mainnet shows its name in the network switch and nothing else. Test networks add three signals: a slim band above the header, tinted with the network colour and underlined in it, whose words carry the warning ("Signet is a test network. Coins here have no value.") after a short hatched mark; the logo's crab and settled layers in the network colour; and the network switch outlined in the network colour. The page title is prefixed with the network name. Signet is teal so it never reads as a fee: the fee ramp ends in violet. Testnet 5 is moss green, a yellow-green well apart from testnet4's amber and signet's teal, and kept off violet for the same reason.
+Mainnet shows its name in the network switch and nothing else. Test networks add three signals: a slim band above the header, tinted with the network colour and underlined in it, whose words carry the warning ("Signet is a test network. Coins here have no value.") after a short hatched mark; the logo's crab and settled layers in the network colour; and the network switch outlined in the network colour. The page title is prefixed with the network name. Signet is teal so it never reads as a fee: the fee ramp ends in violet. Testnet 5 is moss green, a yellow-green well apart from testnet4's amber and signet's teal, and kept off violet for the same reason. Shrincsnet is cobalt blue: the hue furthest from the other networks, the accent and the red of a failure, and still short of the ramp's violet end. Its pages count in its own block time, 150 seconds: "~2.5 min" where the others say "~10 min", a difficulty period of 8 064 blocks, and a slow block from 5 minutes.
 
 ## Type
 
@@ -223,7 +224,7 @@ An output is **Spent** (or **Being spent**, while the spending transaction is un
 
 Relative time ("13 min ago", "1 day 23 h ago", "9 days ago": days lead from a day on) in lists, with the absolute UTC time in the `title`. Detail pages show absolute UTC first (`11 Nov 2026, 20:41:07 UTC`, the form chart read-outs use, there to the minute) and relative time below. Under 10 seconds is "just now". Block tiles drop "ago" to fit ("13 min").
 
-A block's time to mine (the Blocks page) is its time less its parent's, to the second under an hour ("9 min 12 s"). Under it, a bar as long as the time, full at 30 min, with a tick at the 10-minute average: `--color-line-strong` on `--color-line`, and `--color-caution` from 20 min, the one place caution marks a figure rather than a state, so a slow block stands out without a word in every row. Miners set block times, so one can come before its parent's: it keeps its minus sign. A slow time and a negative one are dotted, and explain themselves in a note (`Note`) on hover, focus or tap, and again on Enter, Space or a tap once Escape or a press elsewhere has closed it (the button is named by its figure alone, the note being its description); a tile on the home strip timed before its parent gives the same note on its time, below the tile.
+A block's time to mine (the Blocks page) is its time less its parent's, to the second under an hour ("9 min 12 s"). Under it, a bar as long as the time, full at 30 min, with a tick at the 10-minute average (three times and once the network's block time): `--color-line-strong` on `--color-line`, and `--color-caution` from 20 min (twice it), the one place caution marks a figure rather than a state, so a slow block stands out without a word in every row. Miners set block times, so one can come before its parent's: it keeps its minus sign. A slow time and a negative one are dotted, and explain themselves in a note (`Note`) on hover, focus or tap, and again on Enter, Space or a tap once Escape or a press elsewhere has closed it (the button is named by its figure alone, the note being its description); a tile on the home strip timed before its parent gives the same note on its time, below the tile.
 
 ## Space, shape and layout
 

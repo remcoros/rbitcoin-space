@@ -113,6 +113,9 @@
   .network__option[data-network="testnet5"] .network__dot {
     background: var(--network-testnet5);
   }
+  .network__option[data-network="shrincsnet"] .network__dot {
+    background: var(--network-shrincsnet);
+  }
   .network__option[data-network="regtest"] .network__dot {
     background: var(--network-regtest);
   }

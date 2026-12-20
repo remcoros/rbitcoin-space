@@ -225,7 +225,14 @@ async fn start_with(dir: &Path, site: Option<&str>, more: &[(&str, &str)]) -> (S
     fill(dir).await;
     let (http, electrum, log) = mock_node().await;
     let mut vars: HashMap<String, String> = HashMap::new();
-    for net in ["MAINNET", "SIGNET", "TESTNET4", "TESTNET5", "REGTEST"] {
+    for net in [
+        "MAINNET",
+        "SIGNET",
+        "TESTNET4",
+        "TESTNET5",
+        "SHRINCSNET",
+        "REGTEST",
+    ] {
         for (k, v) in [
             ("RPC_HOST", "127.0.0.1".to_owned()),
             ("RPC_PORT", http.to_string()),
@@ -407,6 +414,14 @@ async fn every_kind_of_page_on_every_network_says_what_it_is() {
             "Testnet5",
             "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
             "tb1qw508…7kxpjzsx",
+        ),
+        // A pay-to-Merkle-root address (witness version 2), from SHRINCSnet block 6855.
+        (
+            "/shrincsnet",
+            "Shrincsnet: ",
+            "Shrincsnet",
+            "tb1zj9jylsevgs9m0zycq7qs53kr86q5gejedlhzqhdjuvun420z5pmqhvytqv",
+            "tb1zj9jy…mqhvytqv",
         ),
         (
             "/regtest",

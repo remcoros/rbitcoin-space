@@ -2,7 +2,7 @@
 
 What wallets ask about unconfirmed transactions: was it replaced and by what, what does it really pay given its relatives, when was it first seen, is this address valid, and what does an input spend.
 
-Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1` and `/testnet5/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged. A transaction itself, its status and its outputs are Esplora routes, in [Transactions](/docs/api/transactions).
+Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1`, `/testnet5/api/v1` and `/shrincsnet/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged. A transaction itself, its status and its outputs are Esplora routes, in [Transactions](/docs/api/transactions).
 
 All but `validate-address` and `prevouts` answer from the server's own view of the mempool and never wait on the node. Where the server does not track the mempool they answer `503` `the mempool engine is off on this server`.
 

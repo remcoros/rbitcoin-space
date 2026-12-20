@@ -434,6 +434,7 @@ fn chain(network: Network) -> &'static str {
         Network::Signet => "Signet",
         Network::Testnet4 => "Testnet4",
         Network::Testnet5 => "Testnet5",
+        Network::Shrincsnet => "Shrincsnet",
         Network::Regtest => "Regtest",
     }
 }
@@ -445,6 +446,7 @@ fn title_prefix(network: Network) -> &'static str {
         Network::Signet => "Signet: ",
         Network::Testnet4 => "Testnet4: ",
         Network::Testnet5 => "Testnet5: ",
+        Network::Shrincsnet => "Shrincsnet: ",
         Network::Regtest => "Regtest: ",
     }
 }

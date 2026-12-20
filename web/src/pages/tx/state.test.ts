@@ -401,6 +401,11 @@ describe("the position in words", () => {
     );
     expect(place(p(7), "mainnet").when).toMatch(/^Not soon: more than 1 hour 10 minutes/);
     expect(place(p(2), "regtest").when).toMatch(/^Regtest has no block schedule/);
+    // Shrincsnet's blocks come every 150 seconds.
+    expect(place(p(2), "shrincsnet").when).toBe(
+      "Roughly 7.5 minutes at the usual pace of a block every 2.5 minutes, if nothing that pays more arrives.",
+    );
+    expect(place(p(0), "shrincsnet").when).toMatch(/on average 2.5 minutes away.*more than 5\./);
     expect(duration(40)).toBe("40 minutes");
     expect(duration(120)).toBe("2 hours");
     expect(duration(60)).toBe("1 hour");

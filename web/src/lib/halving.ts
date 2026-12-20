@@ -1,6 +1,6 @@
 // The subsidy schedule and the countdown to the next halving, worked out from the tip's height.
 import { MISSING, MONTHS } from "./format";
-import type { Network } from "./network";
+import { blockSeconds, type Network } from "./network";
 
 /** Blocks between halvings. Regtest halves every 150 blocks so tests can reach late eras. */
 export const HALVING_INTERVAL: Record<Network, number> = {
@@ -8,6 +8,7 @@ export const HALVING_INTERVAL: Record<Network, number> = {
   signet: 210_000,
   testnet4: 210_000,
   testnet5: 210_000,
+  shrincsnet: 210_000,
   regtest: 150,
 };
 
@@ -18,9 +19,6 @@ export function subsidy(height: number, interval: number): number {
   // Dividing by a power of two is exact in a double, so floor matches Core's right shift.
   return halvings >= 64 ? 0 : Math.floor(5_000_000_000 / 2 ** halvings);
 }
-
-/** The target time between blocks, which the estimate assumes from now on. */
-const BLOCK_MS = 600_000;
 
 export interface Halving {
   /** The first block of the next era, the one that pays the halved subsidy. */
@@ -51,8 +49,9 @@ export function nextHalving(tip: number, interval: number): Halving | undefined 
   };
 }
 
-/** When the halving's block is expected, in unix ms, at one block every ten minutes from `now`. */
-export const halvingAt = (h: Halving, now: number): number => now + h.remaining * BLOCK_MS;
+/** When the halving's block is expected, in unix ms, at the network's target pace from `now`. */
+export const halvingAt = (h: Halving, now: number, network: Network): number =>
+  now + h.remaining * blockSeconds(network) * 1000;
 
 /** The share of the era mined, as a percentage to two decimals: `65.94%`. Never rounds up to 100. */
 export function eraPercent(h: Halving): string {

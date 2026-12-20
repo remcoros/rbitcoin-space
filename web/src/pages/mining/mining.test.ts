@@ -234,6 +234,7 @@ describe("networks", () => {
     expect(networkNote("testnet4")).toContain("minimum difficulty");
     // Testnet 5 has no minimum-difficulty exception: no note.
     expect(networkNote("testnet5")).toBeUndefined();
+    expect(networkNote("shrincsnet")).toContain("signers");
     expect(networkNote("regtest")).toContain("no pools");
   });
 });

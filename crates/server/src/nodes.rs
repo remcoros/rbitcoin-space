@@ -314,7 +314,9 @@ async fn sample(
     }
     let (rows, time) = if let Some(day) = window {
         let status = ctx.rpc.blockchain_info().await.map_err(rpc_error)?;
-        if status.chain != ctx.config.network.rpc_chain() || status.initialblockdownload {
+        if crate::health::other_chain(ctx.config.network, &status).is_some()
+            || status.initialblockdownload
+        {
             return Err("peer_syncing");
         }
         let samples = ctx.rpc.peer_samples().await.map_err(rpc_error)?;

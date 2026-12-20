@@ -100,9 +100,10 @@ export function Gate(props: { children: JSX.Element }) {
       </Match>
       <Match when={state() === "off" && !hasLightning(network())}>
         <Empty title={`There is no Lightning on ${NETWORK_NAMES[network()]} here`}>
-          The Lightning software this server runs does not know {NETWORK_NAMES[network()]} yet, so
-          it has no Lightning peer on it. Blocks and transactions are on the{" "}
-          <Link href={paths.home()}>home page</Link>.
+          {network() === "shrincsnet"
+            ? "Lightning tells networks apart by their first block, and Shrincsnet's is signet's, so a Lightning peer here would hear signet's channels. "
+            : `The Lightning software this server runs does not know ${NETWORK_NAMES[network()]} yet, so it has no Lightning peer on it. `}
+          Blocks and transactions are on the <Link href={paths.home()}>home page</Link>.
         </Empty>
       </Match>
       <Match when={state() === "off"}>

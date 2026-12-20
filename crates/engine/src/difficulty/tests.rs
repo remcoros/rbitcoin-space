@@ -19,6 +19,8 @@ const LIMIT: u32 = 0x1d00_ffff;
 const BITS: u32 = 0x1702_32ac;
 const T0: u64 = 1_790_000_000;
 const NOW_MS: u64 = 1_800_000_000_000;
+/// Blocks in a period on every network with a block every ten minutes.
+const INTERVAL: u32 = 2016;
 
 fn bits(b: u32) -> CompactTarget {
     CompactTarget::from_consensus(b)
@@ -32,8 +34,9 @@ fn block(height: u32, time: u64, b: u32) -> Block {
     }
 }
 
-/// The period starting at `start` (a multiple of 2016) with the tip `mined` blocks after its
-/// first, mined at `pace` seconds each, and the previous period at `previous_bits`.
+/// The period starting at `start` (a multiple of the network's interval) with the tip `mined`
+/// blocks after its first, mined at `pace` seconds each, and the previous period at
+/// `previous_bits`.
 fn period(
     params: &'static Params,
     start: u32,
@@ -44,7 +47,7 @@ fn period(
 ) -> Period {
     let first = block(start, T0, b);
     let previous = start
-        .checked_sub(INTERVAL)
+        .checked_sub(interval(params))
         .map(|h| block(h, T0 - 1_209_600, previous_bits));
     Period::new(
         params,
@@ -274,6 +277,47 @@ fn testnet5_floors_at_its_genesis_bits() {
 }
 
 #[test]
+fn a_period_is_two_weeks_of_blocks_at_the_target_spacing() {
+    for params in [&MAINNET, &SIGNET, &TESTNET4, &REGTEST, &*TESTNET5] {
+        assert_eq!(interval(params), INTERVAL, "{}", params.network);
+    }
+    assert_eq!(interval(&SHRINCSNET), 8064);
+    assert_eq!(period_start(&MAINNET, 6888), 6048);
+    assert_eq!(period_start(&SHRINCSNET, 6888), 0);
+    assert_eq!(period_start(&SHRINCSNET, 8064), 8064);
+}
+
+#[test]
+fn shrincsnet_measures_its_period_against_150_seconds() {
+    // SHRINCSnet at height 6888: still in its first period, at the signet limit's bits.
+    let limit = 0x1e03_77ae;
+    let on_pace = period(&SHRINCSNET, 0, 6888, 150, limit, limit);
+    let e = on_pace.estimate((T0 + 6888 * 150) * 1000);
+    assert_eq!(e.remaining_blocks, 8064 - 6888);
+    assert_eq!(e.next_retarget_height, 8064);
+    assert!(close(e.progress_percent, 6888.0 / 8064.0 * 100.0));
+    assert_eq!(e.time_avg_ms, 150_000);
+    assert!(close(e.expected_blocks, 6888.0));
+    // A block every 150 s is on target: only the off-by-one, 8064 blocks over 8063 intervals
+    // (to the precision compact bits keep).
+    let off_by_one = (8064.0 / 8063.0 - 1.0) * 100.0;
+    assert!((e.difficulty_change - off_by_one).abs() < 0.001, "{e:?}");
+    // Read by signet's own rules the same blocks look four times too fast.
+    let e = period(&SIGNET, 6048, 840, 150, limit, limit).estimate((T0 + 840 * 150) * 1000);
+    assert!(e.difficulty_change > 200.0, "{e:?}");
+    // The period before must start 8064 blocks back, not 2016.
+    let first = block(8064, T0, limit);
+    assert_eq!(
+        Period::new(&SHRINCSNET, 8100, T0, first, Some(block(6048, T0, limit))).err(),
+        Some(Invalid::Height)
+    );
+    assert!(Period::new(&SHRINCSNET, 8100, T0, first, Some(block(0, T0, limit))).is_ok());
+    // Twice as fast as the target doubles difficulty.
+    let fast = period(&SHRINCSNET, 8064, 8063, 75, limit, limit).estimate(NOW_MS);
+    assert!((fast.difficulty_change - 100.0).abs() < 0.1, "{fast:?}");
+}
+
+#[test]
 fn refuses_the_wrong_blocks_and_impossible_bits() {
     let ok = |b| block(2016, T0, b);
     let prev = Some(block(0, T0 - 1, LIMIT));
@@ -292,7 +336,7 @@ fn refuses_the_wrong_blocks_and_impossible_bits() {
         Some(Invalid::Height)
     );
     // A height whose next period boundary does not fit a u32.
-    let top = period_start(u32::MAX);
+    let top = period_start(&MAINNET, u32::MAX);
     assert_eq!(
         Period::new(
             &MAINNET,

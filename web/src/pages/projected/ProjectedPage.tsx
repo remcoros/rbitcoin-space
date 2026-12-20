@@ -34,7 +34,7 @@ import {
 } from "../../lib/format";
 import { litLabel, litOf, pick } from "../../lib/goggles";
 import { useLiveStatus, useTopic } from "../../lib/live";
-import { NETWORK_NAMES, paths } from "../../lib/network";
+import { blockMinutes, NETWORK_NAMES, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
 import { type ProjectedBlock, projectedTopic } from "../../lib/projected-topic";
 import {
@@ -216,9 +216,10 @@ function ProjectedView(props: { index: number }) {
 
   const expected = () => {
     if (network() === "regtest") return "Whenever someone mines: regtest has no schedule";
-    if (isRest) return `Not before about ${PROJECTED_BLOCKS * 10} minutes, on average`;
-    if (index === 0) return "Any time: blocks come about every 10 minutes, at random";
-    return `In about ${(index + 1) * 10} minutes, on average`;
+    const pace = blockMinutes(network());
+    if (isRest) return `Not before about ${PROJECTED_BLOCKS * pace} minutes, on average`;
+    if (index === 0) return `Any time: blocks come about every ${pace} minutes, at random`;
+    return `In about ${(index + 1) * pace} minutes, on average`;
   };
 
   return (

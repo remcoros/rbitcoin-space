@@ -2,7 +2,7 @@
 
 What an address, a public key or a script has received and spent: its totals, its unspent outputs and its transactions, newest first. These are rbitcoin's Esplora routes. A successful answer is the node's own body, except for an address so large that this server keeps its history itself ([Very large addresses](#very-large-addresses)). Parameters are checked here first, and an error is this server's own JSON, for example `400` `{"error": "invalid address"}` for a malformed address.
 
-Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api` and `/testnet5/api` on the others. They need the node's address index; where it is off, every one answers `503` `address index is disabled on this server`, except `/txs/mempool`, which reads only the mempool and is served without it.
+Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api`, `/testnet5/api` and `/shrincsnet/api` on the others. They need the node's address index; where it is off, every one answers `503` `address index is disabled on this server`, except `/txs/mempool`, which reads only the mempool and is served without it.
 
 ## What can name a script
 

@@ -111,7 +111,7 @@ impl Snapshot {
 
 async fn read(rpc: &Rpc, network: Network) -> Result<Snapshot, &'static str> {
     let status = rpc.blockchain_info().await.map_err(rpc_error)?;
-    if status.chain != network.rpc_chain() || status.initialblockdownload {
+    if crate::health::other_chain(network, &status).is_some() || status.initialblockdownload {
         return Err("peer_syncing");
     }
     let book = rpc.address_book().await.map_err(rpc_error)?;

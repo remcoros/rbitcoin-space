@@ -18,6 +18,17 @@ The live nodes and the pin were `nightly-20261122` before it; release `0.10.0` (
 | Version 3 transactions relay under BIP 431, and RPC takes them | Our broadcast passes them on like any other |
 | Regtest can retarget like mainnet with `--regtest-block-time` and `--regtest-retarget-interval` | None: the harness sets neither, and the scenario's chain is the same |
 
+## A newer node: Shrincsnet
+
+Shrincsnet ([`DEPLOY.md`](DEPLOY.md#shrincsnet)) is the one network that needs a node newer than the pin: `master` from 2026-12-13, which has custom signets with their own block time and the activation heights of the proposals under test. Checked on 2026-12-20 with `nightly-20261220` beside Shrincsnet's own node: it synced to the same tip and followed it. What the explorer meets on that build:
+
+| What the node does | What it means for the explorer |
+|---|---|
+| `getblockchaininfo` says `chain` `signet` for every signet, with the challenge in `signet_challenge` | The server compares the challenge with Shrincsnet's, so another signet behind `SHRINCSNET_*` is refused as the wrong network ([`LOGGING.md`](LOGGING.md)) |
+| A custom signet keeps the two-week target timespan, so with 150-second blocks its difficulty period is 8,064 blocks | The difficulty answer, the block-time bars and the mining page's retargets take the period from the network's rules (`crates/engine/src/difficulty.rs`) |
+| Esplora answers a P2MR output (`OP_2` and 32 bytes) as `scriptpubkey_type` `unknown`, with its `tb1z…` address | Pages show the address and name the output a version 2 witness program; its script path and the new opcodes are not decoded yet |
+| Electrum's outpoint status has protocol 1.7's shape (`{}`, `funder_height`, `spender_txhash`), without `spent` | `OutpointStatus::parse` (`crates/node/src/electrum/types.rs`) expects `spent` and would refuse it. No server feature subscribes to an outpoint today; the parser must learn the new shape before one does, or before the pin moves past `0.10` |
+
 ## What `nightly-20261122` changed
 
 The live nodes ran `nightly-20261115` (commit `756ff04`) before it; `nightly-20261122` is 594 commits later. Read from upstream's changelog fragments and merged pull requests for that range, its `COMPAT.md` and `docs/esplora-openapi.yaml`, and checked on regtest in Docker on 2026-11-22. Only changes to Esplora, Electrum, RPC, the mempool, regtest and the store are listed; the rest (IBD, P2P, Tor and I2P, NixOS, tests) reach no interface we use.

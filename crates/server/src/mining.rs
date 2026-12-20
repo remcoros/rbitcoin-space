@@ -80,6 +80,8 @@ pub struct Mining {
 struct Table {
     version: u64,
     span: Span,
+    /// Blocks in the network's difficulty period: where its retargets are.
+    interval: u32,
 }
 
 /// The answers one computation gives: every pool's statistics and weekly shares together, and
@@ -1138,7 +1140,7 @@ async fn compute_unchecked(
                 .network_points(store, span, first_point, i.weekly_hashrate())
                 .await?;
             let r = since(store, span, i.start(now)).await?;
-            let difficulty = blocks::retargets(store, span.from, r.lo, r.hi)
+            let difficulty = blocks::retargets(store, table.interval, span.from, r.lo, r.hi)
                 .await?
                 .into_iter()
                 .map(|t| Adjustment {
@@ -1196,7 +1198,7 @@ async fn compute_unchecked(
         Key::Adjustments(i) => {
             let r = since(store, span, i.start(now)).await?;
             let mut body: Vec<(u64, u32, f64, f64)> =
-                blocks::retargets(store, span.from, r.lo, r.hi)
+                blocks::retargets(store, table.interval, span.from, r.lo, r.hi)
                     .await?
                     .into_iter()
                     .map(|t| {
@@ -1542,6 +1544,7 @@ pub async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
     tokio::spawn(fill(Arc::clone(&ctx)));
     let network = ctx.config.network;
+    let interval = engine::difficulty::interval(crate::difficulty::params(network));
     let store = &table.store;
     let mut failures = 0u32;
     loop {
@@ -1578,6 +1581,7 @@ pub async fn run(ctx: Arc<NetworkContext>) {
                 let t = Table {
                     version,
                     span: fp.0,
+                    interval,
                 };
                 ctx.mining.table.send_replace(Some(t));
                 match refresh(&ctx.mining, network, store, t).await {
@@ -1734,7 +1738,11 @@ mod tests {
         fill(&store, 0..11).await;
         let m = Mining::default();
         let span = blocks::span(&store).await.unwrap().unwrap();
-        let t1 = Table { version: 1, span };
+        let t1 = Table {
+            version: 1,
+            span,
+            interval: 2016,
+        };
         let all = Key::Pools(Interval::All);
         m.insert(
             compute(&store, t1, all, &Shared::default())
@@ -1756,9 +1764,14 @@ mod tests {
         let t2 = Table {
             version: 2,
             span: span2,
+            interval: 2016,
         };
         // Refreshing with the old span while the table holds a new tip publishes nothing.
-        let t_stale = Table { version: 2, span };
+        let t_stale = Table {
+            version: 2,
+            span,
+            interval: 2016,
+        };
         assert!(
             !refresh(&m, Network::Regtest, &store, t_stale)
                 .await
@@ -1813,7 +1826,11 @@ mod tests {
         let m = Mining::default();
         let key = Key::BlockPools(Interval::Day);
         let span = blocks::span(&store).await.unwrap().unwrap();
-        let t1 = Table { version: 1, span };
+        let t1 = Table {
+            version: 1,
+            span,
+            interval: 2016,
+        };
         m.insert(
             compute(&store, t1, key, &Shared::default())
                 .await
@@ -1834,6 +1851,7 @@ mod tests {
         let t2 = Table {
             version: 2,
             span: span2,
+            interval: 2016,
         };
         assert!(refresh(&m, Network::Regtest, &store, t2).await.unwrap());
         let a = m.get(key).unwrap();
@@ -1872,7 +1890,11 @@ mod tests {
         let (span, _, _) = fingerprint(&store).await.unwrap().unwrap();
         println!("fingerprint (span and counts): {:.2} ms", ms(s));
         let m = Mining::default();
-        let t = Table { version: 1, span };
+        let t = Table {
+            version: 1,
+            span,
+            interval: 2016,
+        };
         let mut keys = vec![Key::List, Key::Pool(0)];
         for i in Interval::ALL {
             keys.extend([
@@ -1924,6 +1946,7 @@ mod tests {
             let t = Table {
                 version: 1 + u64::from(n),
                 span,
+                interval: 2016,
             };
             assert!(refresh(&m, Network::Regtest, &store, t).await.unwrap());
             println!(

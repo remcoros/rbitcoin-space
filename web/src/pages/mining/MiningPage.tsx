@@ -13,13 +13,13 @@ import {
   change,
   type DifficultyAdjustment,
   isDifficultyAdjustment,
-  PERIOD,
+  periodBlocks,
   retargets,
   until,
 } from "../../lib/difficulty";
 import { feeBand, formatFeeRate, formatUtc, groupDigits, isoTime, MISSING } from "../../lib/format";
 import { FeeKey } from "../../components/FeeRate";
-import { NETWORK_NAMES, type Network, paths } from "../../lib/network";
+import { blockSeconds, NETWORK_NAMES, type Network, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
 import { poolColour } from "../../lib/pools";
 import {
@@ -353,10 +353,14 @@ function Figures(props: {
   /** A figure that failed or has nothing to count reads as a dash; one still loading is blank. */
   const dash = (failed: unknown) => (failed === undefined ? "" : MISSING);
   const noPay = () => (props.ranking.answer() && props.rewardCount === 0 ? MISSING : "");
-  /** Blocks the period would hold at one every ten minutes; none for all time or regtest. */
+  /** Blocks in the network's difficulty period. */
+  const all = () => periodBlocks(props.network);
+  /** Blocks the period would hold at the network's target pace; none for all time or regtest. */
   const targetBlocks = () => {
     const s = period().seconds;
-    return s !== undefined && competitive(props.network) ? Math.round(s / 600) : undefined;
+    return s !== undefined && competitive(props.network)
+      ? Math.round(s / blockSeconds(props.network))
+      : undefined;
   };
   const target = () => {
     const t = targetBlocks();
@@ -428,9 +432,9 @@ function Figures(props: {
               <Show when={n()}>
                 {(d) => (
                   <Progress
-                    done={(PERIOD - d().remainingBlocks) / PERIOD}
-                    mark={d().expectedBlocks / PERIOD}
-                    label={`${groupDigits(Math.min(PERIOD, Math.max(0, PERIOD - d().remainingBlocks)))} of ${groupDigits(PERIOD)} blocks of this period mined`}
+                    done={(all() - d().remainingBlocks) / all()}
+                    mark={d().expectedBlocks / all()}
+                    label={`${groupDigits(Math.min(all(), Math.max(0, all() - d().remainingBlocks)))} of ${groupDigits(all())} blocks of this period mined`}
                   />
                 )}
               </Show>

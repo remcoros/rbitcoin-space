@@ -515,9 +515,9 @@ fn tile_xs(s: &Strip) -> (Vec<f32>, Option<f32>) {
     (xs, line)
 }
 
-/// When a projected block is expected, as the home page's tiles say it. Regtest has no block
-/// interval, so its tiles are counted instead.
-fn projected_label(slot: u8, network: Network) -> String {
+/// When a projected block is expected, as the home page's tiles say it: in ten-minute blocks, or
+/// Shrincsnet's 150 seconds. Regtest has no block interval, so its tiles are counted instead.
+pub(crate) fn projected_label(slot: u8, network: Network) -> String {
     const ORDINALS: [&str; 8] = [
         "Next", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth",
     ];
@@ -528,7 +528,15 @@ fn projected_label(slot: u8, network: Network) -> String {
             .unwrap_or("Later")
             .to_owned();
     }
-    format!("~{} min", (u32::from(slot) + 1) * 10)
+    let spacing = if network == Network::Shrincsnet {
+        150
+    } else {
+        600
+    };
+    let seconds = (u32::from(slot) + 1) * spacing;
+    // Whole blocks of 150 seconds are whole or half minutes.
+    let half = if seconds % 60 == 0 { "" } else { ".5" };
+    format!("~{}{half} min", seconds / 60)
 }
 
 /// The sunken band, its tiles, the tip's line, the ring and the transaction's marker.

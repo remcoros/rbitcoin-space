@@ -8,8 +8,8 @@ import {
   untrack,
 } from "solid-js";
 import { ApiError, fetchAppStamped } from "../../lib/api";
-import { PERIOD } from "../../lib/difficulty";
-import type { Network } from "../../lib/network";
+import { periodBlocks } from "../../lib/difficulty";
+import { blockMinutes, blockSeconds, type Network } from "../../lib/network";
 import {
   type Accepted,
   barsSummary,
@@ -19,14 +19,15 @@ import {
   offScaleText,
   isDifficultyBlocks,
   retryDelay,
-  SPACING,
-  TOP,
+  top,
 } from "./difficulty-bars";
 
 /** Each slot's width in the drawing's units, and the bar's within it. */
 const SLOT = 6;
 const BAR = 4.6;
 const HEIGHT = 72;
+/** Bars across the period at a desktop's width: 12 blocks each of mainnet's 2 016. */
+const BARS = 168;
 /** A slot still to come is a stub this tall. */
 const STUB = 3;
 /** A bar past the scale stops this far below the top, and a cap of its colour sits above the gap. */
@@ -35,8 +36,9 @@ const CAP = 2.5;
 
 /**
  * The period so far as bars, each the average time between a few blocks in a row: `--series-1`
- * when faster than ten minutes, `--series-2` when slower, over a dashed ten-minute line, with a
- * stub for each group still to come. A phone's width groups twice as many blocks to a bar.
+ * when faster than the network's target (ten minutes; 2.5 on Shrincsnet), `--series-2` when slower,
+ * over a dashed line at the target, with a stub for each group still to come. A bar is two hours of
+ * blocks at the target pace, so every network draws as many; a phone's width groups twice as many.
  *
  * The bars are drawn only from block times accepted for the very tip, by hash, of the answer
  * shown beside them; otherwise only the stubs (`drawable`). Each new hash is asked for once, then
@@ -57,7 +59,9 @@ export function DifficultyBars(props: {
     narrow.addEventListener("change", follow);
     onCleanup(() => narrow.removeEventListener("change", follow));
   }
-  const perBar = () => (phone() ? 24 : 12);
+  const all = () => periodBlocks(props.network);
+  const spacing = () => blockSeconds(props.network);
+  const perBar = () => ((phone() ? 2 : 1) * all()) / BARS;
   const [accepted, setAccepted] = createSignal<Accepted>();
 
   let controller: AbortController | undefined;
@@ -101,7 +105,7 @@ export function DifficultyBars(props: {
     }).then(
       ({ value, tip }) => {
         if (c.signal.aborted) return;
-        if (isDifficultyBlocks(value) && tip?.hash === want)
+        if (isDifficultyBlocks(value, all()) && tip?.hash === want)
           setAccepted({ hash: want, blocks: value });
         else again();
       },
@@ -116,12 +120,13 @@ export function DifficultyBars(props: {
   onCleanup(cancel);
 
   const bars = createMemo(() =>
-    groupBars(drawable(accepted(), props.tip())?.intervals ?? [], perBar()),
+    groupBars(drawable(accepted(), props.tip())?.intervals ?? [], perBar(), all()),
   );
   const height = (seconds: number) =>
-    Math.max(STUB, (Math.min(TOP, Math.max(0, seconds)) / TOP) * HEIGHT);
-  const width = () => Math.ceil(PERIOD / perBar()) * SLOT;
-  const ten = HEIGHT - (SPACING / TOP) * HEIGHT;
+    Math.max(STUB, (Math.min(top(spacing()), Math.max(0, seconds)) / top(spacing())) * HEIGHT);
+  const width = () => Math.ceil(all() / perBar()) * SLOT;
+  // The target is half way up whatever it is: the scale's top is twice it.
+  const ten = HEIGHT / 2;
 
   return (
     <div class="home-diffbars">
@@ -130,12 +135,12 @@ export function DifficultyBars(props: {
         viewBox={`0 0 ${width()} ${HEIGHT}`}
         preserveAspectRatio="none"
         role="img"
-        aria-label={barsSummary(bars(), perBar())}
+        aria-label={barsSummary(bars(), perBar(), spacing())}
       >
         {/* By place: each new answer works out every bar afresh, and a bar is its slot. */}
         <For each={bars()} keyed={false}>
           {(b, i) => {
-            const cut = () => offScale(b());
+            const cut = () => offScale(b(), spacing());
             const h = () => {
               const average = b().average;
               return average === undefined ? STUB : cut() ? HEIGHT - CUT : height(average);
@@ -144,14 +149,14 @@ export function DifficultyBars(props: {
               const average = b().average;
               return average === undefined
                 ? "home-diffbars__slot"
-                : average < SPACING
+                : average < spacing()
                   ? "home-diffbars__bar home-diffbars__bar--fast"
                   : "home-diffbars__bar home-diffbars__bar--slow";
             };
             return (
               <>
                 <rect class={tone()} x={i * SLOT} y={HEIGHT - h()} width={BAR} height={h()} />
-                {/* Past the scale (always slower than ten minutes): cut short, a gap, and a cap of
+                {/* Past the scale (always slower than the target): cut short, a gap, and a cap of
                     its colour at the top. */}
                 {cut() ? (
                   <rect class="home-diffbars__cap" x={i * SLOT} y={0} width={BAR} height={CAP} />
@@ -165,15 +170,15 @@ export function DifficultyBars(props: {
       <p class="home-diffbars__key">
         <span>
           <i class="home-diffbars__swatch home-diffbars__swatch--fast" aria-hidden="true" />
-          Faster than 10 min
+          Faster than {blockMinutes(props.network)} min
         </span>
         <span>
           <i class="home-diffbars__swatch home-diffbars__swatch--slow" aria-hidden="true" />
           Slower
         </span>
         <span>Each bar is {perBar()} blocks</span>
-        {offScaleText(bars()) ? (
-          <span class="home-diffbars__off">{offScaleText(bars())}</span>
+        {offScaleText(bars(), spacing()) ? (
+          <span class="home-diffbars__off">{offScaleText(bars(), spacing())}</span>
         ) : undefined}
       </p>
     </div>

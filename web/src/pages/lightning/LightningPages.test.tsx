@@ -63,7 +63,7 @@ beforeEach(() => {
   replies = { "/app/lightning/status": json(synced) };
   vi.stubGlobal("fetch", async (url: string) => {
     requests.push(url);
-    const reply = replies[url.replace(/^\/(regtest|signet|testnet4|testnet5)/, "")];
+    const reply = replies[url.replace(/^\/(regtest|signet|testnet4|testnet5|shrincsnet)/, "")];
     return reply ? reply() : Response.json({ error: "not found" }, { status: 404 });
   });
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -86,7 +86,12 @@ function open(url: string): HTMLElement {
     { path: "/lightning/channel/:id", component: ChannelPage },
   ];
   const Router = createRouter({
-    routes: [{ path: ["/", "/signet", "/testnet4", "/testnet5", "/regtest"], children: pages }],
+    routes: [
+      {
+        path: ["/", "/signet", "/testnet4", "/testnet5", "/shrincsnet", "/regtest"],
+        children: pages,
+      },
+    ],
     history: memoryHistory(url),
   });
   const el = document.createElement("div");
@@ -121,6 +126,14 @@ describe("the Lightning section's states", () => {
     const el = mount(() => <LightningPage />, "/testnet5/lightning");
     await shows(el, "There is no Lightning on Testnet5 here");
     expect(text(el)).not.toContain("switched off");
+  });
+
+  it("says why Shrincsnet has no Lightning: its first block is signet's", async () => {
+    replies["/app/lightning/status"] = json({ state: "off" });
+    const el = mount(() => <LightningPage />, "/shrincsnet/lightning");
+    await shows(el, "There is no Lightning on Shrincsnet here");
+    expect(text(el)).toContain("would hear signet's channels");
+    expect(text(el)).not.toContain("does not know");
   });
 
   it("shows how far a sync has come, then the pages once it is done, without a reload", async () => {

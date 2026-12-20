@@ -29,6 +29,7 @@ pub enum Network {
     Signet,
     Testnet4,
     Testnet5,
+    Shrincsnet,
     Regtest,
 }
 
@@ -40,6 +41,7 @@ impl Network {
             Self::Signet => "Signet",
             Self::Testnet4 => "Testnet4",
             Self::Testnet5 => "Testnet5",
+            Self::Shrincsnet => "Shrincsnet",
             Self::Regtest => "Regtest",
         }
     }

@@ -40,6 +40,8 @@ const BLOCKS: &str = "/app/difficulty/blocks";
 const LIMIT: u32 = 0x1d00_ffff;
 const DOUBLE: u32 = 0x1c7f_ff80;
 const T0: u32 = 1_790_000_000;
+/// Signet's minimum difficulty, which Shrincsnet's blocks carry.
+const SIGNET_LIMIT: u32 = 0x1e03_77ae;
 
 // The node side.
 
@@ -206,16 +208,21 @@ fn header(time: u32, bits: u32) -> Header {
 
 /// The app with mainnet pointed at the mocks, and the Electrum listener it connects to.
 async fn start(esplora: &Esplora) -> (App, TcpListener) {
+    start_on("MAINNET", esplora).await
+}
+
+/// The same for the network whose variables begin with `prefix`.
+async fn start_on(prefix: &str, esplora: &Esplora) -> (App, TcpListener) {
     capture();
     let electrum = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let vars: HashMap<&str, String> = HashMap::from([
-        ("MAINNET_RPC_HOST", "127.0.0.1".to_owned()),
-        ("MAINNET_RPC_PORT", "1".to_owned()),
-        ("MAINNET_RPC_USER", "u".to_owned()),
-        ("MAINNET_RPC_PASSWORD", "p".to_owned()),
-        ("MAINNET_ESPLORA_URL", esplora.start().await),
+    let vars: HashMap<String, String> = HashMap::from([
+        (format!("{prefix}_RPC_HOST"), "127.0.0.1".to_owned()),
+        (format!("{prefix}_RPC_PORT"), "1".to_owned()),
+        (format!("{prefix}_RPC_USER"), "u".to_owned()),
+        (format!("{prefix}_RPC_PASSWORD"), "p".to_owned()),
+        (format!("{prefix}_ESPLORA_URL"), esplora.start().await),
         (
-            "MAINNET_ELECTRUM_ADDR",
+            format!("{prefix}_ELECTRUM_ADDR"),
             electrum.local_addr().unwrap().to_string(),
         ),
     ]);
@@ -628,6 +635,64 @@ async fn a_failed_read_of_the_block_times_is_logged_as_such_and_its_recovery_too
     assert_eq!(t.body, json!({"start": 6048, "intervals": [600, 600, 600]}));
     let read = logged(|v| v["event"] == "difficulty_block_times_read" && v["height"] == 6050).await;
     assert_eq!(read["headers"], 3);
+}
+
+/// Shrincsnet's period is 8,064 blocks of 150 seconds: more headers than the node gives in one
+/// call, so the block times are read in pages.
+#[tokio::test]
+async fn shrincsnet_counts_its_longer_period_and_reads_its_headers_in_pages() {
+    let esplora = Esplora::default();
+    // Heights 8063 to 10564: the tip is 2,500 blocks into the period starting at 8064.
+    let c = chain(
+        BlockHash::all_zeros(),
+        2502,
+        T0 - 150,
+        150,
+        SIGNET_LIMIT,
+        12,
+    );
+    esplora.add(8064, &c[1]);
+    esplora.add(0, &header(T0 - 1_209_600, SIGNET_LIMIT));
+    let (app, electrum) = start_on("SHRINCSNET", &esplora).await;
+    let mut peer = Peer::accept(&electrum).await;
+    peer.handshake(10_564, &c[2501]).await;
+    let deadline = Instant::now() + WAIT;
+    let a = loop {
+        let a = request(
+            &app,
+            Method::GET,
+            "/shrincsnet/api/v1/difficulty-adjustment",
+        )
+        .await;
+        if a.status == StatusCode::OK {
+            break a;
+        }
+        assert!(Instant::now() < deadline, "no answer: {}", a.body);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(a.body["nextRetargetHeight"], 16_128);
+    assert_eq!(a.body["remainingBlocks"], 8064 - 2500);
+    assert!(close(&a.body["progressPercent"], 2500.0 / 8064.0 * 100.0));
+    assert_eq!(a.body["timeAvg"], 150_000);
+    // From the block before the period's first up to the one before the tip, 2,016 a call.
+    period_headers(&mut peer, 8063, &c[..2016]).await;
+    period_headers(&mut peer, 8063 + 2016, &c[2016..2501]).await;
+    let t = loop {
+        let t = request(&app, Method::GET, "/shrincsnet/app/difficulty/blocks").await;
+        if t.status == StatusCode::OK {
+            break t;
+        }
+        assert!(Instant::now() < deadline, "no block times: {}", t.body);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(t.body["start"], 8064);
+    let intervals = t.body["intervals"].as_array().unwrap();
+    assert_eq!(intervals.len(), 2501);
+    assert!(intervals.iter().all(|s| *s == json!(150)));
+    let read =
+        logged(|v| v["event"] == "difficulty_block_times_read" && v["height"] == 10_564).await;
+    assert_eq!(read["headers"], 2501);
+    assert_eq!(read["network"], "shrincsnet");
 }
 
 #[tokio::test]
