@@ -51,17 +51,21 @@ The required node knows `--network testnet5` (BIP 95). It has no DNS seeds yet, 
 
 #### Shrincsnet
 
-[Shrincsnet](https://shrincsnet.com/) is a signet for testing post-quantum proposals. It needs a node built from rbitcoin's `master` at 2026-12-13 or later (a nightly image; no release has it yet), started as a signet with that network's settings, which its site publishes. On 2026-12-20 they were:
+[Shrincsnet](https://shrincsnet.com/) is a signet for testing Hashstone, a post-quantum proposal. It needs a node built from rbitcoin's `master` at 2026-12-23 or later (a nightly image; no release has it yet), started as a signet with that network's settings, which its site publishes. On 2026-12-23 they were:
 
 ```
 --network signet
---signet-challenge 512103e315631984f5d5cbe7e95fe0cf05e9807e90a951c63fa4c01935e59286fb612551ae
+--signet-challenge 512103ccf12d97810579693a7dc0b44666bd89cb6b04a7f08a01cf10bceb2388d94c9a51ae
 --signet-block-time 150
---test-activation-height p2mr@1850
+--test-activation-height hashstone@1
 --connect shrincsnet.com:38333
 ```
 
-The compose file's `NETWORK` does not cover it: run the node beside it ([The node in another compose project](#the-node-in-another-compose-project)) with these and the flags in the table above, and name it in the `SHRINCSNET_*` variables. The server checks the challenge above against the node's ([`CONFIG.md`](CONFIG.md#networks)), and counts its difficulty period as 8,064 blocks of 150 seconds. Activation heights are the node's business: when Shrincsnet activates another proposal, the node needs its flag (and often a newer build), the server nothing. There is no Lightning on it and its nodes are not counted ([`CONFIG.md`](CONFIG.md#lightning)).
+The compose file's `NETWORK` does not cover it: run the node beside it ([The node in another compose project](#the-node-in-another-compose-project)) with these and the flags in the table above, and name it in the `SHRINCSNET_*` variables. The server checks the challenge above against the node's ([`CONFIG.md`](CONFIG.md#networks)), and counts its difficulty period as 8,064 blocks of 150 seconds. Activation heights are the node's business: when Shrincsnet activates another proposal, the node needs its flag (and often a newer build), the server nothing.
+
+**When Shrincsnet restarts** on a new chain, as it did on 2026-12-23, it takes a new challenge, so the server needs a release that knows it: until then `/readyz` says `wrong_network` for it. Start the node on an empty data directory, and with the server stopped delete `shrincsnet.sqlite` (with its `-wal` and `-shm`) from the server's data volume. The new chain has the old one's first block, so the server cannot tell that the file is from the old chain.
+
+There is no Lightning on it and its nodes are not counted ([`CONFIG.md`](CONFIG.md#lightning)).
 
 ### The host
 

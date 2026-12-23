@@ -72,8 +72,9 @@ impl Network {
     /// name alone names the network: the default signet takes any signet, as it always has.
     pub fn signet_challenge(self) -> Option<&'static str> {
         match self {
+            // The chain started on 2026-12-23. The one before it had another challenge.
             Self::Shrincsnet => {
-                Some("512103e315631984f5d5cbe7e95fe0cf05e9807e90a951c63fa4c01935e59286fb612551ae")
+                Some("512103ccf12d97810579693a7dc0b44666bd89cb6b04a7f08a01cf10bceb2388d94c9a51ae")
             }
             Self::Mainnet | Self::Signet | Self::Testnet4 | Self::Testnet5 | Self::Regtest => None,
         }
