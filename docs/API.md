@@ -318,14 +318,16 @@ New routes follow this pattern; the code is `crates/server/src/api_v1.rs`.
 | `previousRetarget` | number | The change at the adjustment that started this period, in percent. `0` in the first period |
 | `previousTime` | integer | Timestamp of this period's first block, Unix seconds |
 | `nextRetargetHeight` | integer | Height of the next period's first block |
-| `timeAvg` | integer | Average time between this period's blocks so far, from their timestamps, in milliseconds. The target spacing (600,000; 150,000 on Shrincsnet) while the tip is the period's first block |
+| `timeAvg` | integer | Average time between this period's blocks so far, from their timestamps, in milliseconds. The target spacing (600,000; 150,000 on Shrincsnet) while the tip is the period's first block, and in the chain's first period (below) |
 | `adjustedTimeAvg` | integer | Always equal to `timeAvg` |
 | `timeOffset` | integer | Always `0` |
-| `expectedBlocks` | number | Blocks the period would have by now at the target spacing: one per 10 minutes, or per 150 seconds on Shrincsnet |
+| `expectedBlocks` | number | Blocks the period would have by now at the target spacing: one per 10 minutes, or per 150 seconds on Shrincsnet. In the chain's first period, the blocks it has |
 
 The projection follows consensus exactly: the retarget measures the time from the period's first block to its last (2015 intervals, so a period at exactly 10 minutes a block still raises difficulty by 0.05%), clamps it to between a quarter and four times two weeks, scales the target and stops at the network's minimum difficulty. Replaying 6 recent retargets on each of mainnet, signet and testnet4 from a synced node gave the bits the next period actually carried, every time; fixtures in `fixtures/difficulty/` keep 10 of them as tests.
 
 The remaining blocks are projected from now, or from the tip's timestamp if that is later, because the retarget measures block timestamps rather than our clock. It is recomputed once per new tip (two small Esplora reads: this period's first block and the previous period's) and on a reorg. A read stamped with a different tip than the one being computed is discarded and retried, so blocks from two branches are never combined.
+
+**A chain's first period has no pace to measure**, so it is expected at the target spacing. Its genesis block can be years older than block 1 (a custom signet reuses signet's, of 2020), and a new chain's first blocks are often mined at once. `difficultyChange` still measures from genesis, because the retarget does. Of the networks served this matters on regtest, and on Shrincsnet until block 8,064.
 
 | Network | What the answer means |
 |---|---|
@@ -333,13 +335,13 @@ The remaining blocks are projected from now, or from the tip's timestamp if that
 | Testnet4 | BIP94: a retarget scales the bits of the period's *first* block, because its last is usually a minimum-difficulty block mined after a 20-minute gap. `difficultyChange` and `previousRetarget` describe that real difficulty; minimum-difficulty blocks count toward the period and the average like any other. Miners often stamp blocks up to two hours ahead of the clock, which is why the projection starts from the tip's timestamp |
 | Testnet 5 | As mainnet: no minimum-difficulty blocks and no BIP94 (BIP 95). Its minimum difficulty is its genesis block's bits, `0x1a0fffff`, about 1,048,561, so a retarget never goes below that |
 | Shrincsnet | A signet whose blocks aim for 150 seconds: the period is still two weeks, so it is 8,064 blocks (`nextRetargetHeight` is a multiple of 8,064, a retarget measures 8,063 intervals) and every figure above counts against 150 seconds. Read from the node's rules, not yet checked against a real retarget: the chain's first is at height 8,064 |
-| Regtest | Never retargets. `difficultyChange` and `previousRetarget` are always `0`; the period fields still count toward height multiples of 2016, where nothing happens. Blocks mined in bulk make `timeAvg` near zero, and the first period's average starts at the 2011 genesis block |
+| Regtest | Never retargets. `difficultyChange` and `previousRetarget` are always `0`; the period fields still count toward height multiples of 2016, where nothing happens. Past the first period, blocks mined in bulk make `timeAvg` near zero |
 
 How we differ from the reference backend, measured side by side: progress, heights, block counts and `previousTime` match exactly and `previousRetarget` up to floating-point rounding. The reference's `timeAvg` divides the time from the period's first block to *now* by the blocks mined, so it grows between blocks and is wrong when the tip is ahead of the clock; ours uses the tip's timestamp. Its `difficultyChange` follows from that average: within 0.01 percentage points of ours on mainnet and signet, but about two points off on testnet4, where tips run hours ahead. `estimatedRetargetDate` and `remainingTime` differ accordingly.
 
 #### The period's block times
 
-`GET /app/difficulty/blocks` (each network's `/app`) is our own route for the home page's difficulty bars: `{"start": 977760, "intervals": [612, -299, 1043, …]}`, where `start` is the height of the period's first block and `intervals[i]` is the seconds between block `start + i` and the block before it, by their header timestamps, oldest first, up to the tip. Timestamps need not rise, so an interval can be negative; the chain's first block has none, and its entry is `null`. At most the period's 2016 entries, about 10 KB on mainnet at the end of a period (8064 on Shrincsnet).
+`GET /app/difficulty/blocks` (each network's `/app`) is our own route for the home page's difficulty bars: `{"start": 977760, "intervals": [612, -299, 1043, …]}`, where `start` is the height of the period's first block and `intervals[i]` is the seconds between block `start + i` and the block before it, by their header timestamps, oldest first, up to the tip. Timestamps need not rise, so an interval can be negative. The entries of the chain's first two blocks are `null`: the first has none, and the second's would count from genesis, which can be years older. At most the period's 2016 entries, about 10 KB on mainnet at the end of a period (8064 on Shrincsnet).
 
 The same task keeps it, after the answer above, so a failed read here never holds that answer back: on a block that extends the last tip in the same period it adds the tip's own timestamp and makes no call; after a restart, a reorg or a new period it reads the period's headers from Electrum in `blockchain.block.headers` calls of at most 2016 headers each (one; up to four on Shrincsnet; the tip's own header comes with the tip) and keeps them only if they chain unbroken to the tip. Headers, `Age`, the `503` before the first answer and caching are as for `/api/v1/difficulty-adjustment`. Code: `period_times` in `crates/server/src/difficulty.rs`, `chain_times` and `intervals` in `crates/engine/src/difficulty.rs`.
 

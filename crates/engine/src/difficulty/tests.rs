@@ -102,7 +102,7 @@ fn a_tip_ahead_of_the_clock_moves_the_timespan_not_the_date() {
     // Testnet4 tips often carry timestamps hours ahead of wall-clock time (up to two hours is
     // valid). The retarget measures those timestamps, so the projection starts from the tip;
     // the estimated date is still wall-clock.
-    let p = period(&TESTNET4, 0, 10, 600, LIMIT, LIMIT);
+    let p = period(&TESTNET4, 2016, 10, 600, LIMIT, LIMIT);
     let now = T0 + 6000 - 3600;
     let e = p.estimate(now * 1000);
     assert_eq!(e.estimated_retarget_ms, now * 1000 + 2006 * 600_000);
@@ -289,12 +289,12 @@ fn a_period_is_two_weeks_of_blocks_at_the_target_spacing() {
 
 #[test]
 fn shrincsnet_measures_its_period_against_150_seconds() {
-    // SHRINCSnet at height 6888: still in its first period, at the signet limit's bits.
+    // SHRINCSnet 6888 blocks into its second period, at the signet limit's bits.
     let limit = 0x1e03_77ae;
-    let on_pace = period(&SHRINCSNET, 0, 6888, 150, limit, limit);
+    let on_pace = period(&SHRINCSNET, 8064, 6888, 150, limit, limit);
     let e = on_pace.estimate((T0 + 6888 * 150) * 1000);
     assert_eq!(e.remaining_blocks, 8064 - 6888);
-    assert_eq!(e.next_retarget_height, 8064);
+    assert_eq!(e.next_retarget_height, 16_128);
     assert!(close(e.progress_percent, 6888.0 / 8064.0 * 100.0));
     assert_eq!(e.time_avg_ms, 150_000);
     assert!(close(e.expected_blocks, 6888.0));
@@ -315,6 +315,33 @@ fn shrincsnet_measures_its_period_against_150_seconds() {
     // Twice as fast as the target doubles difficulty.
     let fast = period(&SHRINCSNET, 8064, 8063, 75, limit, limit).estimate(NOW_MS);
     assert!((fast.difficulty_change - 100.0).abs() < 0.1, "{fast:?}");
+}
+
+#[test]
+fn a_chains_first_period_is_expected_at_the_target_spacing() {
+    // SHRINCSnet restarted on 2026-12-23 from signet's genesis block of 2020. At block 142, a
+    // pace measured from genesis said the next adjustment was 128,571 days away; one measured
+    // from block 1 would say 3 days, since the first hundred blocks were mined at once.
+    let limit = 0x1e03_77ae;
+    let (genesis, tip_time) = (1_598_918_400, 1_798_036_687);
+    let at = |height, time| {
+        Period::new(&SHRINCSNET, height, time, block(0, genesis, limit), None).unwrap()
+    };
+    let now = (tip_time + 60) * 1000;
+    let e = at(142, tip_time).estimate(now);
+    assert_eq!(e.time_avg_ms, 150_000);
+    assert_eq!(e.remaining_blocks, 7922);
+    assert_eq!(e.remaining_ms, 7922 * 150_000);
+    assert_eq!(e.estimated_retarget_ms, now + 7922 * 150_000);
+    assert_eq!(e.expected_blocks, 142.0);
+    // The retarget does measure from genesis: far over four times two weeks, so difficulty would
+    // fall fourfold, and stays only because it is at the limit already.
+    assert_eq!(e.difficulty_change, 0.0);
+    let harder = Period::new(&SHRINCSNET, 142, tip_time, block(0, genesis, BITS), None).unwrap();
+    assert!((harder.estimate(now).difficulty_change + 75.0).abs() < 1e-3);
+    // The next period is measured again, from its own first block.
+    let second = period(&SHRINCSNET, 8064, 100, 300, limit, limit).estimate(NOW_MS);
+    assert_eq!(second.time_avg_ms, 300_000);
 }
 
 #[test]
@@ -527,11 +554,12 @@ fn intervals_between_timestamps() {
         intervals(&[100, 700, 650, 1_300], true),
         vec![Some(600), Some(-50), Some(650)]
     );
-    // The chain's first block has none.
+    // The chain's first block has none, nor has the next: genesis can be years older.
     assert_eq!(
-        intervals(&[100, 700, 650], false),
-        vec![None, Some(600), Some(-50)]
+        intervals(&[100, 700, 650, 1_300], false),
+        vec![None, None, Some(-50), Some(650)]
     );
+    assert_eq!(intervals(&[100, 700], false), vec![None, None]);
     assert_eq!(intervals(&[100], true), Vec::<Option<i64>>::new());
     assert_eq!(intervals(&[100], false), vec![None]);
     assert_eq!(intervals(&[], false), Vec::<Option<i64>>::new());

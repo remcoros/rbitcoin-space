@@ -21,11 +21,12 @@ describe("groupBars", () => {
     ]);
   });
 
-  it("skips the chain's first block, which has no interval, and keeps a negative one", () => {
-    const bars = groupBars([null, 700, -100, 400], 12, 2016);
+  it("skips the chain's first two blocks, which have no interval, and keeps a negative one", () => {
+    const bars = groupBars([null, null, 700, -100, 400], 12, 2016);
     expect(bars).toHaveLength(168);
-    expect(bars[0]).toStrictEqual({ average: 1000 / 3, mined: 4 });
+    expect(bars[0]).toStrictEqual({ average: 1000 / 3, mined: 5 });
     expect(groupBars([null], 12, 2016)[0]).toStrictEqual({ average: undefined, mined: 1 });
+    expect(groupBars([null, null], 12, 2016)[0]).toStrictEqual({ average: undefined, mined: 2 });
   });
 });
 

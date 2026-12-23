@@ -149,9 +149,10 @@ pub struct Estimate {
     pub previous_time: u64,
     pub next_retarget_height: u32,
     /// Average time between this period's blocks so far, by their timestamps; the target
-    /// spacing while the tip is the period's first block.
+    /// spacing while the tip is the period's first block, and in the chain's first period.
     pub time_avg_ms: u64,
-    /// Blocks the period would have by now at one per target spacing.
+    /// Blocks the period would have by now at one per target spacing; the blocks it has in the
+    /// chain's first period.
     pub expected_blocks: f64,
 }
 
@@ -200,13 +201,19 @@ impl Period {
     /// average pace so far. The retarget measures block timestamps, so the projected timespan
     /// runs from the later of now and the tip's timestamp (testnet4 miners run hours ahead);
     /// the estimated date is wall-clock, from now.
+    ///
+    /// The chain's first period has no pace to measure: its genesis block can be stamped years
+    /// before block 1 (a custom signet reuses signet's, of 2020), and a new chain's first blocks
+    /// are often mined at once. It is expected at the target spacing. The retarget itself does
+    /// measure from genesis, so the expected change still does.
     pub fn estimate(&self, now_ms: u64) -> Estimate {
         let params = self.params;
         let spacing = params.pow_target_spacing as f64;
         let interval = interval(params);
         let mined = self.tip_height - self.start.height;
         let remaining_blocks = interval - mined;
-        let avg = if mined == 0 {
+        let first_period = self.start.height == 0;
+        let avg = if mined == 0 || first_period {
             spacing
         } else {
             self.tip_time.saturating_sub(self.start.time) as f64 / f64::from(mined)
@@ -234,7 +241,11 @@ impl Period {
             previous_time: self.start.time,
             next_retarget_height: self.start.height + interval,
             time_avg_ms: (avg * 1000.0).round() as u64,
-            expected_blocks: (since_start / spacing).max(0.0),
+            expected_blocks: if first_period {
+                f64::from(mined)
+            } else {
+                (since_start / spacing).max(0.0)
+            },
         }
     }
 }
@@ -255,13 +266,15 @@ pub fn chain_times(headers: &[Header], tip: &Header) -> Option<Vec<u32>> {
 
 /// Seconds between each block and the one before it, by their timestamps, from consecutive
 /// `times`. Timestamps need not rise, so an interval can be negative. With `before` false, the
-/// first time is the chain's first block, which has no interval (`None`).
+/// first time is the chain's first block, which has no interval (`None`), and neither has the
+/// block after it: a genesis block's timestamp does not say when mining began.
 pub fn intervals(times: &[u32], before: bool) -> Vec<Option<i64>> {
     let first = (!before && !times.is_empty()).then_some(None);
     let between = times
         .iter()
         .zip(times.iter().skip(1))
-        .map(|(a, b)| Some(i64::from(*b) - i64::from(*a)));
+        .enumerate()
+        .map(|(i, (a, b))| (before || i > 0).then(|| i64::from(*b) - i64::from(*a)));
     first.into_iter().chain(between).collect()
 }
 

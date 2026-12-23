@@ -250,7 +250,7 @@ async fn difficulty_adjustment(State(ctx): State<Arc<NetworkContext>>) -> Respon
 struct DifficultyBlocks {
     /// Height of the period's first block: `intervals[i]` is block `start + i`'s.
     start: u32,
-    /// `null` only for the chain's first block, which has none.
+    /// `null` only for the chain's first two blocks: genesis says nothing of when block 1 began.
     intervals: Vec<Option<i64>>,
 }
 
