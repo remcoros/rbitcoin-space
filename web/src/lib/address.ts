@@ -20,7 +20,12 @@ export interface Recognised {
   networks: readonly Network[];
 }
 
-export const TYPE_NAMES: Record<AddressType, { short: string; long: string }> = {
+interface TypeName {
+  short: string;
+  long: string;
+}
+
+const TYPE_NAMES: Record<AddressType, TypeName> = {
   p2pk: { short: "P2PK", long: "Pay to public key: paid to the key itself, which has no address" },
   p2pkh: { short: "P2PKH", long: "Pay to public key hash" },
   p2sh: { short: "P2SH", long: "Pay to script hash" },
@@ -31,6 +36,16 @@ export const TYPE_NAMES: Record<AddressType, { short: string; long: string }> = 
   witness: { short: "SegWit", long: "A SegWit version not yet in use" },
   sp: { short: "Silent payments", long: "Silent payments (BIP352): each payment is a new output" },
 };
+const P2MR: TypeName = { short: "P2MR", long: "Pay to Merkle root (SegWit v2)" };
+
+/**
+ * What `network` calls an address's type. Only Shrincsnet has P2MR (BIP360), the 32-byte v2
+ * program, and signet's and the testnets' addresses have the same form, so the form cannot tell.
+ */
+export const typeName = ({ address, type }: Recognised, network: Network): TypeName =>
+  network === "shrincsnet" && address.startsWith("tb1z") && address.length === 62
+    ? P2MR
+    : TYPE_NAMES[type];
 
 const TEST_NETWORKS: readonly Network[] = [
   "signet",

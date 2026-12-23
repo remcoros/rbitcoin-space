@@ -31,6 +31,18 @@ describe("read (describe)", () => {
     ["tb1pfees9rn5nz", "mainnet", "Signet, Testnet4, Testnet5 or Shrincsnet address", true],
     ["tb1pfees9rn5nz", "shrincsnet", "P2A address", true],
     ["tb1pfees9rn5nz", "testnet5", "P2A address", true],
+    [
+      "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc",
+      "shrincsnet",
+      "P2MR address",
+      true,
+    ],
+    [
+      "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc",
+      "signet",
+      "SegWit address",
+      true,
+    ],
     ["2ND8PB9RrfCaAcjfjP1Y6nAgFd9zWHYX4DN", "signet", "P2SH address", true],
     [
       "2ND8PB9RrfCaAcjfjP1Y6nAgFd9zWHYX4DN",

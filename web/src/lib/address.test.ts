@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { keyScript, recognise, scriptKey } from "./address";
+import { keyScript, type Recognised, recognise, scriptKey, typeName } from "./address";
 
 const TEST = ["signet", "testnet4", "testnet5", "shrincsnet", "regtest"];
 const TB = ["signet", "testnet4", "testnet5", "shrincsnet"];
@@ -135,5 +135,26 @@ describe("recognise", () => {
     `bc1q${"q".repeat(90)}`,
   ])("%j is not an address", (input) => {
     expect(recognise(input)).toBeNull();
+  });
+});
+
+describe("a type's name", () => {
+  const P2MR = "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc";
+  const on = (address: string, network: Parameters<typeof typeName>[1]) =>
+    typeName(recognise(address) as Recognised, network).short;
+
+  it("is P2MR for a 32-byte v2 program on Shrincsnet, and on no network that shares its form", () => {
+    expect(on(P2MR, "shrincsnet")).toBe("P2MR");
+    expect(on(P2MR.toUpperCase(), "shrincsnet")).toBe("P2MR");
+    for (const network of ["signet", "testnet4", "testnet5", "mainnet"] as const) {
+      expect(on(P2MR, network)).toBe("SegWit");
+    }
+  });
+
+  it("leaves Shrincsnet's other addresses as they are everywhere", () => {
+    // Another length, another version, and Taproot of the same length.
+    expect(on("tb1zw508d6qejxtdg4y5r3zarvaryvaxxpcs", "shrincsnet")).toBe("SegWit");
+    expect(on(P2MR.replace("tb1z", "tb1r"), "shrincsnet")).toBe("SegWit");
+    expect(on(P2MR.replace("tb1z", "tb1p"), "shrincsnet")).toBe("P2TR");
   });
 });

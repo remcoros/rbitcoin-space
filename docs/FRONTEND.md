@@ -616,7 +616,7 @@ What people wrote on the chain, read in the browser for the transaction page's c
 
 Shrincsnet runs Hashstone, a draft of post-quantum script rules that no other network has, so `pages/tx/hashstone.ts` reads it from the page's network and nothing changes elsewhere: the same bytes stay "Witness v2" there.
 
-- **P2MR** is a 32-byte witness v2 program (BIP360): a Taproot script path without the internal key, so its control block is 1 byte and 32 a step.
+- **P2MR** is a 32-byte witness v2 program (BIP360): a Taproot script path without the internal key, so its control block is 1 byte and 32 a step. Its `tb1z…` addresses have the same form on signet and the testnets, where they are a SegWit version not yet in use, so `typeName` in `lib/address.ts` takes the network the page is on.
 - **A key's kind is its length,** in a script leaf of version `0xc2` in P2MR (control byte `c3`) and in Taproot (`c2` or `c3`, by the parity of its key): 32 bytes secp256k1, 48 SHRINCS, 66 P-521. Any other leaf version is left as it is on every network.
 - **Which signature is whose** comes from running the script over the places of its witness items, never from their sizes. It follows the opcodes of keys in a row, thresholds, hash locks, time locks and a dropped label, which was every one of the 835 such spends in a page of each of Shrincsnet's first 201 blocks (2026-12-23), each signature's size then fitting its key. A script with any other opcode (a branch, say), over 10,000 bytes, or that throws a check's outcome away names no key at all: no chip is better than a wrong one.
 - **"2 of 3"** shows only where one threshold covers every key, or every key has to sign. An empty witness item is a key that did not sign.

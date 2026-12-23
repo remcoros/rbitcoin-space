@@ -661,6 +661,17 @@ describe("address page", () => {
     await until(() => expect(text(el)).toContain("This is not a valid address"));
   });
 
+  it.each([
+    ["shrincsnet", "P2MR", "Pay to Merkle root (SegWit v2)"],
+    ["signet", "SegWit", "A SegWit version not yet in use"],
+  ])("names a 32-byte v2 address on %s %s", (network, name, long) => {
+    const address = "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc";
+    serve({ [`/address/${address}`]: never, [`/address/${address}/txs`]: never });
+    const el = open(`/${network}/address/${address}`);
+    const type = el.querySelector(".address-type") as Element;
+    expect([text(type), type.getAttribute("title")]).toStrictEqual([name, long]);
+  });
+
   it("points a test-network address on mainnet to the network that serves it", async () => {
     serve({ "/app/config": { networks: ["mainnet", "signet"], version: "0" } });
     const tb = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
