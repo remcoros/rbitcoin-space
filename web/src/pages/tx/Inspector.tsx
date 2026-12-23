@@ -1,12 +1,15 @@
 import { createMemo, createSignal, flush, For, Match, Show, Switch } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount } from "../../components/Amount";
+import { type Column, DataTable } from "../../components/DataTable";
 import { Hash } from "../../components/Hash";
 import { scriptKey } from "../../lib/address";
 import type { Outspend, Transaction, Vin, Vout } from "../../lib/esplora";
-import { formatSize, groupDigits } from "../../lib/format";
+import { formatSize, groupDigits, MISSING } from "../../lib/format";
 import type { Lookalike } from "../../lib/lookalike";
 import { paths } from "../../lib/network";
+import { useNetwork } from "../../lib/page";
+import { sameContent } from "../../lib/steady";
 import type { TagPart } from "../block/chain";
 import {
   coinbaseText,
@@ -20,6 +23,7 @@ import { Code } from "./Code";
 import { ChainWords, type Selection } from "./Flow";
 import { MarkedAddress } from "./Lookalike";
 import { returnFocus } from "./flash";
+import { isP2mr, type KeyKind, type Leaf, leafOf, scriptName, type SignerKey } from "./hashstone";
 import { classify, disassemble, isText, lastPush, opReturnData } from "./script";
 import {
   coinbaseHeight,
@@ -40,6 +44,63 @@ function Fact(props: { label: string; children: JSX.Element }) {
     <div class="tx-fact">
       <dt>{props.label}</dt>
       <dd>{props.children}</dd>
+    </div>
+  );
+}
+
+/** An output script's type, with P2MR's name in full: few have met it. */
+function ScriptType(props: { hex: string }) {
+  const network = useNetwork();
+  return (
+    <Fact label="Script type">
+      {scriptName(props.hex, network())}
+      <Show when={isP2mr(props.hex, network())}>
+        <span class="tx-fact__sub">Pay to Merkle root (witness v2)</span>
+      </Show>
+    </Fact>
+  );
+}
+
+const KEY_ABOUT: Record<KeyKind, string> = {
+  SHRINCS: "Hash-based, post-quantum",
+  "P-521": "Elliptic curve, 521 bits",
+  secp256k1: "Elliptic curve, Bitcoin's usual keys",
+};
+
+const SIGNER_COLUMNS: Column<SignerKey>[] = [
+  {
+    header: "Key",
+    cell: (k) => (
+      <>
+        {k.kind}
+        <span class="tx-signers__about">{KEY_ABOUT[k.kind]}</span>
+      </>
+    ),
+  },
+  { header: "Signed", cell: (k) => (k.size > 0 ? "Yes" : "Not used") },
+  {
+    header: "Size, B",
+    numeric: true,
+    cell: (k) => (k.size > 0 ? groupDigits(k.size) : MISSING),
+  },
+];
+
+/** The keys a script leaf checks, in its order, and what each one signed with. */
+function Signers(props: { leaf: Leaf }) {
+  const caption = () => {
+    const { keys, need } = props.leaf;
+    if (keys.length === 1) return "Signature";
+    return need === null ? "Signatures" : `Signatures, ${need} of ${keys.length} needed`;
+  };
+  return (
+    <div class="tx-signers">
+      <DataTable
+        caption={caption()}
+        showCaption
+        columns={SIGNER_COLUMNS}
+        rows={props.leaf.keys}
+        rowClass={(k) => (k.size > 0 ? undefined : "tx-signers__unused")}
+      />
     </div>
   );
 }
@@ -88,6 +149,8 @@ export function Inspector(props: {
   lookalike?: ReadonlyMap<string, Lookalike> | undefined;
   /** False for a transaction the node does not have: no output says whether it is spent. */
   known?: boolean | undefined;
+  /** True for a transaction from the reader, not the node: its signatures are unchecked. */
+  pasted?: boolean | undefined;
 }) {
   const title = () =>
     `${props.selected.side === "in" ? "Input" : "Output"} ${props.selected.index}`;
@@ -112,7 +175,14 @@ export function Inspector(props: {
       </div>
       <Switch>
         <Match when={props.selected.side === "in" && props.tx.vin?.[props.selected.index]}>
-          {(vin) => <InputDetails vin={vin()} tx={props.tx} lookalike={props.lookalike} />}
+          {(vin) => (
+            <InputDetails
+              vin={vin()}
+              tx={props.tx}
+              lookalike={props.lookalike}
+              pasted={props.pasted}
+            />
+          )}
         </Match>
         <Match when={props.selected.side === "out" && props.tx.vout[props.selected.index]}>
           {(vout) => (
@@ -175,6 +245,7 @@ function InputDetails(props: {
   vin: Vin;
   tx: Transaction;
   lookalike: ReadonlyMap<string, Lookalike> | undefined;
+  pasted: boolean | undefined;
 }) {
   const inscription = createMemo(() => inscriptionOf(props.vin));
   const text = createMemo(() => inputText(props.vin, SHOW_ALL_MAX)?.parts ?? null);
@@ -185,10 +256,18 @@ function InputDetails(props: {
   const prevKind = () =>
     props.vin.prevout ? classify(props.vin.prevout.scriptpubkey).kind : undefined;
   const witness = () => props.vin.witness ?? [];
-  // The script a P2SH, P2WSH or taproot script-path spend reveals, named the way its type names it.
+  const network = useNetwork();
+  // The leaf held while an answer comes again the same, so the table of keys keeps its rows.
+  const leaf = createMemo(() => (props.pasted ? null : leafOf(props.vin, network())), {
+    equals: sameContent,
+  });
+  // The script a P2SH, P2WSH, P2MR or taproot script-path spend reveals, named the way its type
+  // names it.
   const inner = createMemo((): { label: string; hex: string } | null => {
     const w = witness();
     const kind = prevKind();
+    const l = leaf();
+    if (l) return { label: "Tapscript", hex: l.script };
     if (kind === "p2wsh" && w.length > 0) return { label: "Witness script", hex: w.at(-1) ?? "" };
     if (kind === "p2tr") {
       const t = tapscript(props.vin);
@@ -241,7 +320,7 @@ function InputDetails(props: {
                     {(a) => <Address address={a()} lookalike={props.lookalike} />}
                   </Show>
                 </Fact>
-                <Fact label="Script type">{classify(p().scriptpubkey).label}</Fact>
+                <ScriptType hex={p().scriptpubkey} />
               </>
             )}
           </Show>
@@ -266,6 +345,13 @@ function InputDetails(props: {
           </Fact>
         </Show>
       </dl>
+      <Show when={leaf()}>
+        {(l) => (
+          <Show when={l().keys.length > 0}>
+            <Signers leaf={l()} />
+          </Show>
+        )}
+      </Show>
       <div class="tx-codes">
         <Show when={coinbase()}>
           {(parts) => <TextWell label="Coinbase text" parts={parts()} />}
@@ -285,7 +371,16 @@ function InputDetails(props: {
               Witness, {groupDigits(witness().length)} item{witness().length === 1 ? "" : "s"}
             </p>
             <For each={witness().slice(0, witnessShown())}>
-              {(item, i) => <Code label={`Item ${i()}`} value={item} bytes={item.length / 2} />}
+              {(item, i) => {
+                const what = () => leaf()?.items[i()];
+                return (
+                  <Code
+                    label={`Item ${i()}${what() ? `, ${what()}` : ""}`}
+                    value={item}
+                    bytes={item.length / 2}
+                  />
+                );
+              }}
             </For>
             <Show when={witness().length > witnessShown()}>
               <button class="btn" type="button" onClick={() => setWitnessPresses((n) => n + 1)}>
@@ -327,7 +422,7 @@ function OutputDetails(props: {
             {(a) => <Address address={a()} lookalike={props.lookalike} />}
           </Show>
         </Fact>
-        <Fact label="Script type">{kind().label}</Fact>
+        <ScriptType hex={props.vout.scriptpubkey} />
         {/* An output of a transaction nobody has yet is neither spent nor unspent. */}
         <Show when={props.known || props.unspendable}>
           <Fact label="Spent">

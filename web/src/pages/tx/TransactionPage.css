@@ -306,6 +306,20 @@
     font-weight: var(--weight-bold);
     font-size: var(--text-sm);
   }
+  /* The keys an input's script checks, and which of them signed (Shrincsnet only). */
+  .tx-signers .table__caption {
+    color: var(--color-text);
+    font-weight: var(--weight-bold);
+  }
+  .tx-signers__about {
+    display: block;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    white-space: normal;
+  }
+  .tx-signers__unused {
+    color: var(--color-text-muted);
+  }
   .tx-code {
     display: grid;
     gap: var(--space-1);
@@ -906,6 +920,26 @@
     gap: 0 var(--space-2);
     color: var(--color-text-muted);
     font-size: var(--text-xs);
+  }
+  /* The kinds of key that signed (Shrincsnet only), each a chip as the Stratum V2 mark is
+     (block/parts.css): neutral, as it names a kind and not a fee, a status or a control. */
+  .tx-flow__meta:has(.tx-keys) {
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    padding-block: var(--space-1);
+  }
+  .tx-keys {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .tx-key {
+    flex: none;
+    padding: 0 var(--space-2);
+    border: 1px solid var(--color-line-strong);
+    border-radius: var(--radius-pill);
+    line-height: var(--leading-tight);
+    white-space: nowrap;
   }
   /* A card's lines hold a control each (docs/DESIGN.md "Touch"): the address and spent links keep
      their line's height, and the open button has the 44 px target. */

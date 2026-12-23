@@ -1,21 +1,22 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount } from "../../components/Amount";
 import { FeeRate } from "../../components/FeeRate";
 import { Hash } from "../../components/Hash";
 import { Link } from "../../components/Link";
 import { scriptKey } from "../../lib/address";
-import type { Outspend, Transaction, Vout } from "../../lib/esplora";
+import type { Outspend, Transaction, Vin, Vout } from "../../lib/esplora";
 import { feeColor, groupDigits } from "../../lib/format";
 import type { Lookalike } from "../../lib/lookalike";
-import { paths } from "../../lib/network";
+import { type Network, paths } from "../../lib/network";
+import { useNetwork } from "../../lib/page";
 import type { TagPart } from "../block/chain";
 import { type ChainText, coinbaseText, inputText, outputText } from "./chaintext";
 import { LookalikeTag } from "./Lookalike";
 import { bringIntoView, cardId, clearFlash, nextFrame, setOpener, SHOW } from "./flash";
+import { leafOf, scriptName } from "./hashstone";
 import { CardMarks } from "./Privacy";
 import type { Mark } from "./privacytext";
-import { classify } from "./script";
 import {
   cssMs,
   FIRST_SHOWN,
@@ -35,9 +36,39 @@ export interface Selection {
 }
 
 /** What a card names when there is no address: the script type, and an OP_RETURN's size when its data is not text. */
-function scriptLabel(out: Vout): string {
+function scriptLabel(out: Vout, network: Network): string {
   const about = outputText(out)?.about;
-  return about ? `OP_RETURN, ${about}` : classify(out.scriptpubkey).label;
+  return about ? `OP_RETURN, ${about}` : scriptName(out.scriptpubkey, network);
+}
+
+/**
+ * An input's script type. Where a key can be of several kinds (hashstone.ts), also how many of its
+ * keys had to sign, and a chip for each kind that did.
+ */
+function SpentType(props: { vin: Vin; script: string; pasted: boolean | undefined }) {
+  const network = useNetwork();
+  const leaf = createMemo(() => (props.pasted ? null : leafOf(props.vin, network())));
+  const signed = () => [
+    ...new Set((leaf()?.keys ?? []).filter((k) => k.size > 0).map((k) => k.kind)),
+  ];
+  const of = () => {
+    const l = leaf();
+    return l && l.keys.length > 1 && l.need !== null ? `, ${l.need} of ${l.keys.length}` : "";
+  };
+  return (
+    <>
+      <span>
+        {scriptName(props.script, network())}
+        {of()}
+      </span>
+      <Show when={signed().length > 0}>
+        <span class="tx-keys">
+          <span class="visually-hidden">signed with</span>
+          <For each={signed()}>{(kind) => <span class="tx-key">{kind}</span>}</For>
+        </span>
+      </Show>
+    </>
+  );
 }
 
 /** Chain text as text nodes: hidden runs as muted dots (six at most), counted in their title. */
@@ -121,7 +152,11 @@ export function Flow(props: {
   /** False for a transaction the node does not have: its outputs exist nowhere yet, so no card
    * says whether one is spent. */
   known?: boolean | undefined;
+  /** True for a transaction from the reader, not the node: its signatures are unchecked, so no
+   * card says who signed. */
+  pasted?: boolean | undefined;
 }) {
+  const network = useNetwork();
   const [inPresses, setInPresses] = createSignal(0);
   const [outPresses, setOutPresses] = createSignal(0);
   const vin = () => props.tx.vin ?? [];
@@ -312,7 +347,7 @@ export function Flow(props: {
   const who = (out: Vout | null | undefined): JSX.Element => (
     <Show
       when={payee(out)}
-      fallback={<span class="tx-flow__label">{out ? scriptLabel(out) : "Unknown"}</span>}
+      fallback={<span class="tx-flow__label">{out ? scriptLabel(out, network()) : "Unknown"}</span>}
     >
       {(a) => <Hash value={a()} href={paths.address(a())} fit copy={false} />}
     </Show>
@@ -389,9 +424,11 @@ export function Flow(props: {
                   <Show when={marked(input.prevout)}>
                     <LookalikeTag />
                   </Show>
-                  {input.prevout && payee(input.prevout)
-                    ? classify(input.prevout.scriptpubkey).label
-                    : ""}
+                  <Show when={payee(input.prevout) === undefined ? null : input.prevout}>
+                    {(p) => (
+                      <SpentType vin={input} script={p().scriptpubkey} pasted={props.pasted} />
+                    )}
+                  </Show>
                   <CardMarks marks={props.marks?.get(`in:${i()}`)} onFollow={props.onMark} />
                 </span>
                 <Memo t={inputText(input)} label />
@@ -452,7 +489,7 @@ export function Flow(props: {
                   <LookalikeTag />
                 </Show>
                 <Show when={payee(out)}>
-                  <span>{classify(out.scriptpubkey).label}</span>
+                  <span>{scriptName(out.scriptpubkey, network())}</span>
                 </Show>
                 <Spent
                   unspendable={whyUnspendable(props.tx, out) !== null}

@@ -612,6 +612,17 @@ What people wrote on the chain, read in the browser for the transaction page's c
 - **OP_RETURN text** is its data when it reads as text (`isText`: valid UTF-8, at most a fifth escaped); otherwise the card names its size.
 - **An inscription** is the first ordinals envelope in the tapscript of a taproot script-path spend (the item before the control block, past an annex): `OP_FALSE OP_IF "ord"`, tag and value pushes (1 is the content type, 9 the content encoding, others skipped), an empty push, the body's pushes, `OP_ENDIF`. Anything broken (a push past the end, an opcode that pushes nothing, no `OP_ENDIF`) is no inscription. The reader takes at most 10,000 script steps and keeps the first 128 KiB of the body. Its text is shown when the content type is `text/*` or `application/json`, it is not compressed, and the body reads as text; anything else is named by type and size, never decoded or drawn.
 
+### Kinds of key on Shrincsnet
+
+Shrincsnet runs Hashstone, a draft of post-quantum script rules that no other network has, so `pages/tx/hashstone.ts` reads it from the page's network and nothing changes elsewhere: the same bytes stay "Witness v2" there.
+
+- **P2MR** is a 32-byte witness v2 program (BIP360): a Taproot script path without the internal key, so its control block is 1 byte and 32 a step.
+- **A key's kind is its length,** in a script leaf of version `0xc2` in P2MR (control byte `c3`) and in Taproot (`c2` or `c3`, by the parity of its key): 32 bytes secp256k1, 48 SHRINCS, 66 P-521. Any other leaf version is left as it is on every network.
+- **Which signature is whose** comes from running the script over the places of its witness items, never from their sizes. It follows the opcodes of keys in a row, thresholds, hash locks, time locks and a dropped label, which was every one of the 835 such spends in a page of each of Shrincsnet's first 201 blocks (2026-12-23), each signature's size then fitting its key. A script with any other opcode (a branch, say), over 10,000 bytes, or that throws a check's outcome away names no key at all: no chip is better than a wrong one.
+- **"2 of 3"** shows only where one threshold covers every key, or every key has to sign. An empty witness item is a key that did not sign.
+- **Only for a transaction from the node,** which has checked its signatures. The broadcast and decoder pages show one the reader pasted, so there P2MR is named and no key is.
+- `fixtures/hashstone/shrincsnet.json` holds seven recorded transactions of these shapes.
+
 ### Lookalike addresses
 
 Address poisoning: someone grinds an address whose ends agree with one the reader uses (their own, or one they paid), puts it in their history with a small payment, and hopes it is copied from there later. The address page's history (`History`, so an ordinary address and a kept one whose whole history the server pages) marks a row whose transaction names a lookalike with a caution note under it, and leads the page with a notice that says so (`pages/address/lookalike.ts`, `LookalikeWarning.tsx`, `LookalikeNotice.tsx`; the look is in [`DESIGN.md`](DESIGN.md#address-not-in-the-prototype)). It says the address "may be" poisoning, never that it is.
