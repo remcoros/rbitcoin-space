@@ -15,6 +15,7 @@ const domUnitTests = [
   "src/lib/live.test.ts",
   "src/lib/summary.test.ts",
   "src/components/strip/past.test.ts",
+  "src/pages/faucet/faucet.test.ts",
   "src/pages/tx/flash.test.ts",
   "src/palette/match.test.ts",
   "src/shell/Header.test.ts",
