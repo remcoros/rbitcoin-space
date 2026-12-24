@@ -86,7 +86,7 @@ test("the strip scrolls right into the past, down to block 0, and back to now", 
   });
   await page.goto("/regtest/");
   const lane = page.getByRole("list", { name: "Mined blocks, newest first" });
-  const scroller = page.locator(".home-strip__scroller");
+  const scroller = page.locator(".block-strip__scroller");
   await expect(lane.getByRole("link").first()).toHaveAccessibleName(/^Block 110,/);
   const back = page.getByRole("button", { name: "Back to now" });
   await expect(back).toHaveCount(0);
@@ -108,7 +108,7 @@ test("the strip scrolls right into the past, down to block 0, and back to now", 
   expect(box?.height).toBeGreaterThanOrEqual(touch ? 44 : 32);
   await back.click();
   await expect(back).toHaveCount(0);
-  await expect(page.locator(".home-strip__now")).toBeInViewport();
+  await expect(page.locator(".block-strip__now")).toBeInViewport();
   await expect(lane.getByRole("link", { name: /^Block 110,/ })).toBeInViewport();
 });
 
@@ -117,7 +117,7 @@ test("a mouse drags the strip into the past, it glides on, and a drag opens no b
 }) => {
   await page.goto("/regtest/");
   const lane = page.getByRole("list", { name: "Mined blocks, newest first" });
-  const scroller = page.locator(".home-strip__scroller");
+  const scroller = page.locator(".block-strip__scroller");
   await expect(lane.getByRole("link").first()).toHaveAccessibleName(/^Block 110,/);
   const left = () => scroller.evaluate((el) => el.scrollLeft);
   // No bar to aim for: the strip is moved by hand.
@@ -182,7 +182,7 @@ test("a mouse drags the strip into the past, it glides on, and a drag opens no b
   await expect(scroller).not.toHaveAttribute("data-dragging");
   await expect(flick).toPass();
   await page.getByRole("button", { name: "Back to now" }).click();
-  await expect(page.locator(".home-strip__now")).toBeInViewport();
+  await expect(page.locator(".block-strip__now")).toBeInViewport();
   await expect(page.getByRole("button", { name: "Back to now" })).toHaveCount(0);
 
   // A press that does not move is still a click on the block.

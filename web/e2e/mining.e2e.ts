@@ -66,7 +66,8 @@ test.describe("in a wide prose font", () => {
     }
   });
 
-  // Regtest's own "98 empty", and counts as large as mainnet's all-time ones from a routed answer.
+  // Regtest's own empty count (98 from follow's newest 100 blocks, 109 once the backfill reaches
+  // the mining cache), and counts as large as mainnet's all-time ones from a routed answer.
   // Under its name the note once ran on past its column and over the Share figure beside it. Last,
   // the counts drawn larger than the text round them, as a browser's minimum font size draws them
   // without changing what an em is: a column sized in em was then narrower than its count.
@@ -97,10 +98,12 @@ test.describe("in a wide prose font", () => {
         await page.goto("/regtest/mining?period=all");
         const notes = page.locator(".mining-pool__empty");
         // Regtest's answer in place of the routed one would pass having drawn no large count.
+        // Regtest's own count moves from 98 to 109 once the backfill's 11 oldest blocks reach the
+        // mining cache (each side is written whole), so either may be on the page.
         await expect(notes).toHaveText(
           counts === "large"
             ? [/^52\s560\sempty$/, /^12\s345\sempty$/, /^98\sempty$/]
-            : [/^98\sempty$/],
+            : [/^(?:98|109)\sempty$/],
           { timeout: 30_000 },
         );
         // Hidden notes match their text and give no boxes, so every check below would pass on none.
@@ -470,6 +473,17 @@ test("the share graphics draw each period's six largest pools, each in its own c
     );
     return route.fulfill({ json: weeks });
   });
+  // Each block's pool, a few of every pool's, for the weave of a month and shorter.
+  await page.route(/\/app\/mining\/blocks\/pools\/\w+$/, (route) => {
+    const names = orders[period(route.request().url())] ?? [];
+    const now = Math.floor(Date.now() / 1000);
+    const blocks = Array.from({ length: names.length * 3 }, (_, k) => [
+      now - (names.length * 3 - k) * 600,
+      1000 + k,
+      (k % names.length) + 1,
+    ]);
+    return route.fulfill({ json: blocks });
+  });
   const seen = new Map<string, string>();
   const remember = (swatches: (readonly [string, string])[], where: string) => {
     for (const [name, colour] of swatches) {
@@ -481,12 +495,31 @@ test("the share graphics draw each period's six largest pools, each in its own c
   for (const id of ["24h", "1w", "1m", "1y", "all"]) {
     await page.goto(`/regtest/mining?period=${id}`);
     const pools = page.getByRole("region", { name: "Pools" });
-    // Every period has the bar over the table; its parts name their pools.
-    const parts = pools.locator(".mining-sharebar .mining-period-shares__part");
+    // A month and shorter weave each block in its pool's colour over the table; longer periods
+    // have the bar. Either names its pools, the rest as "Other pools".
+    const woven = id === "24h" || id === "1w" || id === "1m";
+    const parts = woven
+      ? pools.locator(".mining-weave__row rect[data-pool]")
+      : pools.locator(".mining-sharebar .mining-period-shares__part");
     await expect(parts.first()).toBeAttached({ timeout: 30_000 });
-    const swatches = await parts.evaluateAll((items) =>
-      items.map((el) => [el.dataset["pool"] ?? "", getComputedStyle(el).backgroundColor] as const),
+    const drawnParts = await parts.evaluateAll((items) =>
+      items.map(
+        (el) =>
+          [
+            el.dataset["pool"] ?? "",
+            getComputedStyle(el)[el instanceof SVGElement ? "fill" : "backgroundColor"],
+          ] as const,
+      ),
     );
+    // The weave in table order, once each, so it reads as the bar does; a name off the list last.
+    const byName = new Map(drawnParts);
+    const known = [...(orders[id] ?? []), "Other pools"];
+    const swatches = woven
+      ? [...known, ...[...byName.keys()].filter((n) => !known.includes(n))].flatMap((name) => {
+          const colour = byName.get(name);
+          return colour === undefined ? [] : [[name, colour] as const];
+        })
+      : drawnParts;
     // The pools drawn on their own are the table's first six, in its order.
     const table = pools.getByRole("table", { name: /^Pools ranked by blocks found/ });
     const top = (await table.locator("tbody tr").allInnerTexts())

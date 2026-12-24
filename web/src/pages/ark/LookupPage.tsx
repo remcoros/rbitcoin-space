@@ -6,7 +6,7 @@ import { Link } from "../../components/Link";
 import { Empty, ErrorState, Loading } from "../../components/States";
 import { createRequest } from "../../lib/api";
 import { loadConfig } from "../../lib/config";
-import { isNetwork, onNetwork, paths } from "../../lib/network";
+import { onNetwork, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
 import { parseOutpoint } from "./arkade/vtxo";
 import { ask, names, offered, verdict } from "./lookup";
@@ -23,36 +23,38 @@ export default function LookupPage() {
     return o ? `${o.txid}:${o.vout}` : undefined;
   };
   const [config] = createRequest(() => true, loadConfig);
-  const impls = createMemo(() => offered(config()?.ark[network()]));
-  // A string, so the same lookup worked out again asks nothing.
-  const key = createMemo(() => {
-    const i = id();
-    return i === undefined || config.loading || impls().length === 0
+  // The same implementations are the same list, so the request does not ask again for an equal one.
+  const impls = createMemo(() => offered(config()?.ark[network()]), {
+    equals: (a, b) => a.length === b.length && a.every((m, i) => m.id === b[i]?.id),
+  });
+  // Compared part by part, so the same lookup worked out again asks nothing.
+  const lookup = () => {
+    const o = outpoint();
+    return o === undefined || config.loading || impls().length === 0
       ? false
-      : `${network()} ${i} ${impls()
-          .map((m) => m.id)
-          .join(",")}`;
-  });
-  const [answers, { refetch }] = createRequest(key, async (k, signal) => {
-    const [n = "", txid = "", vout = ""] = k.replace(":", " ").split(" ");
-    const net = isNetwork(n) ? n : "mainnet";
-    const list = impls();
-    return {
-      net,
-      list,
-      verdict: verdict(
-        list,
-        await Promise.all(list.map((m) => ask(net, m, txid, Number(vout), signal))),
-      ),
-    };
-  });
+      : ([network(), o.txid, o.vout, impls()] as const);
+  };
+  const [answers, { refetch }] = createRequest(lookup, async ([net, txid, vout, list], signal) => ({
+    net,
+    at: `${txid}:${vout}`,
+    list,
+    verdict: verdict(list, await Promise.all(list.map((m) => ask(net, m, txid, vout, signal)))),
+  }));
 
-  createEffect(answers, (a) => {
-    const i = id();
-    if (a?.verdict.kind === "one" && i !== undefined) {
-      navigate(onNetwork(a.net, a.verdict.impl.page(i)), { replace: true });
-    }
-  });
+  // The answer for the VTXO and network shown, never the one before while a new lookup runs.
+  const current = () => {
+    const a = answers.state === "ready" ? answers() : undefined;
+    return a && a.at === id() && a.net === network() ? a : undefined;
+  };
+
+  createEffect(
+    () => [current(), id()] as const,
+    ([a, i]) => {
+      if (a?.verdict.kind === "one" && i !== undefined) {
+        navigate(onNetwork(a.net, a.verdict.impl.page(i)), { replace: true });
+      }
+    },
+  );
 
   return (
     <div class="wrap ark-lookup">
@@ -68,7 +70,7 @@ export default function LookupPage() {
               <Match when={!config.loading && impls().length === 0}>
                 <Empty title="No Ark server is set up on this network" />
               </Match>
-              <Match when={answers.state === "ready" ? answers()?.verdict : undefined}>
+              <Match when={current()?.verdict}>
                 {(v) => (
                   <Switch>
                     <Match when={v().kind === "many" ? v() : undefined}>
@@ -76,7 +78,7 @@ export default function LookupPage() {
                     </Match>
                     <Match when={v().kind === "none" ? v() : undefined}>
                       {(none) => (
-                        <NotFound verdict={none()} all={answers()?.list ?? []} retry={refetch} />
+                        <NotFound verdict={none()} all={current()?.list ?? []} retry={refetch} />
                       )}
                     </Match>
                   </Switch>

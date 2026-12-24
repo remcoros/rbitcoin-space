@@ -30,6 +30,10 @@ pub struct BlockchainInfo {
     pub pruned: bool,
     /// The last height rbitcoin has pruned, absent until it drops data.
     pub pruneheight: Option<u32>,
+    /// A signet's block-signing challenge, in hex; absent on every other chain. It tells a
+    /// custom signet from the default one, which share the chain name `signet`.
+    #[serde(default)]
+    pub signet_challenge: Option<String>,
 }
 
 /// `getblockheader` with `verbose = true`.
@@ -508,6 +512,25 @@ pub struct SmartFee {
     pub blocks: u32,
     #[serde(default)]
     pub errors: Vec<String>,
+}
+
+/// Public observations from `getpeerinfo`. Never decode addresses, permissions or session IDs.
+#[derive(Deserialize)]
+pub struct PeerInfo {
+    pub inbound: bool,
+    pub network: String,
+    pub transport_protocol_type: String,
+    pub subver: String,
+    pub version: u32,
+    pub conntime: u64,
+}
+
+/// Only the opt-in samplers need the remote socket. Never log or serialize this row.
+#[derive(Deserialize)]
+pub struct PeerSample {
+    #[serde(flatten)]
+    pub peer: PeerInfo,
+    pub addr: String,
 }
 
 /// `getnetworkinfo`.

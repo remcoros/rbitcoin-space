@@ -195,12 +195,6 @@
         0 0 0 5.5px transparent;
     }
   }
-  @keyframes tx-land {
-    from {
-      transform: scale(0.4);
-      opacity: 0;
-    }
-  }
   @keyframes tx-fade {
     from {
       opacity: 0;
@@ -311,6 +305,20 @@
   .tx-witness__title {
     font-weight: var(--weight-bold);
     font-size: var(--text-sm);
+  }
+  /* The keys an input's script checks, and which of them signed (Shrincsnet only). */
+  .tx-signers .table__caption {
+    color: var(--color-text);
+    font-weight: var(--weight-bold);
+  }
+  .tx-signers__about {
+    display: block;
+    color: var(--color-text-muted);
+    font-size: var(--text-xs);
+    white-space: normal;
+  }
+  .tx-signers__unused {
+    color: var(--color-text-muted);
   }
   .tx-code {
     display: grid;
@@ -475,6 +483,22 @@
     fill: none;
     stroke: var(--color-text-muted);
     stroke-width: 1.4;
+  }
+  .tx-chime {
+    color: var(--color-text-muted);
+  }
+  .tx-chime[aria-pressed="true"] {
+    color: var(--color-text);
+  }
+  .tx-chime__icon {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   @keyframes tx-breathe {
     50% {
@@ -722,87 +746,11 @@
     margin-top: calc(var(--space-3) * -1);
   }
 
-  /* ---- The block strip in small: dashed to come, the "now" line, solid mined ---- */
-  .tx-strip {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    width: min(100%, 15rem);
-    height: 1.25rem;
-    margin-block: 2px;
-  }
-  .tx-strip__track,
-  .tx-strip__mined {
-    position: relative;
-    display: flex;
-    gap: 3px;
-    flex: var(--p) 1 0;
-    min-width: 0;
-    height: 0.875rem;
-  }
-  .tx-strip__mined {
-    flex-grow: var(--m);
-    flex-direction: row-reverse;
-  }
-  .tx-strip__slot {
-    flex: 1 1 0;
-    min-width: 6px;
-    border: 1.5px dashed var(--color-line-strong);
-    border-radius: var(--radius-s);
-  }
-  .tx-strip__slot--mined {
-    position: relative;
-    display: grid;
-    place-items: center;
-    border-style: solid;
-    background: var(--color-surface-sunken);
-  }
-  .tx-strip__slot.is-here {
-    border-color: var(--color-text);
-  }
-  /* The transaction: one square in its fee colour, travelling only when its block changes. */
-  .tx-strip__marker {
-    position: absolute;
-    top: 0;
-    left: 0;
-    display: grid;
-    place-items: center;
-    width: calc((100% + 3px) / var(--p) - 3px);
-    height: 100%;
-    transform: translateX(calc(var(--i) * (100% + 3px)));
-    transition: transform var(--dur-slow) var(--ease-in-out);
-  }
-  .tx-strip__marker::before,
-  .tx-strip__slot.is-here::before {
-    content: "";
-    width: 8px;
-    height: 8px;
-    border-radius: 1px;
-    background: var(--c);
-  }
-  .tx-strip__marker::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border: 1.5px dashed var(--color-text);
-    border-radius: var(--radius-s);
-  }
-  /* The one moment on this page: it lands in its block when it confirms while you watch. */
-  .tx-strip__slot.is-landed::before {
-    animation: tx-land var(--dur-slow) var(--ease-settle) both;
-  }
-  .tx-strip__now {
-    flex: none;
-    align-self: stretch;
-    width: 2px;
-    margin-inline: 2px;
-    background: repeating-linear-gradient(to bottom, var(--color-text) 0 3px, transparent 3px 6px);
-  }
-
   /* ---- The flow beside the side panel ---- */
+  /* The flow across the page, the facts under it (docs/DESIGN.md "Transaction"). */
   .tx-main {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-5);
   }
   .tx-main__flow {
@@ -816,41 +764,15 @@
     gap: var(--space-5);
     min-width: 0;
   }
-  /* Beside the flow it stays in view; an inspector covers it in the same room, so opening one
-     moves nothing on the page (the details keep the room's height while hidden). */
-  .tx-rail__details,
-  .tx-rail__over > .tx-inspector {
-    position: sticky;
-    top: calc(var(--header-h, 0px) + var(--space-4));
-    max-height: calc(100dvh - var(--header-h, 0px) - var(--space-6));
-    overflow: auto;
-    overscroll-behavior: contain;
-  }
-  .tx-rail--open .tx-rail__details,
-  .tx-rail--open .pv-rail {
-    visibility: hidden;
-  }
-  /* With the muted privacy panel under them, the details scroll with the page: held in view, they
-     would slide over it. With the findings above them they stay held, once the findings scroll by. */
-  .tx-rail__details:has(~ .pv-rail) {
-    position: static;
-    max-height: none;
-    overflow: visible;
-  }
-  .tx-rail__over {
-    position: absolute;
-    inset: 0;
-  }
-  .tx-rail__over > .tx-inspector {
-    max-height: min(100%, calc(100dvh - var(--header-h, 0px) - var(--space-6)));
-    margin-top: 0;
-    padding: var(--panel-pad);
-    box-shadow: var(--shadow-panel);
-  }
+  /* An input's or output's inspector opens above the details, in the page's flow; brought into
+     view, its heading stops under the header by the page's own scroll padding (global.css). */
   .tx-rail__details {
     display: grid;
     align-content: start;
     gap: var(--space-2);
+  }
+  .tx-facts--rail {
+    grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
   }
   .tx-facts--rail .tx-fact {
     display: grid;
@@ -999,6 +921,26 @@
     color: var(--color-text-muted);
     font-size: var(--text-xs);
   }
+  /* The kinds of key that signed (Shrincsnet only), each a chip as the Stratum V2 mark is
+     (block/parts.css): neutral, as it names a kind and not a fee, a status or a control. */
+  .tx-flow__meta:has(.tx-keys) {
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    padding-block: var(--space-1);
+  }
+  .tx-keys {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+  }
+  .tx-key {
+    flex: none;
+    padding: 0 var(--space-2);
+    border: 1px solid var(--color-line-strong);
+    border-radius: var(--radius-pill);
+    line-height: var(--leading-tight);
+    white-space: nowrap;
+  }
   /* A card's lines hold a control each (docs/DESIGN.md "Touch"): the address and spent links keep
      their line's height, and the open button has the 44 px target. */
   .tx-flow__item .tap-line {
@@ -1071,7 +1013,7 @@
   .tx-flow__open[aria-expanded="true"]::before {
     background: var(--color-accent-soft);
   }
-  /* The chevron points where the inspector opens: down, or right toward the side panel. */
+  /* The chevron points where the inspector opens: down, under the flow. */
   .tx-flow__open svg {
     width: 16px;
     height: 16px;
@@ -1085,10 +1027,6 @@
   }
   .tx-flow__open[aria-expanded="true"] svg {
     transform: rotate(270deg);
-  }
-  .tx-main .tx-flow__open svg,
-  .tx-main .tx-flow__open[aria-expanded="true"] svg {
-    transform: none;
   }
   .tx-flow__item--fee,
   .tx-flow__item--more {
@@ -1172,38 +1110,6 @@
     }
   }
 
-  @media (max-width: 65em) {
-    .tx-main {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    /* Under the flow: the inspector opens above the details, in the page's flow, as it always has. */
-    .tx-rail {
-      gap: var(--space-5);
-    }
-    .tx-rail__details,
-    .tx-rail__over > .tx-inspector {
-      position: static;
-      max-height: none;
-      overflow: visible;
-    }
-    .tx-rail--open .tx-rail__details {
-      visibility: visible;
-    }
-    .tx-rail__over {
-      position: static;
-      order: -1;
-    }
-    /* The inspector opens under the flow again, so the chevron points down. */
-    .tx-main .tx-flow__open svg {
-      transform: rotate(90deg);
-    }
-    .tx-main .tx-flow__open[aria-expanded="true"] svg {
-      transform: rotate(270deg);
-    }
-    .tx-facts--rail {
-      grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
-    }
-  }
   @media (max-width: 40em) {
     .tx-page {
       padding-top: var(--space-4);
@@ -1283,8 +1189,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .tx-live--live .tx-live__icon,
-    .tx-step--current.tx-step--caution .tx-step__marker,
-    .tx-strip__slot.is-landed::before {
+    .tx-step--current.tx-step--caution .tx-step__marker {
       animation: none;
     }
   }

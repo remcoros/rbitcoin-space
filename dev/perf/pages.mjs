@@ -31,7 +31,7 @@ const MAINNET = {
 
 /** name -> [path, what shows the page's main content has its data (see `shows`), or null] */
 function pagesFor() {
-  const home = { all: ['.home-stats[aria-busy="false"]', ".home-strip__projected li"] };
+  const home = { all: ['.home-stats[aria-busy="false"]', ".block-strip__projected li"] };
   if (site === "regtest") {
     const m = JSON.parse(readFileSync(flag("manifest"), "utf8"));
     return {

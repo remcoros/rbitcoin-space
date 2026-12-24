@@ -297,10 +297,11 @@ async function largeText(page: Page, browserName: string): Promise<string[]> {
       links.slice(i + 1).every((b) => a.right <= b.left + 1 || a.bottom <= b.top + 1),
     );
     if (!apart) found.push(`${at}: the sections run into each other`);
-    // A short screen keeps the whole of it for the page: the header scrolls away.
-    const sticky = await page
-      .getByRole("banner")
-      .evaluate((h) => getComputedStyle(h).position === "sticky");
+    // A short screen keeps the whole of it for the page: the header scrolls away. The TV view has
+    // no header.
+    const banner = page.getByRole("banner");
+    if (new URL(page.url()).pathname.endsWith("/tv") && (await banner.count()) === 0) continue;
+    const sticky = await banner.evaluate((h) => getComputedStyle(h).position === "sticky");
     if (sticky !== size.height / size.text >= 30) {
       found.push(`${at}: the header ${sticky ? "sticks on a short screen" : "scrolls away"}`);
     }
@@ -332,6 +333,18 @@ test.describe("every page", () => {
       expectFaults(await largeText(page, browserName), swept, "largeText");
     });
   }
+});
+
+// The home page's other view: its exact subsidy and longer count reflow too.
+test("the home page's halving countdown reflows at large text sizes", async ({
+  page,
+  browserName,
+}) => {
+  await page.goto("/regtest/");
+  const panel = page.locator("section.home-difficulty");
+  await panel.getByRole("button", { name: "Halving" }).click();
+  await expect(panel.getByText(/at block/)).toBeVisible();
+  expect(await largeText(page, browserName)).toStrictEqual([]);
 });
 
 // The walk's ring check for a picture's controls: a stroke that is always there is no ring.

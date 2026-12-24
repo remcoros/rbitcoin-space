@@ -4,7 +4,7 @@ import type { ScriptType } from "../../lib/esplora";
 import { hash, toHex } from "../timestamp/hashes";
 import { parseBareMultisig } from "../tx/script";
 
-/** Address encoding family: signet, testnet4, and testnet5 all share testnet's address prefixes. */
+/** Address encoding family: signet, testnet4, testnet5 and shrincsnet all share testnet's address prefixes. */
 export type AddressNetwork = "mainnet" | "testnet" | "regtest";
 
 const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";

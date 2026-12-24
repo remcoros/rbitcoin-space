@@ -310,8 +310,23 @@ test.describe("the join between ten and twelve bands", () => {
               right: Math.max(...boxes.map((r) => r.x + r.width)),
               bottom: Math.max(...boxes.map((r) => r.y + r.height)),
             };
-            const filled = (x: number, y: number) =>
-              layers.some((l) => l.isPointInFill(new DOMPoint(x, y)));
+            // Whether any layer fills the point. The same answer as asking every layer, sooner:
+            // only layers whose box holds the point, the one that held the last point first.
+            let last = 0;
+            const filled = (x: number, y: number) => {
+              const at = new DOMPoint(x, y);
+              if (layers[last]?.isPointInFill(at)) return true;
+              const i = layers.findIndex((l, k) => {
+                const r = boxes[k];
+                if (!r || x < r.x || x > r.x + r.width || y < r.y || y > r.y + r.height) {
+                  return false;
+                }
+                return l.isPointInFill(at);
+              });
+              if (i === -1) return false;
+              last = i;
+              return true;
+            };
             let most = 0;
             // Where the unsplit layer is drawn, its top sits as far below the total as anywhere
             // (the bands above 0.2): a wedge sloping to the floor at the join would not.

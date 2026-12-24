@@ -582,12 +582,19 @@ function Plot(props: {
                   <line class="mempool-hatch" x1="0" y1="0" x2="0" y2="6" />
                 </pattern>
               </defs>
-              <For each={[...f().yTicks, ...f().fTicks]}>
+              {/* By place: every answer works the ticks out afresh, mostly the same. */}
+              <For each={[...f().yTicks, ...f().fTicks]} keyed={false}>
                 {(t) => (
                   <g>
-                    <line class="mempool-grid" x1={f().ml} x2={f().w - f().mr} y1={t.y} y2={t.y} />
-                    <text class="mempool-label" x={f().ml - 6} y={t.y + 4} text-anchor="end">
-                      {t.label}
+                    <line
+                      class="mempool-grid"
+                      x1={f().ml}
+                      x2={f().w - f().mr}
+                      y1={t().y}
+                      y2={t().y}
+                    />
+                    <text class="mempool-label" x={f().ml - 6} y={t().y + 4} text-anchor="end">
+                      {t().label}
                     </text>
                   </g>
                 )}
@@ -620,12 +627,13 @@ function Plot(props: {
                   </>
                 )}
               </Show>
-              <For each={f().layers}>
+              {/* By band: every answer draws the layers afresh, for the same bands. */}
+              <For each={f().layers} keyed={(l) => l.band}>
                 {(l, k) => (
                   <path
                     class={["mempool-layer", { "mempool-layer--on": hover() === k() }]}
-                    style={{ fill: swatch(l.band) }}
-                    d={l.d}
+                    style={{ fill: swatch(l().band) }}
+                    d={l().d}
                   />
                 )}
               </For>
@@ -665,10 +673,15 @@ function Plot(props: {
                 }
               >
                 {(ts) => (
-                  <For each={ts()}>
+                  <For each={ts()} keyed={false}>
                     {(t) => (
-                      <text class="mempool-label" x={t.x} y={f().height - 4} text-anchor={t.anchor}>
-                        {t.label}
+                      <text
+                        class="mempool-label"
+                        x={t().x}
+                        y={f().height - 4}
+                        text-anchor={t().anchor}
+                      >
+                        {t().label}
                       </text>
                     )}
                   </For>

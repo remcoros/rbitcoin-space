@@ -278,3 +278,49 @@ export function describeSeries(
   const hi = points.reduce((a, b) => (b.v > a.v ? b : a));
   return `${name} went from ${format(first.v)} on ${formatDay(first.t)} to ${format(last.v)} on ${formatDay(last.t)}; lowest ${format(lo.v)}, highest ${format(hi.v)}.`;
 }
+
+/** A value axis as drawn: its scale and its ticks. */
+export interface AxisFrame {
+  scale: Scale;
+  ticks: number[];
+}
+
+/**
+ * A value axis over `values` into the pixel `range`, about `count` ticks: a fixed domain, a log
+ * scale where asked (or where `"auto"` finds more than three decades), or round linear ticks. A
+ * cut axis (`cap`, linear) ends at its cap, not at the round tick above it, and ticks stay under it.
+ */
+export function valueAxis(
+  axis: {
+    log?: boolean | "auto" | undefined;
+    zero?: boolean | undefined;
+    domain?: readonly [number, number] | undefined;
+    cap?: number | undefined;
+  },
+  values: readonly (readonly (number | null)[])[],
+  range: readonly [number, number],
+  count: number,
+): AxisFrame {
+  if (axis.domain) {
+    return { scale: scale(axis.domain, range), ticks: linearAxis(...axis.domain, count).ticks };
+  }
+  let lo = Number.POSITIVE_INFINITY;
+  let hi = Number.NEGATIVE_INFINITY;
+  for (const list of values) {
+    for (const v of list) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        lo = Math.min(lo, v);
+        hi = Math.max(hi, v);
+      }
+    }
+  }
+  if (lo > hi) [lo, hi] = [0, 1];
+  const cap = axis.cap;
+  if (cap !== undefined && axis.log !== true && hi > cap && cap > lo) {
+    const { domain, ticks } = linearAxis(lo, cap, count, axis.zero);
+    return { scale: scale([domain[0], cap], range), ticks: ticks.filter((t) => t <= cap) };
+  }
+  const log = axis.log === true || (axis.log === "auto" && lo > 0 && hi / lo > 1000);
+  const { domain, ticks } = log ? logAxis(lo, hi) : linearAxis(lo, hi, count, axis.zero);
+  return { scale: scale(domain, range, log), ticks };
+}

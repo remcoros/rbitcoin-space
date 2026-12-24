@@ -1,5 +1,7 @@
 // Paths, gaps, the stacked layout and hit testing for the charts. Pure.
 
+import type { Scale } from "./scale";
+
 /** A value, or null where there is no data: the line breaks there rather than dropping to zero. */
 export type Value = number | null;
 
@@ -195,4 +197,131 @@ export function extent(...lists: readonly (readonly Value[])[]): [number, number
     }
   }
   return lo <= hi ? [lo, hi] : undefined;
+}
+
+/** Where a column stands and how wide it is, in px. */
+export interface ColumnSlot {
+  x: number;
+  w: number;
+}
+
+/**
+ * Each point's column: as wide as the points' usual `step` less a hair, so neighbours stay apart.
+ * Points at one time share that width side by side in their order, so none hides another.
+ */
+export function columnSlots(xs: readonly number[], sx: Scale, step: number): ColumnSlot[] {
+  const px = Number.isFinite(step) ? Math.abs(sx(xs[0] ?? 0) - sx((xs[0] ?? 0) + step)) : 8;
+  const w = Math.max(0.5, Math.min(12, px * 0.85));
+  const out: ColumnSlot[] = [];
+  for (let i = 0; i < xs.length;) {
+    let j = i;
+    while (j + 1 < xs.length && xs[j + 1] === xs[i]) j += 1;
+    const tied = j - i + 1;
+    const each = w / tied;
+    for (let k = 0; k < tied; k++) {
+      out.push({ x: sx(xs[i] ?? 0) + (k - (tied - 1) / 2) * each, w: Math.max(0.5, each) });
+    }
+    i = j + 1;
+  }
+  return out;
+}
+
+/** Columns from zero, one path per fee band, so a thousand columns are a dozen elements. Over
+ * the axis's top a column stops at it. */
+export function columnPaths(
+  slots: readonly ColumnSlot[],
+  s: { values: readonly Value[]; fees?: readonly (number | null)[] | undefined },
+  sy: Scale,
+): { band: number | null; d: string }[] {
+  const floor = sy(Math.max(0, sy.domain[0]));
+  const top = sy(sy.domain[1]);
+  const by = new Map<number | null, string>();
+  slots.forEach(({ x, w }, i) => {
+    const v = s.values[i];
+    if (typeof v !== "number" || v <= 0) return;
+    const band = s.fees?.[i] ?? null;
+    const y = Math.max(top, sy(v));
+    by.set(band, `${by.get(band) ?? ""}M${n(x - w / 2)} ${n(floor)}V${n(y)}h${n(w)}V${n(floor)}Z`);
+  });
+  return [...by].map(([band, d]) => ({ band, d }));
+}
+
+/** Labels at most this many off-scale columns, the largest first; the rest are marked only. */
+export const OVER_LABELS = 3;
+
+/** Marks closer than this, in px, read as one: they never keep each other's label away. */
+const ONE_MARK = 6;
+
+/**
+ * The columns above the axis's top (`at`, each point's column in px): each marked, and the
+ * largest labelled with its value where a label fits inside the plot without meeting another
+ * label or a mark, on its column's right or else its left, and as its value alone where the whole
+ * label does not. Each is the point at `i`, so tied points are told apart.
+ */
+export function offScale(
+  at: readonly number[],
+  s: { values: readonly Value[]; format: (v: number) => string },
+  sy: Scale,
+  width: (text: string) => number,
+  left: number,
+  right: number,
+): { i: number; x: number; label: string | undefined; end: boolean }[] {
+  const top = sy.domain[1];
+  const over = at.flatMap((x, i) => {
+    const v = s.values[i];
+    return typeof v === "number" && v > top ? [{ i, x, v }] : [];
+  });
+  const taken: [number, number][] = [];
+  const labels = new Map<number, { text: string; end: boolean }>();
+  for (const o of sorted(over, (a, b) => b.v - a.v).slice(0, OVER_LABELS)) {
+    // The value alone where the whole label has no room (a phone).
+    const fit = [`${s.format(o.v)}, off the scale`, s.format(o.v)].flatMap((text) => {
+      const w = width(text) + 7;
+      // To the column's right where that is free and inside the plot, else to its left.
+      const side = [false, true].find((end) => {
+        const a = end ? o.x - w : o.x;
+        const b = end ? o.x : o.x + w;
+        return (
+          a >= left &&
+          b <= right &&
+          !taken.some(([p, q]) => a < q + 8 && b > p - 8) &&
+          !over.some(
+            (m) => Math.abs(m.x - o.x) >= ONE_MARK && m.x > a - ONE_MARK && m.x < b + ONE_MARK,
+          )
+        );
+      });
+      return side === undefined ? [] : [{ text, w, end: side }];
+    })[0];
+    if (!fit) continue;
+    taken.push(fit.end ? [o.x - fit.w, o.x] : [o.x, o.x + fit.w]);
+    labels.set(o.i, { text: fit.text, end: fit.end });
+  }
+  return over.map((o) => ({
+    i: o.i,
+    x: o.x,
+    label: labels.get(o.i)?.text,
+    end: labels.get(o.i)?.end ?? false,
+  }));
+}
+
+/** The index of the column nearest `px`, by where it is drawn; -1 with none. */
+export function nearestPx(at: readonly number[], px: number): number {
+  let best = -1;
+  for (let i = 0; i < at.length; i++) {
+    if (best === -1 || Math.abs((at[i] ?? 0) - px) < Math.abs((at[best] ?? 0) - px)) best = i;
+  }
+  return best;
+}
+
+/**
+ * Where point `i` is drawn, in px: its column's own place where the chart has columns (tied
+ * points side by side), else its time on the axis. The cursor stands there, as the hit test reads.
+ */
+export function pointPx(
+  slots: readonly number[] | undefined,
+  xs: readonly number[],
+  sx: Scale,
+  i: number,
+): number {
+  return slots?.[i] ?? sx(xs[i] ?? 0);
 }

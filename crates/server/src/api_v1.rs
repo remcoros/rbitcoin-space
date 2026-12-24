@@ -17,7 +17,7 @@ use axum::{Json, Router};
 use serde::Serialize;
 
 use crate::NetworkContext;
-use crate::difficulty::{Answer, unix_ms};
+use crate::difficulty::{Answer, Times, unix_ms};
 use crate::error::ApiError;
 use crate::ws::fees::Source;
 
@@ -53,6 +53,7 @@ pub(crate) struct DifficultyAdjustment {
 pub fn routes() -> Router<Arc<NetworkContext>> {
     Router::new()
         .route("/api/v1/difficulty-adjustment", get(difficulty_adjustment))
+        .route("/app/difficulty/blocks", get(difficulty_blocks))
         .route("/api/v1/fees/recommended", get(fees_recommended))
         .route("/api/v1/fees/precise", get(fees_precise))
         .route("/api/v1/fees/mempool-blocks", get(fees_mempool_blocks))
@@ -233,7 +234,40 @@ async fn difficulty_adjustment(State(ctx): State<Arc<NetworkContext>>) -> Respon
     };
     let now = SystemTime::now();
     let mut res = Json(difficulty(&answer, now)).into_response();
-    stamp(&mut res, &ctx, &answer, now);
+    stamp(
+        &mut res,
+        &ctx,
+        answer.tip,
+        answer.period.tip_height(),
+        answer.computed,
+        now,
+    );
+    res
+}
+
+/// `/app/difficulty/blocks`: the seconds each of the period's blocks took so far, oldest first.
+#[derive(Serialize)]
+struct DifficultyBlocks {
+    /// Height of the period's first block: `intervals[i]` is block `start + i`'s.
+    start: u32,
+    /// `null` only for the chain's first two blocks: genesis says nothing of when block 1 began.
+    intervals: Vec<Option<i64>>,
+}
+
+fn difficulty_blocks_body(t: &Times) -> DifficultyBlocks {
+    DifficultyBlocks {
+        start: t.start,
+        intervals: engine::difficulty::intervals(&t.times, t.before()),
+    }
+}
+
+async fn difficulty_blocks(State(ctx): State<Arc<NetworkContext>>) -> Response {
+    let Some(t) = ctx.difficulty.times() else {
+        return NOT_READY.into_response();
+    };
+    let now = SystemTime::now();
+    let mut res = Json(difficulty_blocks_body(&t)).into_response();
+    stamp(&mut res, &ctx, t.tip, t.tip_height, t.computed, now);
     res
 }
 
@@ -258,23 +292,24 @@ pub(crate) fn difficulty(answer: &Answer, now: SystemTime) -> DifficultyAdjustme
 
 /// Cache headers, the tip the answer is as of, and `Age` when the node cannot confirm the answer
 /// is current (disconnected, or a newer tip not yet computed): seconds since it was computed.
-fn stamp(res: &mut Response, ctx: &NetworkContext, answer: &Answer, now: SystemTime) {
+fn stamp(
+    res: &mut Response,
+    ctx: &NetworkContext,
+    tip: bitcoin::BlockHash,
+    height: u32,
+    computed: SystemTime,
+    now: SystemTime,
+) {
     let h = res.headers_mut();
     h.insert(CACHE_CONTROL, HeaderValue::from_static(CACHE));
-    if let Ok(tip) = HeaderValue::from_str(&answer.tip.to_string()) {
-        h.insert("x-bitcoin-chain-tip", tip);
+    if let Ok(v) = HeaderValue::from_str(&tip.to_string()) {
+        h.insert("x-bitcoin-chain-tip", v);
     }
-    h.insert(
-        "x-bitcoin-chain-tip-height",
-        HeaderValue::from(answer.period.tip_height()),
-    );
-    let current = ctx.electrum.health().borrow().ready
-        && ctx.electrum.tip().is_some_and(|t| t.hash == answer.tip);
+    h.insert("x-bitcoin-chain-tip-height", HeaderValue::from(height));
+    let current =
+        ctx.electrum.health().borrow().ready && ctx.electrum.tip().is_some_and(|t| t.hash == tip);
     if !current {
-        let age = now
-            .duration_since(answer.computed)
-            .unwrap_or_default()
-            .as_secs();
+        let age = now.duration_since(computed).unwrap_or_default().as_secs();
         h.insert(AGE, HeaderValue::from(age));
     }
 }

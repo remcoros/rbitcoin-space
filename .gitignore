@@ -13,11 +13,23 @@ node_modules/
 /web/playwright-report/
 
 # Runtime data
+*.sampling-key
+*.sampling-key.tmp
+*.sampling-binding
+*.sampling-binding.tmp
+/deploy/sampling-keys/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
 *.sqlite-journal
-/data/
+/data/*
+!/data/geoip/
+/data/geoip/*
+!/data/geoip/asn.mmdb
+!/data/geoip/country.mmdb
+!/data/geoip/README.md
+!/data/geoip/SHA256SUMS
+!/data/geoip/EDITION
 wallet.key
 signer.json
 web.json

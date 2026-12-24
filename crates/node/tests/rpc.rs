@@ -590,3 +590,30 @@ async fn batches_answer_each_txid_in_order() {
         Err(Error::Rpc { code: -32700, .. })
     ));
 }
+
+#[tokio::test]
+async fn address_book_counts_distinct_ip_sockets_and_ignores_metadata() {
+    let (port, _) = mock(|req| {
+        assert_eq!(req.body["method"], "getnodeaddresses");
+        assert_eq!(req.body["params"], serde_json::json!([16_385]));
+        let first = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let second = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = first.local_addr().unwrap().port();
+        let other = second.local_addr().unwrap().port();
+        let entry = serde_json::json!({"network":"ipv4","address":"192.0.2.1","port":port});
+        let body = serde_json::json!({"result": [
+            entry, entry,
+            {"network":"ipv4","address":"192.0.2.1","port":other,"services":2057},
+            {"network":"ipv6","address":"2001:db8::1","port":port,"time":0,"services":null},
+            {"network":"ipv6","address":"2001:db8:0:0::1","port":port,"time":100},
+            {"network":"onion","address":"hidden","port":port},
+            {"network":"i2p","address":"excluded","port":0}
+        ]});
+        Reply::new(200, body.to_string())
+    })
+    .await;
+    let book = client(port).address_book().await.unwrap();
+    assert_eq!(book.counts(), (2, 1));
+    // The one row that came with the service bit of the encrypted transport.
+    assert_eq!(book.into_endpoints().filter(|(_, v2)| *v2).count(), 1);
+}

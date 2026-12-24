@@ -11,12 +11,14 @@ import { ThemeToggle } from "./ThemeToggle";
 import "./Header.css";
 import { dragScroll } from "../components/dragScroll";
 import { PaletteKey } from "../palette/PaletteKey";
-import { owned } from "../components/owned";
 
 const NAV = [
   { href: "/blocks", label: "Blocks", match: (p: string) => /^\/blocks?(\/|$)/.test(p) },
   { href: "/mempool", label: "Mempool", match: (p: string) => /^\/(mempool|rbf)(\/|$)/.test(p) },
   { href: "/mining", label: "Mining", match: (p: string) => /^\/mining(\/|$)/.test(p) },
+  // One of the two shows: the public network's count where the server keeps one, else its own node.
+  { href: "/nodes/public", label: "Nodes", match: (p: string) => /^\/nodes(\/public)?$/.test(p) },
+  { href: "/nodes", label: "Nodes", match: (p: string) => /^\/nodes(\/public)?$/.test(p) },
   { href: "/lightning", label: "Lightning", match: (p: string) => /^\/lightning(\/|$)/.test(p) },
   { href: "/ark", label: "Ark", match: (p: string) => /^\/ark(\/|$)/.test(p) },
   {
@@ -28,16 +30,23 @@ const NAV = [
 
 /**
  * The tabs a network offers: Lightning only where its operator switched it on, Ark only where it
- * has an implementation, Faucet only on Testnet5 when configured.
+ * has an implementation, Nodes where the server publishes its node's peers or counts the public
+ * network, and Faucet on Testnet5 when configured.
+ * Nodes opens the public network's count where there is one, and the local node's pages elsewhere.
  */
 export function tabs(
   network: Network,
   lightning: readonly Network[] | undefined,
   ark: Partial<Record<Network, string[]>> | undefined,
+  nodes?: readonly Network[],
+  crawl?: readonly Network[],
   faucet = false,
 ) {
+  const counted = crawl?.includes(network) === true;
   return NAV.filter(
     (item) =>
+      (item.href !== "/nodes/public" || counted) &&
+      (item.href !== "/nodes" || (!counted && nodes?.includes(network) === true)) &&
       (item.href !== "/lightning" || (lightning?.includes(network) ?? false)) &&
       (item.href !== "/ark" || (ark?.[network]?.length ?? 0) > 0) &&
       (item.href !== paths.faucet() || (faucet && network === "testnet5")),
@@ -50,6 +59,9 @@ export function Header(props: {
   ark: Accessor<Partial<Record<Network, string[]>> | undefined>;
   /** The networks with Lightning switched on, from the server. */
   lightning: Accessor<readonly Network[] | undefined>;
+  nodes: Accessor<readonly Network[] | undefined>;
+  /** The networks whose public nodes the server counts. */
+  crawl: Accessor<readonly Network[] | undefined>;
   faucet: Accessor<boolean | undefined>;
 }) {
   const location = useLocation();
@@ -58,7 +70,8 @@ export function Header(props: {
   // Decoder has no network prefix. The dedicated faucet still serves only Testnet5.
   const network = () =>
     props.faucet() && page() === paths.decode() ? "testnet5" : networkFromPath(location.pathname);
-  const nav = () => tabs(network(), props.lightning(), props.ark(), props.faucet());
+  const nav = () =>
+    tabs(network(), props.lightning(), props.ark(), props.nodes(), props.crawl(), props.faucet());
   // "true", the current section, not "page": the router marks and unmarks "page" on
   // links whose address is exactly the page's, and took the mark off when a query
   // or a child page differed. A value it did not write, it leaves alone.
@@ -106,6 +119,8 @@ export function Header(props: {
       seen.disconnect();
       cancelAnimationFrame(frame);
       document.removeEventListener("focusin", clear);
+      // A page without the header (the TV view) keeps nothing clear for it.
+      root.style.removeProperty("--header-h");
     };
   });
 
@@ -139,7 +154,7 @@ export function Header(props: {
           <SearchField ref={(el) => (search = el)} />
           <PaletteKey typed={typed} query={() => search?.value ?? ""} />
         </div>
-        <nav class="nav" aria-label="Main" ref={owned((el) => dragScroll(el))}>
+        <nav class="nav" aria-label="Main" ref={dragScroll()}>
           {nav().map((item) =>
             item.href === paths.faucet() ? (
               <NetworkScope value="testnet5">{tab(item)}</NetworkScope>

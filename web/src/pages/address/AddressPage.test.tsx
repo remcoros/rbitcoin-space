@@ -56,6 +56,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const d of disposers.splice(0)) d();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   clearApiCache();
   calls = [];
@@ -85,10 +86,6 @@ function serve(replies: Record<string, Reply>) {
 
 const refused = (status: number, error: string) => () => Response.json({ error }, { status });
 const never = () => new Promise<Response>(() => {});
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
-  });
 
 /**
  * Opens the page. The server's first status for the address follows at once, as it does a few
@@ -117,7 +114,7 @@ function heard(m: object) {
 const status = (s: string | null) => heard({ state: "watching", status: s });
 
 const text = (el: Element) => el.textContent ?? "";
-const until = (fn: () => void) => vi.waitFor(fn, { timeout: 2000 });
+const until = (fn: () => void) => vi.waitFor(fn, { timeout: 2000, interval: 2 });
 
 const part = (funded: number, spent: number, txs: number) => ({
   funded_txo_count: funded ? 1 : 0,
@@ -380,8 +377,9 @@ describe("address page", () => {
     });
 
     it("asks nothing until the first status, so a payment just before it is shown", async () => {
+      vi.useFakeTimers();
       const el = open(`/address/${ME}`, false);
-      await sleep(20);
+      await vi.advanceTimersByTimeAsync(20);
       expect(calls.filter((c) => c.includes(ME))).toStrictEqual([]);
       // Paid before the page's subscription took effect: the first status counts the payment.
       history = [paid, ...history];
@@ -391,7 +389,9 @@ describe("address page", () => {
     });
 
     it("asks after a second without a status, and takes the late first status for a change", async () => {
+      vi.useFakeTimers();
       const el = open(`/address/${ME}`, false);
+      await vi.advanceTimersByTimeAsync(1000);
       await until(() => expect(rows(el)).toHaveLength(1));
       history = [paid, ...history];
       status("s1");
@@ -422,6 +422,7 @@ describe("address page", () => {
   });
 
   it("asks again when the address index has not caught up with the change yet", async () => {
+    vi.useFakeTimers();
     const old = [tx(1, [[OTHER, 2000]], [[ME, 1000]])];
     let served = 0;
     serve({
@@ -433,15 +434,16 @@ describe("address page", () => {
     const el = open(`/address/${ME}`, "s1");
     await until(() => expect(el.querySelectorAll("tbody tr .hash")).toHaveLength(1));
     status("s2");
-    await vi.waitFor(() => expect(el.querySelectorAll("tbody tr .hash")).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await vi.advanceTimersByTimeAsync(1500);
+    await until(() => expect(el.querySelectorAll("tbody tr .hash")).toHaveLength(2));
     expect(served).toBe(3);
   });
 
   it("says, without alarm, when the page cannot update itself", async () => {
+    vi.useFakeTimers();
     serve({ [`/address/${ME}`]: stats(), [`/address/${ME}/txs`]: [] });
     const el = open(`/address/${ME}`, false);
+    await vi.advanceTimersByTimeAsync(1000);
     await until(() => expect(text(el)).toContain("This address has never been used"));
     expect(el.querySelector(".address-live")).toBeNull();
     heard({ state: "refused", reason: "too_large" });
@@ -659,11 +661,22 @@ describe("address page", () => {
     await until(() => expect(text(el)).toContain("This is not a valid address"));
   });
 
+  it.each([
+    ["shrincsnet", "P2MR", "Pay to Merkle root (SegWit v2)"],
+    ["signet", "SegWit", "A SegWit version not yet in use"],
+  ])("names a 32-byte v2 address on %s %s", (network, name, long) => {
+    const address = "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc";
+    serve({ [`/address/${address}`]: never, [`/address/${address}/txs`]: never });
+    const el = open(`/${network}/address/${address}`);
+    const type = el.querySelector(".address-type") as Element;
+    expect([text(type), type.getAttribute("title")]).toStrictEqual([name, long]);
+  });
+
   it("points a test-network address on mainnet to the network that serves it", async () => {
     serve({ "/app/config": { networks: ["mainnet", "signet"], version: "0" } });
     const tb = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
     const el = open(`/address/${tb}`);
-    expect(text(el)).toContain("This is a Signet, Testnet4 or Testnet5 address");
+    expect(text(el)).toContain("This is a Signet, Testnet4, Testnet5 or Shrincsnet address");
     await until(() => expect(el.querySelector(".address-elsewhere a")).not.toBeNull());
     const links = [...el.querySelectorAll(".address-elsewhere a")];
     expect(links.map((a) => [text(a), a.getAttribute("href")])).toStrictEqual([
@@ -674,6 +687,7 @@ describe("address page", () => {
 
   describe("a silent payments address", () => {
     it("shows its keys, read from the address without asking the server anything", async () => {
+      vi.useFakeTimers();
       serve({});
       const el = open(`/address/${SP}`);
       expect(text(el.querySelector(".address-type") as Element)).toBe("Silent payments");
@@ -698,7 +712,7 @@ describe("address page", () => {
           "Copy the spend key, as hex",
         ],
       ]);
-      await sleep(50);
+      await vi.advanceTimersByTimeAsync(50);
       expect(calls).toStrictEqual([]);
       expect(FakeSocket.all).toStrictEqual([]);
     });
@@ -720,7 +734,9 @@ describe("address page", () => {
     it("points a test network address on mainnet to the networks that serve it", async () => {
       serve({ "/app/config": { networks: ["mainnet", "regtest"], version: "0" } });
       const el = open(`/address/${TSP}`);
-      expect(text(el)).toContain("This is a Signet, Testnet4, Testnet5 or Regtest address");
+      expect(text(el)).toContain(
+        "This is a Signet, Testnet4, Testnet5, Shrincsnet or Regtest address",
+      );
       await until(() => expect(el.querySelector(".address-elsewhere a")).not.toBeNull());
       expect(el.querySelector(".address-elsewhere a")?.getAttribute("href")).toBe(
         `/regtest/address/${TSP}`,
@@ -745,6 +761,7 @@ describe("address page", () => {
   });
 
   it("leads an address too large to total with what the node said, and asks nothing slow", async () => {
+    vi.useFakeTimers();
     serve({
       [`/address/${ME}`]: refused(503, "address history too large for this server"),
       [`/app/address/${ME}/size`]: { creates: 3_665_660, cap: 10_000 },
@@ -767,7 +784,7 @@ describe("address page", () => {
     expect(el.querySelector('[role="tab"]')).toBeNull();
     expect(el.querySelector('[role="alert"]')).toBeNull();
     // Past the wait for the totals too: a page of its history can keep the node busy for a minute.
-    await sleep(1200);
+    await vi.advanceTimersByTimeAsync(1200);
     // Only the totals and the mempool rows: never its history, balance history or unspent outputs.
     expect(new Set(calls.filter((c) => c.startsWith("/api/")))).toStrictEqual(
       new Set([`/api/address/${ME}`, `/api/address/${ME}/txs/mempool`]),
@@ -818,6 +835,7 @@ describe("address page", () => {
   });
 
   it("never promises an empty unconfirmed list it could not check again", async () => {
+    vi.useFakeTimers();
     let up = true;
     serve({
       [`/address/${ME}`]: refused(503, "address history too large for this server"),
@@ -840,7 +858,7 @@ describe("address page", () => {
         }),
     });
     document.dispatchEvent(new Event("visibilitychange"));
-    await sleep(100);
+    await vi.advanceTimersByTimeAsync(100);
     expect(text(el)).toContain("The last check failed");
     expect(text(el)).not.toContain("shows here within");
     answer(Response.json([]));
@@ -849,6 +867,7 @@ describe("address page", () => {
   });
 
   it("asks for the history once the totals have answered, or after a second", async () => {
+    vi.useFakeTimers();
     let answer: (r: Response) => void = () => undefined;
     serve({
       [`/address/${ME}`]: () =>
@@ -858,7 +877,7 @@ describe("address page", () => {
       [`/address/${ME}/txs`]: [tx(1, [[OTHER, 2000]], [[ME, 1000]])],
     });
     open(`/address/${ME}`);
-    await sleep(300);
+    await vi.advanceTimersByTimeAsync(300);
     expect(calls.some((c) => c.endsWith("/txs"))).toBe(false);
     answer(Response.json(stats(part(1000, 0, 1))));
     await until(() => expect(calls.some((c) => c.endsWith("/txs"))).toBe(true));
@@ -867,8 +886,10 @@ describe("address page", () => {
     document.body.replaceChildren();
     serve({ [`/address/${OTHER}`]: never, [`/address/${OTHER}/txs`]: [] });
     open(`/address/${OTHER}`);
-    await sleep(300);
+    await vi.advanceTimersByTimeAsync(300);
     expect(calls.some((c) => c.endsWith("/txs"))).toBe(false);
+    // Without a status for OTHER, FOLLOW_WAITS_MS (1 s) starts the request and HISTORY_WAITS_MS (1 s) releases /txs.
+    await vi.advanceTimersByTimeAsync(1700);
     await until(() => expect(calls.some((c) => c.endsWith("/txs"))).toBe(true));
   });
 
@@ -1255,9 +1276,11 @@ describe("lookalike addresses", () => {
         "/blocks/tip/height": () => new Response("110"),
       });
       const scrolled: Element[] = [];
-      Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-        scrolled.push(this);
-      };
+      const spy = vi
+        .spyOn(Element.prototype, "scrollIntoView")
+        .mockImplementation(function scrollIntoView(this: Element) {
+          scrolled.push(this);
+        });
       vi.stubGlobal("matchMedia", () => ({ matches: true }));
       try {
         const el = open(`/address/${ME}?view=unspent`);
@@ -1272,7 +1295,7 @@ describe("lookalike addresses", () => {
         // The row above the warning is brought into view, not the warning alone.
         expect(scrolled[0]?.textContent).toContain(txid(2).slice(0, 8));
       } finally {
-        delete (Element.prototype as Partial<Element>).scrollIntoView;
+        spy.mockRestore();
       }
     });
   });
@@ -1300,6 +1323,10 @@ describe("balance chart", () => {
     flush();
   };
   const summaries = () => calls.filter((c) => c.includes("/txs/summary"));
+  const drawn = (el: Element, selector: string) =>
+    [...el.querySelectorAll(`.address-balance ${selector}`)]
+      .map((p) => p.getAttribute("d") ?? "")
+      .join("");
 
   beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -1321,6 +1348,7 @@ describe("balance chart", () => {
     const el = open(`/address/${ME}`);
     const chart = await vi.waitFor(() => slider(el) ?? Promise.reject(new Error("no chart")), {
       timeout: 2000,
+      interval: 2,
     });
     expect(text(el.querySelector(".address-balance .section__meta") as Element)).toBe(
       "3 confirmed transactions",
@@ -1355,6 +1383,9 @@ describe("balance chart", () => {
     expect(text(el.querySelector(".chart__readout") as Element)).toContain(
       "0.00\u202F050\u202F000 BTC",
     );
+    // A whole history rose from nothing: its axis starts at zero, so its area is filled, faded.
+    expect(drawn(el, ".chart__area")).not.toBe("");
+    expect(el.querySelector("#address-balance-fade")).not.toBeNull();
     // One summary page held the whole history: nothing else was asked.
     expect(summaries()).toStrictEqual([`/api/address/${ME}/txs/summary`]);
     expect(calls.filter((c) => c.includes("asof"))).toStrictEqual([]);
@@ -1417,6 +1448,7 @@ describe("balance chart", () => {
     const el = open(`/address/${ME}`);
     const chart = await vi.waitFor(() => slider(el) ?? Promise.reject(new Error("no chart")), {
       timeout: 2000,
+      interval: 2,
     });
     expect(summaries()).toHaveLength(8);
     expect(text(el.querySelector(".address-balance .section__meta") as Element)).toBe(
@@ -1429,6 +1461,9 @@ describe("balance chart", () => {
     expect(chart.getAttribute("aria-valuetext")).toContain(
       `Balance 0.08\u202F980\u202F100 BTC, Block 9${NNBSP}801, Change no data`,
     );
+    // Its axis fits the data, far from zero: the line stands alone, with no area under it.
+    expect(drawn(el, ".chart__line")).not.toBe("");
+    expect(drawn(el, ".chart__area")).toBe("");
   });
 
   it("follows a new payment with one request, not the whole history again", async () => {
@@ -1441,6 +1476,7 @@ describe("balance chart", () => {
     const el = open(`/address/${ME}`);
     const chart = await vi.waitFor(() => slider(el) ?? Promise.reject(new Error("no chart")), {
       timeout: 2000,
+      interval: 2,
     });
     expect(chart.getAttribute("aria-valuemax")).toBe("1");
     // The first status asked nothing more; a change asks for one summary page.

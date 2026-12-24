@@ -232,3 +232,13 @@ export function groupLevels(
     return { name, when: members.at(-1)?.when ?? "", span: members.length, rate };
   });
 }
+
+/**
+ * Where an answer sits on a phone's two rows of two: one cell, a whole row, or both rows. A lone
+ * answer beside a group of three takes its row too, so there are always exactly two rows. Wider,
+ * the answers are one row of four, each as wide as the levels it stands for (`--span`).
+ */
+export function placement(span: number, groups: readonly FeeGroup[]): "cell" | "row" | "all" {
+  if (span === 4) return "all";
+  return span > 1 || groups.some((g) => g.span === 3) ? "row" : "cell";
+}

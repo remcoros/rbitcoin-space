@@ -27,6 +27,7 @@ pub mod lightning;
 pub mod limits;
 pub mod mcp;
 pub mod mining;
+mod nodes;
 mod pages;
 mod refusals;
 pub mod relatives;
@@ -36,6 +37,8 @@ pub mod request_log;
 mod serve;
 pub mod statistics;
 pub mod summary;
+#[cfg(test)]
+mod test_dir;
 mod transactions;
 mod tx_check;
 mod v1_blocks;
@@ -128,6 +131,11 @@ pub struct NetworkContext {
     pub data_dir: bool,
     /// The mining routes' answers, kept current by [`mining::run`].
     pub mining: mining::Mining,
+    nodes: nodes::Snapshots,
+    sampling_files: Option<nodes::SamplingFiles>,
+    books: nodes::reports::Reports,
+    /// The network observer's report, when `{NET}_CRAWL_ENABLED` is on.
+    network: nodes::network::Published,
     /// What the last node check found, for `/readyz`; kept by [`health::watch`].
     pub node: health::NodeCheck,
     /// Whether the node has its address index; kept by [`health::watch_address_index`].
@@ -255,6 +263,14 @@ impl NetworkContext {
             sockets: Arc::clone(sockets),
             difficulty: difficulty::Difficulty::default(),
             mining: mining::Mining::default(),
+            nodes: nodes::Snapshots::default(),
+            sampling_files: config
+                .node_history_key_dir
+                .as_deref()
+                .zip(all.data_dir.as_deref())
+                .map(|(keys, data)| nodes::SamplingFiles::new(keys, data, config.network.name())),
+            books: nodes::reports::Reports::default(),
+            network: nodes::network::Published::default(),
             node: health::NodeCheck::default(),
             address_index: health::AddressIndex::default(),
             fees: ws::fees::Fees::default(),
@@ -276,11 +292,15 @@ impl NetworkContext {
 }
 
 /// Routes every enabled network serves, written with paths starting `/api` or `/app`. They are
-/// mounted at the root for mainnet and under `/signet`, `/testnet4`, `/testnet5` and `/regtest`
-/// for the others.
+/// mounted at the root for mainnet and under `/signet`, `/testnet4`, `/testnet5`, `/shrincsnet`
+/// and `/regtest` for the others.
 pub fn network_routes() -> Router<Arc<NetworkContext>> {
     Router::new()
         .route("/app/ws", get(ws::handle))
+        .route("/app/nodes", get(nodes::route))
+        .route("/app/nodes/address-book", get(nodes::reports::route))
+        .route("/app/nodes/geography", get(nodes::reports::geography))
+        .route("/app/nodes/public", get(nodes::network::route))
         .route("/api/v1/ws", get(ws::v1::handle))
         .route("/app/block/{hash}/summary", get(summary::facts))
         .route("/app/block/{hash}/txs", get(summary::txs))
@@ -378,6 +398,18 @@ impl App {
                     ));
                     report::report_electrum(network, &ctx.electrum);
                     lightning::spawn(&ctx);
+                    if ctx.config.nodes {
+                        tokio::spawn(nodes::run(Arc::clone(&ctx)));
+                    }
+                    if ctx.config.observatory {
+                        tokio::spawn(nodes::observatory::run(Arc::clone(&ctx)));
+                    }
+                    if ctx.config.publishes_book() {
+                        tokio::spawn(nodes::reports::run(Arc::clone(&ctx)));
+                    }
+                    if ctx.config.crawl {
+                        tokio::spawn(nodes::network::run(Arc::clone(&ctx)));
+                    }
                     peers.extend(ctx.lightning.clone());
                     tokio::spawn(health::watch_address_index(Arc::clone(&ctx)));
                     routes
@@ -494,7 +526,7 @@ impl App {
                         assets.oneshot(req).await.map(IntoResponse::into_response)
                     }
                 });
-                // ServeDir rejects `..` and absolute components, so nothing outside web_dir is reachable.
+                // ServeDir rejects `..` and absolute components but follows filesystem links.
                 // A path that is no file, `/` included, is a page: the shell with its head ([`pages`]).
                 let files = ServeDir::new(dir)
                     .precompressed_br()
@@ -716,7 +748,7 @@ fn api_headers(h: &mut HeaderMap, preflight: bool) {
             ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static(
                 "X-Bitcoin-Chain-Tip, X-Bitcoin-Chain-Tip-Height, X-Request-Id, X-Data-From-Height, \
-                 X-Data-From-Time, X-Data-Complete, X-Fee-Source",
+                 X-Data-From-Time, X-Data-Complete, X-Data-Snapshot, X-Fee-Source",
             ),
         );
     }

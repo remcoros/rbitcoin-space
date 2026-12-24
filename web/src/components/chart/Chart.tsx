@@ -2,7 +2,15 @@
 // readout that follows the pointer, the finger or the arrow keys (docs/FRONTEND.md "Charts").
 // The default export so pages load it with lazy().
 import { useNavigate } from "@solidjs/router";
-import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { FEE_KEY_BOUNDS } from "../../lib/format";
 import { onNetwork } from "../../lib/network";
@@ -12,23 +20,27 @@ import { Link } from "../Link";
 import { chartColumns, chartCsv, csvFileName, saveCsv } from "./csv";
 import {
   areaPath,
-  extent,
+  columnPaths,
+  columnSlots,
   layerAt,
   linePath,
   maxGap,
   nearestIndex,
+  nearestPx,
+  offScale,
+  pointPx,
+  sorted,
   stackLayout,
   type Value,
 } from "./geometry";
 import {
   describeSeries,
   formatDay,
-  linearAxis,
-  logAxis,
   type Scale,
   scale,
   timeTicks,
   endLabels,
+  valueAxis,
 } from "./scale";
 import "./Chart.css";
 
@@ -43,13 +55,21 @@ export interface ChartAxis {
   domain?: readonly [number, number];
   /** Fee rates: the fee scale's colors run along the axis, as the fee key. */
   fee?: boolean;
+  /**
+   * Where the axis stops (linear only), below the largest value: a column above it is drawn to the
+   * top, marked, and the largest such are labelled with their value, "off the scale".
+   */
+  cap?: number | undefined;
 }
 
 export interface ChartSeries {
   name: string;
   values: readonly Value[];
-  /** `step-area`: a step with the area under it, for counts that change at a moment. */
-  draw: "line" | "area" | "step" | "step-area";
+  /**
+   * `step-area`: a step with the area under it, for counts that change at a moment. `columns`: a
+   * bar from zero at each point, as wide as the points' usual step.
+   */
+  draw: "line" | "area" | "step" | "step-area" | "columns";
   /** Which value axis; `right` needs the chart's `right` axis. */
   axis?: "left" | "right";
   /** 1 is the main series (solid, text color), 2 a second one (dashed, muted). */
@@ -68,8 +88,22 @@ export interface ChartSeries {
    * they stand {@link MARK_SPACING} px or more apart, so a line between two reads as two looks.
    */
   marks?: boolean;
+  /** Incomplete samples on a line keep their values but stand alone as hollow diamonds. */
+  partial?: readonly boolean[];
   /** A step holds its last value on to this time (a balance that has not changed since). */
   until?: number;
+  /** Columns: each point's fee band (1–12), which fills its column; null for none (muted). */
+  fees?: readonly (number | null)[];
+}
+
+/** A stretch of time shaded behind the plot, named at its top where it is wide enough. */
+export interface ChartSpan {
+  from: number;
+  to: number;
+  /** Shaded in series 1 or 2. */
+  tone: 1 | 2;
+  label: string;
+  sub?: string;
 }
 
 /** A band between two series, such as the 10th to 90th percentile. Bands lie under the lines. */
@@ -126,6 +160,51 @@ export interface ChartNote {
   rawUnit?: string;
 }
 
+/** One stacked part of a lane: a count in each span, in its colour (a token's `var()`). */
+export interface ChartLaneLayer {
+  name: string;
+  values: readonly number[];
+  fill: string;
+}
+
+/** What the readout and the lane's table say of a span: a name, its key's colour, its words. */
+export interface ChartLaneReading {
+  name: string;
+  fill: string;
+  text: (i: number) => string;
+  /** The widest words it is expected to take, held in the readout before its data has come. */
+  reserve?: string;
+}
+
+/**
+ * A lane under the plot, on the same time scale: counts in spans of time drawn up from a zero
+ * line (`up`) and down from it (`down`), each stacked from the line out. A span is read by its own
+ * time: the pointer over it, or the keyboard, which steps through the points and the spans'
+ * starts together; and each drawn span is a row of its own table in the figures.
+ */
+export interface ChartLane {
+  /** Each span's start, unix seconds, ascending; each `step` long. */
+  x: readonly number[];
+  step: number;
+  up: readonly ChartLaneLayer[];
+  down: readonly ChartLaneLayer[];
+  /** The words beside the two halves, such as "opened" and "closed". */
+  labels: readonly [string, string];
+  /** Spans that end before this time are unknown: hatched, not drawn as nothing. */
+  from?: number | undefined;
+  /** A span's figures in the readout and its table. */
+  readings: readonly ChartLaneReading[];
+  /** How a span's time reads: its day and hours. */
+  time: (t: number) => string;
+  /** The caption of the spans' table. */
+  caption: string;
+  /**
+   * Its counts have not come yet: its room in the drawing and the readout is held, unseen and
+   * unannounced, so their arrival moves nothing. It has no spans, stops or figures until then.
+   */
+  pending?: boolean;
+}
+
 export interface ChartProps {
   /** What the chart shows, as its accessible name: "Hashrate and difficulty, last year". */
   label: string;
@@ -149,11 +228,21 @@ export interface ChartProps {
   layerUnit?: string;
   /** Figures read out after the series, not drawn: a count beside a size. */
   notes?: readonly ChartNote[];
+  /** Counts in spans under the plot, between it and the time axis ({@link ChartLane}). */
+  lane?: ChartLane | undefined;
+  /**
+   * What the chart is showing, such as its period and figure: a new one clears the reader's
+   * selection, so a point of one view is never read beside a span of another. Left out, the
+   * selection is kept as the data changes.
+   */
+  view?: string | undefined;
   /**
    * The longest step between neighbouring points that is still one line, when the data has a
    * fixed step: wider is a gap. Three times the median step when not given.
    */
   gap?: number | undefined;
+  /** Stretches shaded behind everything (a difficulty period), oldest first. */
+  spans?: readonly ChartSpan[] | undefined;
   /** Vertical joins between the layers' bookkeepings ({@link ChartJoin}). */
   joins?: readonly ChartJoin[] | undefined;
   /** How a point's time reads: a day by default. */
@@ -180,8 +269,11 @@ export interface ChartProps {
 const TAP_SLOP = 22;
 /** Samples this far apart on screen, or farther, are each marked (`ChartSeries.marks`). */
 const MARK_SPACING = 24;
+const partialAt = (s: ChartSeries, i: number) => s.draw === "line" && s.partial?.[i] === true;
 
 const MARGIN = { top: 10, bottom: 26, left: 66, right: 14, rightAxis: 58 };
+/** A lane's height under the plot, px, with the room above it. */
+const LANE = { height: 64, gap: 12 };
 /** Shades of the text color for stacked layers, alternating so neighbours stand apart. */
 const LAYER_MIX = [72, 30, 56, 16, 44, 24, 64, 36, 10, 50];
 
@@ -231,24 +323,52 @@ function labelHeight(el: Element | undefined): number {
   return Math.ceil(h);
 }
 
-interface AxisFrame {
-  scale: Scale;
-  ticks: number[];
-}
-
-function valueAxis(
-  axis: ChartAxis,
-  values: readonly (readonly Value[])[],
-  range: readonly [number, number],
-  count: number,
-): AxisFrame {
-  if (axis.domain) {
-    return { scale: scale(axis.domain, range), ticks: linearAxis(...axis.domain, count).ticks };
-  }
-  const [lo, hi] = extent(...values) ?? [0, 1];
-  const log = axis.log === true || (axis.log === "auto" && lo > 0 && hi / lo > 1000);
-  const { domain, ticks } = log ? logAxis(lo, hi) : linearAxis(lo, hi, count, axis.zero);
-  return { scale: scale(domain, range, log), ticks };
+/**
+ * A lane's bars under a plot whose floor is at `floor`: one scale for both halves, so a span's
+ * opens and closes compare, with the zero line where the taller half leaves room for the other.
+ */
+function laneLayout(lane: ChartLane, sx: Scale, left: number, right: number, floor: number) {
+  const top = floor + LANE.gap;
+  const bottom = top + LANE.height;
+  // A span before the record is not drawn, so it does not set the scale either.
+  const known = (t: number) => lane.from === undefined || t + lane.step > lane.from;
+  const sum = (layers: readonly ChartLaneLayer[], i: number) =>
+    layers.reduce((n, l) => n + (l.values[i] ?? 0), 0);
+  const most = (layers: readonly ChartLaneLayer[]) =>
+    Math.max(0, ...lane.x.map((t, i) => (known(t) ? sum(layers, i) : 0)));
+  const [up, down] = [most(lane.up), most(lane.down)];
+  // Each half keeps at least 30% of the lane, so its label has room when it holds nothing.
+  const share = up + down > 0 ? Math.min(0.7, Math.max(0.3, up / (up + down))) : 0.5;
+  const zero = top + LANE.height * share;
+  const per = Math.min(
+    up > 0 ? (zero - top) / up : Number.POSITIVE_INFINITY,
+    down > 0 ? (bottom - zero) / down : Number.POSITIVE_INFINITY,
+  );
+  const bars: { x: number; y: number; w: number; h: number; fill: string }[] = [];
+  lane.x.forEach((t, i) => {
+    const x0 = Math.max(left, sx(t));
+    const x1 = Math.min(right, sx(t + lane.step));
+    // A span outside the plot, or one before the record, draws nothing.
+    if (x1 - x0 < 1 || !known(t)) return;
+    // A seam of the panel between neighbours, as the closes' bars have, while there is room.
+    const w = x1 - x0 > 4 ? x1 - x0 - 1 : x1 - x0;
+    const stack = (layers: readonly ChartLaneLayer[], dir: 1 | -1) => {
+      let at = zero;
+      for (const l of layers) {
+        const h = Number.isFinite(per) ? (l.values[i] ?? 0) * per : 0;
+        if (h <= 0) continue;
+        bars.push({ x: x0, y: dir < 0 ? at - h : at, w, h, fill: l.fill });
+        at += dir * h;
+      }
+    };
+    stack(lane.up, -1);
+    stack(lane.down, 1);
+  });
+  const hatch =
+    lane.from !== undefined && sx(lane.from) > left
+      ? Math.min(right, sx(lane.from)) - left
+      : undefined;
+  return { top, bottom, zero, bars, hatch };
 }
 
 export default function Chart(props: ChartProps) {
@@ -257,6 +377,12 @@ export default function Chart(props: ChartProps) {
   /** The point the reader is on; undefined shows the latest. */
   const [picked, setPicked] = createSignal<number>();
   const [hoverLayer, setHoverLayer] = createSignal(-1);
+  /**
+   * With a lane, the one selection is a time (the pointer's, or a keyboard step's): the point
+   * read is the one nearest it and the span the one holding it, so the two never disagree.
+   * Without a lane, `picked` is the selection, as it always was.
+   */
+  const [laneAt, setLaneAt] = createSignal<number>();
   const [figures, setFigures] = createSignal(false);
   const navigate = useNavigate();
   const network = useNetwork();
@@ -274,6 +400,7 @@ export default function Chart(props: ChartProps) {
     const away = (e: PointerEvent) => {
       if (e.target instanceof Node && !plot.contains(e.target)) {
         setPicked(undefined);
+        setLaneAt(undefined);
         setHoverLayer(-1);
       }
     };
@@ -285,10 +412,10 @@ export default function Chart(props: ChartProps) {
   });
 
   const height = () => props.height ?? 240;
-  const series = () => props.series ?? [];
-  const bands = () => props.bands ?? [];
-  const layers = () => props.layers ?? [];
-  const notes = () => props.notes ?? [];
+  const series = createMemo(() => props.series ?? []);
+  const bands = createMemo(() => props.bands ?? []);
+  const layers = createMemo(() => props.layers ?? []);
+  const notes = createMemo(() => props.notes ?? []);
 
   const frame = createMemo(() => {
     const w = width();
@@ -349,6 +476,17 @@ export default function Chart(props: ChartProps) {
     const sliver = props.gap === undefined ? 0 : 2;
     const yOf = (s: ChartSeries) => ((s.axis ?? "left") === "right" && yr ? yr : yl).scale;
     const floor = yl.scale(yl.scale.domain[0]);
+    const r = (v: number) => Math.round(v * 10) / 10;
+    // A step's last value held flat on to its `until`: the line, or with `base` its area down there.
+    const held = (s: ChartSeries, sy: (v: number) => number, base?: number) => {
+      const v = s.values.at(-1);
+      if (s.draw !== "step" && s.draw !== "step-area") return "";
+      if (s.until === undefined || s.until <= last || typeof v !== "number") return "";
+      const x1 = r(sx(s.until));
+      if (base === undefined) return `H${x1}`;
+      const x0 = r(sx(last));
+      return `M${x0} ${r(sy(v))}H${x1}V${r(sy(base))}H${x0}Z`;
+    };
     const time = timeTicks(domain[0], domain[1], Math.max(2, Math.floor((right - left) / 84)));
     // Too narrow for ticks a reader can place (a phone): the axis names its two ends instead.
     const ends = right - left < 420 ? endLabels(domain[0], domain[1], right - left) : undefined;
@@ -361,12 +499,21 @@ export default function Chart(props: ChartProps) {
         ? 0
         : labelHeight(box);
     const covered = props.dataFrom;
+    // Where each column stands, tied points side by side: drawn there, and picked there.
+    const slots = series().some((s) => s.draw === "columns")
+      ? columnSlots(xs, sx, maxGap(xs) / 3)
+      : undefined;
+    const lane = props.lane ? laneLayout(props.lane, sx, left, right, bottom) : undefined;
     // The median step on screen: samples far apart are few, and each is marked.
     const spread = (maxGap(xs) / 3) * ((right - left) / Math.max(1, domain[1] - domain[0]));
+    const laneRoom = lane ? LANE.height + LANE.gap : 0;
     return {
       w,
-      h: h + 2 * under,
+      h: h + 2 * under + laneRoom,
       under,
+      lane,
+      /** Where the time axis's labels hang from: under the lane, if there is one. */
+      axis: bottom + laneRoom,
       left,
       right,
       bottom,
@@ -396,20 +543,54 @@ export default function Chart(props: ChartProps) {
               sliver,
               undefined,
               s.draw === "step-area",
-            )
+            ) + held(s, yOf(s), yOf(s).domain[0])
           : "",
       ),
-      lines: series().map(
-        (s) =>
-          linePath(xs, s.values, sx, yOf(s), gap, s.draw === "step" || s.draw === "step-area") +
-          (s.draw === "step" && s.until !== undefined && typeof s.values.at(-1) === "number"
-            ? `H${Math.round(sx(s.until) * 10) / 10}`
-            : ""),
+      columns: series().flatMap((s) =>
+        s.draw === "columns" && slots ? [columnPaths(slots, s, yOf(s))] : [],
+      ),
+      slots: slots?.map((c) => c.x),
+      over: series().flatMap((s) =>
+        s.draw === "columns" && slots
+          ? offScale(
+              slots.map((c) => c.x),
+              s,
+              yOf(s),
+              (t) => labelWidth([t], box),
+              left,
+              right,
+            )
+          : [],
+      ),
+      spans: (props.spans ?? []).flatMap((p) => {
+        const x0 = Math.max(left, sx(p.from));
+        const x1 = Math.min(right, sx(p.to));
+        if (x1 <= x0) return [];
+        const wide = Math.max(labelWidth([p.label], box), p.sub ? labelWidth([p.sub], box) : 0);
+        return [{ ...p, x0, x1, named: x1 - x0 >= wide + 12 }];
+      }),
+      lines: series().map((s) => {
+        if (s.draw === "columns") return "";
+        const values = s.partial ? s.values.map((v, i) => (partialAt(s, i) ? null : v)) : s.values;
+        return (
+          linePath(xs, values, sx, yOf(s), gap, s.draw === "step" || s.draw === "step-area") +
+          held(s, yOf(s))
+        );
+      }),
+      partialScale: Math.min(1, spread / 11),
+      partials: series().flatMap((s) =>
+        s.partial
+          ? xs.flatMap((x, i) => {
+              const v = s.values[i];
+              return partialAt(s, i) && typeof v === "number" ? [{ x: sx(x), y: yOf(s)(v) }] : [];
+            })
+          : [],
       ),
       marks: series().map((s) =>
         s.marks === true && spread >= MARK_SPACING
           ? xs.flatMap((x, i) => {
               const v = s.values[i];
+              if (partialAt(s, i)) return [];
               return typeof v === "number" ? [{ x: sx(x), y: yOf(s)(v) }] : [];
             })
           : [],
@@ -431,9 +612,34 @@ export default function Chart(props: ChartProps) {
     }
     return props.x.length - 1;
   };
-  const index = () => Math.min(picked() ?? latest(), props.x.length - 1);
+  /** The time drawn across: the chart's domain, or its points' extent. */
+  const drawnRange = (): readonly [number, number] => {
+    const first = props.x[0] ?? 0;
+    return props.domain ?? [first, props.x.at(-1) ?? first];
+  };
+  /** The lane's selected time, while it lies in what is drawn (a refresh can move past it). */
+  const laneTime = () => {
+    const t = props.lane ? laneAt() : undefined;
+    const [lo, hi] = drawnRange();
+    return t !== undefined && t >= lo && t <= hi ? t : undefined;
+  };
+  const index = () => {
+    const t = laneTime();
+    return t === undefined
+      ? Math.min(picked() ?? latest(), props.x.length - 1)
+      : nearestIndex(props.x, t);
+  };
+  // Another view, or a lane come or gone, starts the selection afresh; a refresh keeps it.
+  createEffect(
+    () => `${props.view ?? ""}|${props.lane?.step ?? "no lane"}`,
+    () => {
+      setPicked(undefined);
+      setLaneAt(undefined);
+    },
+  );
+  const timestamps = createMemo(() => props.x);
   const when = (i: number) => {
-    const t = props.x[i];
+    const t = timestamps()[i];
     return t === undefined ? "" : (props.time ?? formatDay)(t);
   };
   const layerFormat = (v: number) => (props.layerFormat ?? String)(v);
@@ -451,30 +657,19 @@ export default function Chart(props: ChartProps) {
         typeof b.lo[i] !== "number" || typeof b.hi[i] !== "number"
           ? "no data"
           : `${b.format(b.lo[i] ?? 0)} to ${b.format(b.hi[i] ?? 0)}${b.unit === undefined ? "" : ` ${b.unit}`}`,
-      unit: b.unit,
-      narrow: b.narrow,
-      bare: undefined,
-      range:
-        typeof b.lo[i] === "number" && typeof b.hi[i] === "number"
-          ? ([b.format(b.lo[i] ?? 0), b.format(b.hi[i] ?? 0)] as const)
-          : undefined,
       empty: false,
       rare: false,
     })),
     ...series().map((s) => ({
-      kind: `line-${s.tone ?? 1}`,
+      kind: s.draw === "columns" ? "fee" : partialAt(s, i) ? "partial" : `line-${s.tone ?? 1}`,
       band: false,
-      style: undefined,
+      style: s.draw === "columns" ? columnStyle(s.fees?.[i]) : undefined,
       layer: -1,
       name: s.name,
       short: undefined,
       value:
         reading(s.values[i], s.format) +
         (s.unit !== undefined && typeof s.values[i] === "number" ? ` ${s.unit}` : ""),
-      unit: s.unit,
-      narrow: undefined,
-      bare: reading(s.values[i], s.format),
-      range: undefined,
       empty: false,
       rare: false,
     })),
@@ -486,10 +681,6 @@ export default function Chart(props: ChartProps) {
       name: s.name,
       short: undefined,
       value: reading(s.values[i], s.format),
-      unit: undefined,
-      narrow: undefined,
-      bare: undefined,
-      range: undefined,
       empty: false,
       rare: false,
     })),
@@ -501,10 +692,6 @@ export default function Chart(props: ChartProps) {
       name: l.name,
       short: l.short,
       value: reading(l.values[i], layerFormat),
-      unit: undefined,
-      narrow: undefined,
-      bare: undefined,
-      range: undefined,
       empty: l.values[i] === 0,
       rare: l.rare === true,
     })),
@@ -519,7 +706,7 @@ export default function Chart(props: ChartProps) {
   const widest = createMemo(() => {
     const span = (t: string) => t.length - (t.match(/[ \u202F]/g)?.length ?? 0) / 2;
     const out = readings(0).map((r) => r.value);
-    for (let i = 1; i < props.x.length; i++) {
+    for (let i = 1; i < timestamps().length; i++) {
       readings(i).forEach((r, k) => {
         if (span(r.value) > span(out[k] ?? "")) out[k] = r.value;
       });
@@ -531,12 +718,118 @@ export default function Chart(props: ChartProps) {
   const signs = (t: string) =>
     /^[+−]/.test(t) ? `${t.startsWith("+") ? "−" : "+"}${t.slice(1)}` : "";
 
+  /** The lane's spans a reader can read: the drawn ones, at least partly inside the domain. */
+  const laneSpans = createMemo((): number[] => {
+    const l = props.lane;
+    if (!l || l.pending === true || props.x.length === 0) return [];
+    const [lo, hi] = drawnRange();
+    return l.x.flatMap((t, i) =>
+      t + l.step > lo && t < hi && (l.from === undefined || t + l.step > l.from) ? [i] : [],
+    );
+  });
+  /** The span holding the reader's time (the latest point's when none), and whether it is drawn. */
+  const laneSpan = () => {
+    const l = props.lane;
+    const first = l?.x[0];
+    const t = laneTime() ?? props.x[index()];
+    if (!l || first === undefined || t === undefined || t < first) return undefined;
+    const i = Math.floor((t - first) / l.step);
+    return i < l.x.length ? { i, drawn: laneSpans().includes(i) } : undefined;
+  };
+  /** Where the keyboard stops with a lane: the points and the drawn spans' starts, in time order. */
+  const laneStops = createMemo((): number[] => {
+    const l = props.lane;
+    if (!l) return [];
+    // A span cut by the domain's start stops where it is first drawn, so the stop is selectable.
+    const lo = drawnRange()[0];
+    return sorted(
+      new Set([...props.x, ...laneSpans().map((i) => Math.max(l.x[i] ?? 0, lo))]),
+      (a, b) => a - b,
+    );
+  });
+  /** The last stop at or before the reader's time (the latest point's when none): the slider's value. */
+  const lanePosition = () => {
+    const now = laneTime() ?? props.x[index()] ?? 0;
+    return Math.max(0, laneStops().filter((t) => t <= now).length - 1);
+  };
+  /**
+   * Every form each lane field can take (the span's time, then each reading), each once: laid
+   * unseen in one cell under the live one, the cell is as wide as the widest as rendered.
+   */
+  const laneForms = createMemo(() => {
+    const l = props.lane;
+    if (!l) return { time: [] as string[], values: [] as string[][] };
+    // Every span the domain can hold, whether or not its counts have come: the same before and after.
+    const [lo, hi] = drawnRange();
+    const times: string[] = [];
+    for (let t = Math.floor(lo / l.step) * l.step; t < hi && times.length < 1000; t += l.step) {
+      const form = l.time(t);
+      if (!times.includes(form)) times.push(form);
+    }
+    return {
+      time: times,
+      values: l.readings.map((r) => {
+        const forms = r.reserve === undefined ? ["no data"] : ["no data", r.reserve];
+        for (const i of laneSpans()) {
+          const t = r.text(i);
+          if (!forms.includes(t)) forms.push(t);
+        }
+        return forms;
+      }),
+    };
+  });
+  /** Where the span read is shaded in the lane, if it is drawn. */
+  const laneAtBox = () => {
+    const f = frame();
+    const l = props.lane;
+    const s = laneSpan();
+    if (!f || !l || !s?.drawn) return undefined;
+    const t = l.x[s.i] ?? 0;
+    const x0 = Math.max(f.left, f.sx(t));
+    return { x: x0, w: Math.max(0, Math.min(f.right, f.sx(t + l.step)) - x0) };
+  };
+  /** The spans' table: its time, then each reading. */
+  const laneColumns = (): Column<number>[] => {
+    const l = props.lane;
+    if (!l) return [];
+    return [
+      { header: "Time", cell: (i: number) => l.time(l.x[i] ?? 0) },
+      ...l.readings.map((r): Column<number> => ({ header: r.name, numeric: true, cell: r.text })),
+    ];
+  };
+  const laneReading = () => {
+    const l = props.lane;
+    if (!l) return undefined;
+    const s = l.pending === true ? undefined : laneSpan();
+    // Pending, or no span holds the point: the line keeps its room, unseen, so nothing moves.
+    if (!s) {
+      return {
+        hidden: true,
+        time: laneForms().time[0] ?? "",
+        values: l.readings.map((r) => ({ name: r.name, fill: r.fill, value: "no data" })),
+      };
+    }
+    return {
+      hidden: false,
+      time: l.time(l.x[s.i] ?? 0),
+      values: l.readings.map((r) => ({
+        name: r.name,
+        fill: r.fill,
+        value: s.drawn ? r.text(s.i) : "no data",
+      })),
+    };
+  };
+
   const valueText = () => {
     const i = index();
+    const read = laneReading();
+    const lane = read?.hidden === true ? undefined : read;
     return `${when(i)}: ${readings(i)
       .filter((r) => !(r.rare && r.empty))
       .map((r) => `${r.name} ${r.value}`)
-      .join(", ")}`;
+      .join(", ")}${
+      lane ? `; ${lane.time}: ${lane.values.map((v) => `${v.name} ${v.value}`).join(", ")}` : ""
+    }`;
   };
 
   const summary = () =>
@@ -557,8 +850,12 @@ export default function Chart(props: ChartProps) {
     const el = e.currentTarget;
     if (!f || !(el instanceof Element)) return;
     const r = el.getBoundingClientRect();
-    const i = nearestIndex(props.x, f.sx.invert(e.clientX - r.left));
-    if (i >= 0) setPicked(i);
+    const px = e.clientX - r.left;
+    const t = f.sx.invert(px);
+    const i = f.slots ? nearestPx(f.slots, px) : nearestIndex(props.x, t);
+    // With a lane the selection is a time; without, the point picked, as it always was.
+    if (props.lane) setLaneAt(Math.min(Math.max(t, f.sx.domain[0]), f.sx.domain[1]));
+    else if (i >= 0) setPicked(i);
     setHoverLayer(layerAt(f.stack, i, f.yl.scale.invert(e.clientY - r.top)));
   };
   const open = (i: number | undefined) => {
@@ -584,7 +881,26 @@ export default function Chart(props: ChartProps) {
     // A finger lifts: keep its reading, as a tap shows it.
     if (e.pointerType === "touch") return;
     setPicked(undefined);
+    setLaneAt(undefined);
     setHoverLayer(-1);
+  };
+  /**
+   * With a lane, the keyboard steps through the points and the drawn spans' starts in time order,
+   * so a span between two points is reached too; each step reads the point nearest it.
+   */
+  const laneKey = (e: KeyboardEvent, step: number | undefined) => {
+    if (!props.lane) return false;
+    const stops = laneStops();
+    const at = lanePosition();
+    let next: number | undefined;
+    if (step !== undefined) next = at + step;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = stops.length - 1;
+    const t = next === undefined ? undefined : stops[Math.max(0, Math.min(stops.length - 1, next))];
+    if (t === undefined) return false;
+    e.preventDefault();
+    setLaneAt(t);
+    return true;
   };
   const key = (e: KeyboardEvent) => {
     const n = props.x.length;
@@ -597,6 +913,7 @@ export default function Chart(props: ChartProps) {
       PageUp: 10,
     };
     const step = steps[e.key];
+    if (laneKey(e, step)) return;
     let next: number | undefined;
     if (step !== undefined) next = index() + step;
     else if (e.key === "Home") next = 0;
@@ -606,6 +923,7 @@ export default function Chart(props: ChartProps) {
       return;
     } else if (e.key === "Escape") {
       setPicked(undefined);
+      setLaneAt(undefined);
       return;
     }
     if (next === undefined) return;
@@ -614,7 +932,7 @@ export default function Chart(props: ChartProps) {
   };
 
   // Times that say UTC say it once, in the header, so a phone's column is two short lines.
-  const utc = () => props.x.some((_, i) => when(i).endsWith(" UTC"));
+  const utc = () => timestamps().some((_, i) => when(i).endsWith(" UTC"));
   // On a phone the time of day takes a line under the day, so the figures beside it fit; the day
   // breaks before its year only where even that is too wide (the widest fonts, at 320 px).
   const cellTime = (i: number) => {
@@ -638,38 +956,50 @@ export default function Chart(props: ChartProps) {
       </>
     );
   };
-  const columns = () => [
-    {
-      header: utc() ? "Time, UTC" : "Time",
-      cell: (i: number) => (
-        <Show when={props.href?.(i)} fallback={cellTime(i)}>
-          {(to) => <Link href={to()}>{cellTime(i)}</Link>}
-        </Show>
-      ),
-    },
-    ...readings(0).map((r, k) => {
-      const column: Column<number> = {
-        header: r.unit === undefined ? r.name : `${r.name}, ${r.unit}`,
-        numeric: true,
-        cell: (i: number) => {
-          const at = readings(i)[k];
-          // A range may break before its upper end on a phone, never inside a figure.
-          return at?.range ? (
-            <span class="chart__range">
-              <span class="chart__nowrap">{`${at.range[0]} to`}</span>{" "}
-              <span class="chart__nowrap">{at.range[1]}</span>
-            </span>
-          ) : (
-            (at?.bare ?? at?.value ?? "")
-          );
-        },
-      };
-      if (r.narrow !== undefined) {
-        column.short = r.unit === undefined ? r.narrow : `${r.narrow}, ${r.unit}`;
-      }
-      return column;
-    }),
-  ];
+  // DataTable asks for its columns in every row. Format only the figure each cell needs.
+  const columns = createMemo((): Column<number>[] => {
+    if (!figures() || props.table) return [];
+    const header = (name: string, unit?: string) =>
+      unit === undefined ? name : `${name}, ${unit}`;
+    const scalar = (s: ChartNote, unit?: string): Column<number> => ({
+      header: header(s.name, unit),
+      numeric: true,
+      cell: (i) => reading(s.values[i], s.format),
+    });
+    return [
+      {
+        header: utc() ? "Time, UTC" : "Time",
+        cell: (i: number) => (
+          <Show when={props.href?.(i)} fallback={cellTime(i)}>
+            {(to) => <Link href={to()}>{cellTime(i)}</Link>}
+          </Show>
+        ),
+      },
+      ...bands().map((b) => {
+        const column: Column<number> = {
+          header: header(b.name, b.unit),
+          numeric: true,
+          cell: (i) => {
+            const lo = b.lo[i];
+            const hi = b.hi[i];
+            if (typeof lo !== "number" || typeof hi !== "number") return "no data";
+            // A range may break before its upper end on a phone, never inside a figure.
+            return (
+              <span class="chart__range">
+                <span class="chart__nowrap">{`${b.format(lo)} to`}</span>{" "}
+                <span class="chart__nowrap">{b.format(hi)}</span>
+              </span>
+            );
+          },
+        };
+        if (b.narrow !== undefined) column.short = header(b.narrow, b.unit);
+        return column;
+      }),
+      ...series().map((s) => scalar(s, s.unit)),
+      ...notes().map((n) => scalar(n)),
+      ...layers().map((l) => scalar({ name: l.name, values: l.values, format: layerFormat })),
+    ];
+  });
 
   return (
     <figure class="chart">
@@ -711,6 +1041,32 @@ export default function Chart(props: ChartProps) {
             <li class="chart__value chart__hint">Tap a layer to name it</li>
           </Show>
         </ul>
+        {/* Read from the memo, never a Show's accessor: the lane can go while a period changes. */}
+        <Show when={laneReading() !== undefined}>
+          <p
+            class={[
+              "chart__lane-readout",
+              { "chart__lane--pending": laneReading()?.hidden === true },
+            ]}
+          >
+            {/* Each field over all its forms, unseen: as wide as the widest, so no line is added. */}
+            {/* A span's time is a phrase, free to wrap between its words like any time. */}
+            <span class="chart__when chart__when--span">
+              <Stacked forms={laneForms().time} now={laneReading()?.time ?? ""} />
+            </span>
+            <For each={laneReading()?.values ?? []}>
+              {(v, k) => (
+                <span class="chart__value">
+                  <span class="chart__key chart__key--fee" style={{ "--fill": v.fill }} />
+                  <span class="chart__name">{v.name}</span>
+                  <span class="chart__figure num">
+                    <Stacked forms={laneForms().values[k()] ?? []} now={v.value} />
+                  </span>
+                </span>
+              )}
+            </For>
+          </p>
+        </Show>
       </div>
       <div
         class={["chart__plot", { "chart__plot--links": props.href !== undefined }]}
@@ -721,8 +1077,8 @@ export default function Chart(props: ChartProps) {
         aria-label={props.label}
         aria-describedby={`${id}-summary`}
         aria-valuemin={0}
-        aria-valuemax={Math.max(0, props.x.length - 1)}
-        aria-valuenow={index()}
+        aria-valuemax={Math.max(0, (props.lane ? laneStops() : props.x).length - 1)}
+        aria-valuenow={props.lane ? lanePosition() : index()}
         aria-valuetext={valueText()}
         onKeyDown={key}
       >
@@ -800,6 +1156,35 @@ export default function Chart(props: ChartProps) {
                   />
                 )}
               </For>
+              <For each={f().spans}>
+                {(p) => (
+                  <g class={`chart__span chart__span--${p.tone}`}>
+                    <rect
+                      x={p.x0}
+                      y={MARGIN.top}
+                      width={p.x1 - p.x0}
+                      height={f().bottom - MARGIN.top}
+                    />
+                    <line x1={p.x0} x2={p.x0} y1={MARGIN.top} y2={f().bottom} />
+                    <Show when={p.named}>
+                      <text class="chart__label chart__span-label" x={p.x0 + 6} y={MARGIN.top + 12}>
+                        {p.label}
+                      </text>
+                      <Show when={p.sub}>
+                        {(sub) => (
+                          <text
+                            class="chart__label chart__span-label"
+                            x={p.x0 + 6}
+                            y={MARGIN.top + 26}
+                          >
+                            {sub()}
+                          </text>
+                        )}
+                      </Show>
+                    </Show>
+                  </g>
+                )}
+              </For>
               <Show when={f().hatch}>
                 {(hatch) => (
                   <g class="chart__nodata">
@@ -844,6 +1229,36 @@ export default function Chart(props: ChartProps) {
                 )}
               </For>
               <For each={f().areas}>{(d) => <path class="chart__area" d={d} />}</For>
+              <For each={f().columns}>
+                {(paths) => (
+                  <For each={paths}>
+                    {(b) => (
+                      <path
+                        class="chart__column"
+                        d={b.d}
+                        style={{ fill: b.band === null ? NO_RATE : `var(--fee-${b.band})` }}
+                      />
+                    )}
+                  </For>
+                )}
+              </For>
+              <line
+                class="chart__axis"
+                x1={f().left}
+                x2={f().right}
+                y1={f().bottom}
+                y2={f().bottom}
+              />
+              {/* On a dense plot a diamond must leave the next day's lone tick visible. */}
+              <For each={f().partials}>
+                {(p) => (
+                  <path
+                    class="chart__partial"
+                    transform={`translate(${p.x} ${p.y}) scale(${f().partialScale} 1)`}
+                    d="M0 -4l4 4-4 4-4-4Z"
+                  />
+                )}
+              </For>
               <For each={f().lines}>
                 {(d, k) => (
                   <path class={`chart__line chart__line--${series()[k()]?.tone ?? 1}`} d={d} />
@@ -863,13 +1278,89 @@ export default function Chart(props: ChartProps) {
                   </For>
                 )}
               </For>
-              <line
-                class="chart__axis"
-                x1={f().left}
-                x2={f().right}
-                y1={f().bottom}
-                y2={f().bottom}
-              />
+              <For each={f().over}>
+                {(o) => (
+                  <g class="chart__over">
+                    <path
+                      d={`M${o.x - 4} ${MARGIN.top + 5}L${o.x} ${MARGIN.top}L${o.x + 4} ${MARGIN.top + 5}Z`}
+                    />
+                    <Show when={o.label}>
+                      {(text) => (
+                        <text
+                          class="chart__label chart__over-label"
+                          x={o.end ? o.x - 7 : o.x + 7}
+                          y={MARGIN.top + 6}
+                          text-anchor={o.end ? "end" : "start"}
+                        >
+                          {text()}
+                        </text>
+                      )}
+                    </Show>
+                  </g>
+                )}
+              </For>
+              <Show when={f().lane}>
+                {(l) => (
+                  <g
+                    class={[
+                      "chart__lane",
+                      { "chart__lane--pending": props.lane?.pending === true },
+                    ]}
+                  >
+                    <Show when={l().hatch}>
+                      {(w) => (
+                        <rect
+                          x={f().left}
+                          y={l().top}
+                          width={w()}
+                          height={l().bottom - l().top}
+                          fill={`url(#${id}-hatch)`}
+                        />
+                      )}
+                    </Show>
+                    <Show when={laneAtBox()}>
+                      <rect
+                        class="chart__lane-at"
+                        x={laneAtBox()?.x ?? 0}
+                        y={l().top}
+                        width={laneAtBox()?.w ?? 0}
+                        height={l().bottom - l().top}
+                      />
+                    </Show>
+                    <For each={l().bars}>
+                      {(b) => (
+                        <rect
+                          class="chart__lane-bar"
+                          x={b.x}
+                          y={b.y}
+                          width={b.w}
+                          height={b.h}
+                          style={{ fill: b.fill }}
+                        />
+                      )}
+                    </For>
+                    <line
+                      class="chart__lane-zero"
+                      x1={f().left}
+                      x2={f().right}
+                      y1={l().zero}
+                      y2={l().zero}
+                    />
+                    <text class="chart__label" x={f().left - 10} y={l().zero - 8} text-anchor="end">
+                      {props.lane?.labels[0]}
+                    </text>
+                    <text
+                      class="chart__label"
+                      x={f().left - 10}
+                      y={l().zero + 8}
+                      text-anchor="end"
+                      dy="0.7em"
+                    >
+                      {props.lane?.labels[1]}
+                    </text>
+                  </g>
+                )}
+              </Show>
               <Show
                 when={f().ends}
                 fallback={
@@ -878,7 +1369,7 @@ export default function Chart(props: ChartProps) {
                       <text
                         class="chart__label"
                         x={f().sx(t)}
-                        y={f().bottom + 18}
+                        y={f().axis + 18}
                         text-anchor="middle"
                       >
                         {f().time.label(t)}
@@ -892,7 +1383,7 @@ export default function Chart(props: ChartProps) {
                     <text
                       class="chart__label"
                       x={f().under > 0 ? 0 : f().left}
-                      y={f().under > 0 ? f().bottom + 1.2 * f().under : f().bottom + 18}
+                      y={f().under > 0 ? f().axis + 1.2 * f().under : f().axis + 18}
                       text-anchor="start"
                     >
                       {ends()[0]}
@@ -900,7 +1391,7 @@ export default function Chart(props: ChartProps) {
                     <text
                       class="chart__label"
                       x={f().under > 0 ? f().w : f().right}
-                      y={f().under > 0 ? f().bottom + 2.2 * f().under : f().bottom + 18}
+                      y={f().under > 0 ? f().axis + 2.2 * f().under : f().axis + 18}
                       text-anchor="end"
                     >
                       {ends()[1]}
@@ -908,24 +1399,29 @@ export default function Chart(props: ChartProps) {
                   </>
                 )}
               </Show>
-              <Show when={props.x[index()]}>
-                {(t) => (
-                  <g class="chart__cursor">
-                    <line x1={f().sx(t())} x2={f().sx(t())} y1={MARGIN.top} y2={f().bottom} />
-                    <For each={series()}>
-                      {(s) => (
-                        <Show when={typeof s.values[index()] === "number"}>
-                          <circle
-                            class={`chart__dot chart__dot--${s.tone ?? 1}`}
-                            cx={f().sx(t())}
-                            cy={f().yOf(s)(s.values[index()] ?? 0)}
-                            r="3.5"
-                          />
-                        </Show>
-                      )}
-                    </For>
-                  </g>
-                )}
+              <Show when={props.x[index()] !== undefined}>
+                <g class="chart__cursor">
+                  <line
+                    x1={pointPx(f().slots, props.x, f().sx, index())}
+                    x2={pointPx(f().slots, props.x, f().sx, index())}
+                    y1={MARGIN.top}
+                    y2={
+                      props.lane?.pending === true ? f().bottom : (f().lane?.bottom ?? f().bottom)
+                    }
+                  />
+                  <For each={series()}>
+                    {(s) => (
+                      <Show when={typeof s.values[index()] === "number" && !partialAt(s, index())}>
+                        <circle
+                          class={`chart__dot chart__dot--${s.tone ?? 1}`}
+                          cx={pointPx(f().slots, props.x, f().sx, index())}
+                          cy={Math.max(MARGIN.top, f().yOf(s)(s.values[index()] ?? 0))}
+                          r="3.5"
+                        />
+                      </Show>
+                    )}
+                  </For>
+                </g>
               </Show>
             </svg>
           )}
@@ -963,18 +1459,44 @@ export default function Chart(props: ChartProps) {
                   <DataTable
                     caption={props.label}
                     columns={columns()}
-                    rows={Array.from({ length: props.x.length }, (_, i) => props.x.length - 1 - i)}
+                    rows={Array.from(
+                      { length: timestamps().length },
+                      (_, i) => timestamps().length - 1 - i,
+                    )}
                     {...(props.href ? { rowHref: props.href } : {})}
                   />
                 }
               >
                 {(t) => t()()}
               </Show>
+              <Show when={props.lane !== undefined && props.lane.pending !== true}>
+                <DataTable
+                  caption={props.lane?.caption ?? ""}
+                  columns={laneColumns()}
+                  rows={sorted(laneSpans(), (a, b) => b - a)}
+                />
+              </Show>
             </div>
           </Show>
         </details>
       </figcaption>
     </figure>
+  );
+}
+
+/** `now` over every one of `forms`, unseen, in one grid cell: as wide as the widest rendered. */
+function Stacked(props: { forms: readonly string[]; now: string }) {
+  return (
+    <span class="chart__stack">
+      <For each={props.forms}>
+        {(f) => (
+          <span class="chart__stack-form" aria-hidden="true">
+            {f}
+          </span>
+        )}
+      </For>
+      <span class="chart__stack-now">{props.now}</span>
+    </span>
   );
 }
 
@@ -1004,3 +1526,11 @@ function Figure(props: { text: string }) {
     </Show>
   );
 }
+
+/** A column with no fee rate: pale, so it never reads as the lowest band's grey. */
+const NO_RATE = "color-mix(in oklab, var(--color-text-muted) 30%, transparent)";
+
+/** A column's fill: its fee band's colour, or pale with none. */
+const columnStyle = (band: number | null | undefined) => ({
+  "--fill": typeof band === "number" ? `var(--fee-${band})` : NO_RATE,
+});

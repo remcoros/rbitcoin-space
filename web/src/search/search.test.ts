@@ -28,13 +28,26 @@ describe("read (describe)", () => {
     [`${TXID}:1`, "mainnet", "Transaction", true],
     [`https://mempool.space/block/${BLOCK}`, "mainnet", "Block hash", true],
     ["bc1pfeessrawgf", "mainnet", "P2A address", true],
-    ["tb1pfees9rn5nz", "mainnet", "Signet, Testnet4 or Testnet5 address", true],
+    ["tb1pfees9rn5nz", "mainnet", "Signet, Testnet4, Testnet5 or Shrincsnet address", true],
+    ["tb1pfees9rn5nz", "shrincsnet", "P2A address", true],
     ["tb1pfees9rn5nz", "testnet5", "P2A address", true],
+    [
+      "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc",
+      "shrincsnet",
+      "P2MR address",
+      true,
+    ],
+    [
+      "tb1z3tejlh8qvhfcdyssfa9fkyjcsm3e9l2tchtj258tj868egc8t7msdpzlkc",
+      "signet",
+      "SegWit address",
+      true,
+    ],
     ["2ND8PB9RrfCaAcjfjP1Y6nAgFd9zWHYX4DN", "signet", "P2SH address", true],
     [
       "2ND8PB9RrfCaAcjfjP1Y6nAgFd9zWHYX4DN",
       "mainnet",
-      "Signet, Testnet4, Testnet5 or Regtest address",
+      "Signet, Testnet4, Testnet5, Shrincsnet or Regtest address",
       true,
     ],
     [TXID.slice(0, 20), "mainnet", "20 of 64 characters", false],
@@ -232,6 +245,7 @@ describe("createSearch and Lightning", () => {
         version: "",
         ark: {},
         lightning: on ? [...NETWORKS] : [],
+        nodes: [],
         broadcast: true,
       });
     const app: Get = (_network, path, signal) => {
@@ -358,6 +372,7 @@ describe("createSearch, for a scanned code", () => {
       version: "",
       ark: {},
       lightning: [...NETWORKS],
+      nodes: [],
       broadcast: true,
     });
   const ADDRESS = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";

@@ -35,9 +35,13 @@ import { type Network, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
 import {
   type Closes,
+  closedIn,
   type DayCloses,
   drawnDays,
+  type Flows,
+  type FlowSpan,
   isCloses,
+  isFlows,
   isMovers,
   type Mover,
   type Movers,
@@ -65,9 +69,11 @@ import {
 import { LiveFeed } from "./LiveFeed";
 import {
   ask,
+  Bar,
   closesInWords,
   Fig,
   Gate,
+  largest,
   LightningNav,
   NodeName,
   rememberList,
@@ -193,6 +199,11 @@ function Overview(props: { network: Network }) {
     () => props.network,
     (n, signal) => ask(n, `/closes?days=${CLOSE_DAYS}`, isCloses, signal),
   );
+  // Each span's opens and closes, for the lane under the channels' chart.
+  const flows = createRequest(
+    () => period().id,
+    (id, signal) => ask(props.network, `/flows?period=${id}`, isFlows, signal),
+  );
   onSettled(() => void Chart.preload());
   // "History" in the section's links lands on the chart: once the sections above it have answered,
   // so they do not push it out of view after the jump.
@@ -268,7 +279,13 @@ function Overview(props: { network: Network }) {
         </Show>
       </section>
       <div class="ln-ov__row">
-        <History request={series} period={period()} figure={figure()} />
+        <History
+          request={series}
+          period={period()}
+          figure={figure()}
+          flows={flows[0].latest?.period === period().id ? flows[0].latest : undefined}
+          flowsRetry={flows[0].state === "errored" ? () => flows[1].refetch() : undefined}
+        />
         <ClosesSection request={closes} first={series[0].latest?.first} />
       </div>
       <div class="ln-ov__row">
@@ -383,7 +400,8 @@ function Figures(props: {
             {(r) => (
               <li>
                 <span class={`ln-reach__swatch ${r.cls}`} aria-hidden="true" />
-                {r.name} <span class="num">{pct(r.n)}</span>
+                {r.name} <span class="num">{pct(r.n)}</span>{" "}
+                <span class="ln-reach__count num">{groupDigits(r.n)}</span>
               </li>
             )}
           </For>
@@ -440,7 +458,14 @@ function Spark(props: { series: Series; pick: (p: Stats) => number }) {
   );
 }
 
-function History(props: { request: ApiRequest<Series>; period: Period; figure: Figure }) {
+function History(props: {
+  request: ApiRequest<Series>;
+  period: Period;
+  figure: Figure;
+  flows: Flows | undefined;
+  /** Set when the flows failed for good: asks for them again. */
+  flowsRetry?: (() => void) | undefined;
+}) {
   const [series, { refetch }] = props.request;
   const aside = () => {
     const s = series.latest;
@@ -464,7 +489,7 @@ function History(props: { request: ApiRequest<Series>; period: Period; figure: F
         <Show
           when={series.latest}
           fallback={
-            <div class="ln-chart">
+            <div class={chartClass(props.figure)}>
               <Loading label="Loading the network's history" />
             </div>
           }
@@ -475,11 +500,31 @@ function History(props: { request: ApiRequest<Series>; period: Period; figure: F
               aria-busy={s().interval === props.period.id && !series.loading ? "false" : "true"}
             >
               <Show when={s().points.length > 0} fallback={<NothingRecorded s={s()} />}>
-                <HistoryChart s={s()} period={props.period} figure={props.figure} />
+                <HistoryChart
+                  s={s()}
+                  period={props.period}
+                  figure={props.figure}
+                  // Only flows of the period the figures are of: a switch can bring them first.
+                  flows={
+                    props.figure.key === "channels" && props.flows?.period === s().interval
+                      ? props.flows
+                      : undefined
+                  }
+                  flowsRetry={props.figure.key === "channels" ? props.flowsRetry : undefined}
+                />
               </Show>
             </div>
           )}
         </Show>
+      </Show>
+      {/* There from the first render, the chart loaded or not, filled only on a failure of the
+          channels' opens and closes, so a screen reader hears it once. */}
+      <Show when={props.figure.key === "channels"}>
+        <p class="visually-hidden ln-lane-live" role="status">
+          {props.flows === undefined && props.flowsRetry !== undefined
+            ? "The opens and closes under the line did not load."
+            : ""}
+        </p>
       </Show>
     </section>
   );
@@ -504,17 +549,108 @@ function NothingRecorded(props: { s: Series }) {
   );
 }
 
-/** The chosen figure over the period's whole width, the time before the first record hatched. */
-function HistoryChart(props: { s: Series; period: Period; figure: Figure }) {
+/** A span's closes in words, its forced ones (penalties included) named, as the colour shows them. */
+export function closedWords(s: FlowSpan): string {
+  const forced = s.force + s.penalty;
+  return `${groupDigits(closedIn(s))}${forced > 0 ? `, ${groupDigits(forced)} by force` : ""}`;
+}
+
+/** A span's time: its day, and its hours for a span shorter than a day ("1 Dec 2026, 06:00 to 12:00 UTC"). */
+export function spanTime(t: number, step: number): string {
+  if (step >= 86_400) return formatDay(t);
+  const end = new Date((t + step) * 1000).toISOString().slice(11, 16);
+  return `${formatMoment(t).replace(/ UTC$/, "")} to ${end} UTC`;
+}
+
+/** Each period's lane span, seconds, as `/flows` answers it. */
+const LANE_STEP: Record<string, number> = { "24h": 3600, "1w": 21_600, "1m": 86_400 };
+
+/** A lane span in a sentence: "hour", "6 hours", "day". */
+const spanWord = (step: number) => SPAN_WORDS[step]?.replace(/^(that|those) /, "") ?? "span";
+
+/** How long a lane's span is, in its readout's words. */
+const SPAN_WORDS: Record<number, string> = {
+  3600: "that hour",
+  21_600: "those 6 hours",
+  86_400: "that day",
+};
+
+/**
+ * The chosen figure over the period's whole width, the time before the first record hatched;
+ * under the channels, each span's opens and closes as a lane.
+ */
+/** The channels chart holds room for its lane from the start, so the lane arriving moves nothing. */
+const chartClass = (figure: { key: string }) =>
+  figure.key === "channels" ? "ln-chart ln-chart--lane" : "ln-chart";
+
+function HistoryChart(props: {
+  s: Series;
+  period: Period;
+  figure: Figure;
+  flows?: Flows | undefined;
+  flowsRetry?: (() => void) | undefined;
+}) {
   const f = () => props.figure;
+  const failed = () => props.flows === undefined && props.flowsRetry !== undefined;
   const col = (key: keyof Stats) => props.s.points.map((p) => p[key]);
+  const from = () => dataFrom(props.s);
+  /** Each period's span: what the flows answer for it, known before they come. */
+  const laneStep = () => LANE_STEP[props.s.interval] ?? 86_400;
+  /**
+   * Under the channels a lane, from the first draw: pending, unseen and unannounced, until the
+   * period's flows come, so their arrival moves nothing at any width. Other figures have none.
+   */
+  const lane = () => {
+    if (f().key !== "channels") return undefined;
+    const fl = props.flows;
+    const sp = fl?.spans ?? [];
+    const step = fl?.step ?? laneStep();
+    return {
+      x: sp.map((s) => s.time),
+      step,
+      up: [{ name: "Opened", values: sp.map((s) => s.opened), fill: "var(--ln-age)" }],
+      down: [
+        {
+          name: "Closed",
+          values: sp.map((s) => s.cooperative + s.other),
+          fill: "var(--color-line-strong)",
+        },
+        { name: "Force", values: sp.map((s) => s.force + s.penalty), fill: "var(--ln-caution)" },
+      ],
+      labels: ["opened", "closed"] as const,
+      from: from(),
+      readings: [
+        {
+          name: "Opened",
+          fill: "var(--ln-age)",
+          text: (i: number) => groupDigits(sp[i]?.opened ?? 0),
+          reserve: groupDigits(9999),
+        },
+        {
+          name: "Closed",
+          fill: "var(--color-line-strong)",
+          text: (i: number) => {
+            const span = sp[i];
+            return span === undefined ? "–" : closedWords(span);
+          },
+          // The widest a span's closes are expected to read, held before they come.
+          reserve: `${groupDigits(9999)}, ${groupDigits(999)} by force`,
+        },
+      ],
+      time: (t: number) => spanTime(t, step),
+      caption: `Channels opened and closed each ${spanWord(step)}, ${props.period.words}`,
+      pending: fl === undefined,
+    };
+  };
   const time = () =>
     props.s.step < 86_400 ? formatMoment : (t: number) => formatMoment(t).replace(/, .*$/, "");
   return (
-    <div class="ln-chart">
+    <div class={chartClass(props.figure)}>
       <Pending>
         <Chart
           label={`Lightning ${f().label.toLowerCase()}, ${props.period.words}`}
+          // Only the chart with a lane clears its reading for a new view: its span must match its point.
+          view={f().key === "channels" ? `${props.period.id}|${f().key}` : undefined}
           x={props.s.points.map((p) => p.time)}
           domain={[props.s.from, props.s.to]}
           dataFrom={dataFrom(props.s)}
@@ -546,9 +682,48 @@ function HistoryChart(props: { s: Series; period: Period; figure: Figure }) {
                   },
                 ];
           })()}
+          lane={lane()}
           time={time()}
         />
       </Pending>
+      {/* The key and the failure line share one cell from the first draw, each unseen until it
+          is the one that applies: the cell is as tall as the taller, so neither moves anything. */}
+      <Show when={f().key === "channels"}>
+        <div class="ln-lane-keys">
+          <p
+            class={["ln-lane-failed", { "ln-lane-key--pending": !failed() }]}
+            aria-hidden={failed() ? undefined : "true"}
+          >
+            The opens and closes under the line did not load.{" "}
+            <button
+              class="ln-lane-retry"
+              type="button"
+              tabindex={failed() ? undefined : -1}
+              onClick={() => props.flowsRetry?.()}
+            >
+              Try again
+            </button>
+          </p>
+          <p
+            class={["ln-lane-key", { "ln-lane-key--pending": props.flows === undefined }]}
+            aria-hidden={props.flows === undefined ? "true" : undefined}
+          >
+            Under the line, each {spanWord(props.flows?.step ?? laneStep())}:{" "}
+            <span class="ln-lane-key__item">
+              <span class="ln-lane-key__swatch ln-lane--opened" aria-hidden="true" />
+              opened
+            </span>{" "}
+            <span class="ln-lane-key__item">
+              <span class="ln-lane-key__swatch ln-lane--closed" aria-hidden="true" />
+              closed
+            </span>{" "}
+            <span class="ln-lane-key__item">
+              <span class="ln-lane-key__swatch ln-lane--force" aria-hidden="true" />
+              of them by force
+            </span>
+          </p>
+        </div>
+      </Show>
     </div>
   );
 }
@@ -746,9 +921,17 @@ function MoversSection(props: { request: ApiRequest<Movers>; period: Period }) {
   const choose = (key: string) => (id: string) =>
     setSearch({ [key]: id }, { replace: true, scroll: false });
   const [movers, { refetch }] = props.request;
+  // Read from the request, not the section's accessor, which a table's cells may outlive.
+  const rows = createMemo(() => {
+    const m = movers.latest;
+    return m === undefined ? [] : moversFor(m, measure(), way());
+  });
+  // Each change carries a bar, its share of the list's largest: teal for a gain, grey for a loss.
   const columns = createMemo((): Column<Mover>[] => {
     const m = measure();
     const unit = m === "capacity" ? "BTC" : "channels";
+    const change = (r: Mover) => (m === "capacity" ? r.capacity_change : r.channels_change);
+    const most = largest(rows(), change);
     return [
       { header: "Node", cell: (r) => <NodeName node={r} /> },
       {
@@ -756,10 +939,12 @@ function MoversSection(props: { request: ApiRequest<Movers>; period: Period }) {
         short: "Change",
         numeric: true,
         cell: (r) => (
-          <span class="num">
-            {signed(m === "capacity" ? r.capacity_change : r.channels_change, m)}
-            <span class="visually-hidden"> {unit}</span>
-          </span>
+          <Bar value={change(r)} most={most} tone={change(r) < 0 ? "lost" : "gained"}>
+            <span class="num">
+              {signed(change(r), m)}
+              <span class="visually-hidden"> {unit}</span>
+            </span>
+          </Bar>
         ),
       },
       {
@@ -805,7 +990,7 @@ function MoversSection(props: { request: ApiRequest<Movers>; period: Period }) {
               <DataTable
                 caption={`Nodes by ${measure()} ${way() === "either" ? "moved" : way()}, ${props.period.words}`}
                 columns={columns()}
-                rows={moversFor(m(), measure(), way())}
+                rows={rows()}
                 rowHref={(r) => paths.lightningNode(r.id)}
                 empty={<Empty title="No change in this period" />}
               />
@@ -849,27 +1034,63 @@ function NodeLists(props: {
 }) {
   const [overview] = props.overview;
   const [movers] = props.movers;
+  // The rows each list's bars are measured against, read from the requests themselves.
+  const topRows = (by: "capacity" | "channels") => {
+    const o = overview.latest;
+    return (by === "capacity" ? o?.top_capacity : o?.top_channels)?.slice(0, PREVIEW) ?? [];
+  };
+  const movedRows = (left: boolean) => {
+    const m = movers.latest;
+    return (left ? m?.left : m?.new)?.slice(0, PREVIEW) ?? [];
+  };
   // A phone shows one list at a time; a wide screen all four, and no picker.
   const [shown, setShown] = createSignal<string>("capacity");
-  const ranked = (by: "capacity" | "channels"): Column<RankedNode>[] => [
-    { header: "Node", cell: (n) => <NodeName node={n} /> },
-    by === "capacity"
-      ? {
-          header: "Capacity, BTC",
-          short: "BTC",
-          numeric: true,
-          cell: (n) => <Amount sats={n.capacity} unit={false} short />,
-        }
-      : { header: "Channels", numeric: true, cell: (n) => groupDigits(n.channels) },
-  ];
-  const arrivals = (left: boolean): Column<Mover>[] => [
+  // Each figure carries a bar, its share of the list's largest.
+  const ranked = (
+    by: "capacity" | "channels",
+    rows: readonly RankedNode[],
+  ): Column<RankedNode>[] => {
+    const most = largest(rows, (n) => n[by]);
+    return [
+      { header: "Node", cell: (n) => <NodeName node={n} /> },
+      by === "capacity"
+        ? {
+            header: "Capacity, BTC",
+            short: "BTC",
+            numeric: true,
+            cell: (n) => (
+              <Bar value={n.capacity} most={most} tone="series">
+                <Amount sats={n.capacity} unit={false} short />
+              </Bar>
+            ),
+          }
+        : {
+            header: "Channels",
+            numeric: true,
+            cell: (n) => (
+              <Bar value={n.channels} most={most} tone="series">
+                {groupDigits(n.channels)}
+              </Bar>
+            ),
+          },
+    ];
+  };
+  const arrivals = (left: boolean, rows: readonly Mover[]): Column<Mover>[] => [
     { header: "Node", cell: (r) => <NodeName node={r} link={!left} /> },
     ...(left
       ? [
           {
             header: "Closed",
             numeric: true,
-            cell: (r: Mover) => groupDigits(Math.abs(r.channels_change)),
+            cell: (r: Mover) => (
+              <Bar
+                value={r.channels_change}
+                most={largest(rows, (m) => m.channels_change)}
+                tone="lost"
+              >
+                {groupDigits(Math.abs(r.channels_change))}
+              </Bar>
+            ),
           },
         ]
       : []),
@@ -892,7 +1113,7 @@ function NodeLists(props: {
       {(o) => (
         <DataTable
           caption={caption}
-          columns={ranked(by)}
+          columns={ranked(by, topRows(by))}
           rows={(by === "capacity" ? o().top_capacity : o().top_channels).slice(0, PREVIEW)}
           rowHref={(n) => paths.lightningNode(n.id)}
         />
@@ -910,7 +1131,7 @@ function NodeLists(props: {
           >
             <DataTable
               caption={left ? "Nodes that left" : "Newest nodes"}
-              columns={arrivals(left)}
+              columns={arrivals(left, movedRows(left))}
               rows={(left ? m().left : m().new).slice(0, PREVIEW)}
               {...(left ? {} : { rowHref: (r: Mover) => paths.lightningNode(r.id) })}
               empty={<Empty title="None in this period" />}

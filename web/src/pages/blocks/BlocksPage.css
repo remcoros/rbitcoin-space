@@ -63,7 +63,7 @@
   }
 
   /* A time to mine's bar (TimeToMine): its length from the right, as the figures align; a tick at
-     the 10-minute average. Its margins take back its height, so rows keep theirs. */
+     the network's average (10 minutes on most). Its margins take back its height, so rows keep theirs. */
   .blocks-pace {
     position: relative;
     display: block;

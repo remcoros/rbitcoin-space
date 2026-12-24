@@ -81,6 +81,8 @@ export interface Stamped<T> {
   tip: ChainTip | undefined;
   /** How far back a history answer reaches (the mining routes); absent when not said. */
   coverage?: Coverage;
+  /** The computation a mining answer came from (`X-Data-Snapshot`); absent when not said. */
+  snapshot?: string;
 }
 
 /**
@@ -141,9 +143,12 @@ async function request<T>(
   signal?: AbortSignal,
   fresh = false,
   sent?: string,
+  whenShown = false,
 ): Promise<Stamped<T>> {
   const until = notBefore.get(url) ?? 0;
   if (until > Date.now()) await pause(until - Date.now(), signal);
+  // A caller that asks only while the page is shown: the wait above may have ended while hidden.
+  if (whenShown) await shown(signal);
   notBefore.delete(url);
   let res: Response;
   try {
@@ -186,7 +191,13 @@ async function request<T>(
   if (isImmutable(res.headers.get("cache-control"))) remember(url, value);
   // The API's shapes are hand-written in esplora.ts; values are rendered as text, never as markup.
   const coverage = readCoverage(res.headers);
-  return { value: value as T, tip: chainTip(res.headers), ...(coverage ? { coverage } : {}) };
+  const snapshot = res.headers.get("x-data-snapshot") ?? undefined;
+  return {
+    value: value as T,
+    tip: chainTip(res.headers),
+    ...(coverage ? { coverage } : {}),
+    ...(snapshot === undefined ? {} : { snapshot }),
+  };
 }
 
 /**
@@ -198,12 +209,19 @@ async function request<T>(
 export interface Ask {
   signal?: AbortSignal;
   cached?: boolean;
+  /**
+   * One request, a busy refusal not retried, and made only while the page is shown: for a caller
+   * whose own schedule is the retry.
+   */
+  once?: boolean;
 }
 
 /** Every request is a GET, safe to repeat, so a busy refusal is retried as it says ({@link withRetry}). */
 function cachedOrFetch<T>(url: string, kind: ReplyKind, ask: Ask): Promise<Stamped<T>> {
   if (cache.has(url)) return Promise.resolve({ value: cache.get(url) as T, tip: undefined });
-  return withRetry(() => request<T>(url, kind, ask.signal, ask.cached !== true), ask.signal);
+  const once = ask.once === true;
+  const call = () => request<T>(url, kind, ask.signal, ask.cached !== true, undefined, once);
+  return ask.once === true ? call() : withRetry(call, ask.signal);
 }
 
 /**
@@ -227,6 +245,15 @@ export function fetchStamped<T>(
   options: Ask = {},
 ): Promise<Stamped<T>> {
   return cachedOrFetch<T>(`${apiBase(network)}${path}`, "json", options);
+}
+
+/** {@link fetchStamped} for the app's own API under the network's `/app`. */
+export function fetchAppStamped<T>(
+  network: Network,
+  path: string,
+  options: Ask = {},
+): Promise<Stamped<T>> {
+  return cachedOrFetch<T>(`${onNetwork(network, "")}/app${path}`, "json", options);
 }
 
 /** {@link fetchApi} for the app's own API under the network's `/app` (docs/FRONTEND.md). */
@@ -332,6 +359,29 @@ export async function withRetry<T>(call: () => Promise<T>, signal?: AbortSignal)
 }
 
 /** Waits `ms`, or rejects with the abort reason as soon as `signal` aborts. */
+/** Resolves at once while the page is shown, else once it is shown again; rejects on abort. */
+function shown(signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  if (typeof document === "undefined" || !document.hidden) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const done = () => {
+      document.removeEventListener("visibilitychange", seen);
+      signal?.removeEventListener("abort", stop);
+    };
+    const seen = () => {
+      if (document.hidden) return;
+      done();
+      resolve();
+    };
+    const stop = () => {
+      done();
+      reject(signal ? abortReason(signal) : new DOMException("Aborted", "AbortError"));
+    };
+    document.addEventListener("visibilitychange", seen);
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
 function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortReason(signal));
   return new Promise<void>((resolve, reject) => {
@@ -372,8 +422,17 @@ export type ApiRequest<T> = [ApiResource<T>, { refetch: () => void }];
 /**
  * Asks `fetcher` whenever `source` changes to a truthy value, and on `refetch`. Each new ask aborts
  * the one it replaces, and the one in flight is aborted when the calling component unmounts. It
- * never suspends: pages show their frame at once and read `state` to fill each part.
+ * never suspends: pages show their frame at once and read `state` to fill each part. The fetcher
+ * starts inside an effect's callback, so it takes what it asks with from `source` (a tuple such as
+ * `[network(), txid]` is fine), never from a signal it reads itself before its first `await`.
  */
+const sameSource = (a: unknown, b: unknown): boolean =>
+  a === b ||
+  (Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((v, i) => Object.is(v, b[i])));
+
 export function createRequest<S, T>(
   source: () => S | false | null | undefined,
   fetcher: (source: S, signal: AbortSignal) => T | Promise<T>,
@@ -383,8 +442,8 @@ export function createRequest<S, T>(
   const [state, setState] = createSignal<RequestState>("unresolved");
   const [asks, setAsks] = createSignal(0);
   // A memo, so a source that is worked out again to the same value asks nothing: effects run on
-  // every change to what they read, equal or not.
-  const key = createMemo(source);
+  // every change to what they read, equal or not. A tuple is the same when each part is.
+  const key = createMemo(source, { equals: sameSource });
   let answered = false;
   createEffect(
     () => {

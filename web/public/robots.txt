@@ -19,5 +19,7 @@ Disallow: /testnet4/api/
 Disallow: /testnet4/app/
 Disallow: /testnet5/api/
 Disallow: /testnet5/app/
+Disallow: /shrincsnet/api/
+Disallow: /shrincsnet/app/
 Disallow: /regtest/api/
 Disallow: /regtest/app/

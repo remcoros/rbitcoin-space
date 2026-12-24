@@ -22,11 +22,11 @@ The sections below describe the upstream explorer. Its image and Compose example
 
 ## What it is
 
-One Rust server beside a stock rbitcoin node (`nightly-20261122` or later, [`docs/RBITCOIN.md`](docs/RBITCOIN.md)), serving a Solid frontend and an Esplora-compatible API for mainnet, signet, testnet4 and Testnet 5 (regtest for development). It shows blocks, the live mempool with projected blocks and fee recommendations, transactions, addresses, replacements, mining pools and block audits, and the Lightning graph.
+One Rust server beside a stock rbitcoin node (`nightly-20261122` or later, [`docs/RBITCOIN.md`](docs/RBITCOIN.md)), serving a Solid frontend and an Esplora-compatible API for mainnet, signet, testnet4, Testnet 5 and Shrincsnet (regtest for development). It shows blocks, the live mempool with projected blocks and fee recommendations, transactions, addresses, replacements, mining pools and block audits, and the Lightning graph.
 
 rbitcoin already keeps the transaction index, the address index, the cluster mempool and per-transaction fees in one process. So there is no second indexer, no second copy of the mempool and no database server: the explorer talks to the node over Esplora, Electrum and JSON-RPC, keeps the little the node does not store in SQLite, and follows Lightning through a gossip-only LDK peer that holds no funds.
 
-Its latest release is `v0.6.0`. What is planned next is in [`docs/COMPAT.md`](docs/COMPAT.md#what-is-left).
+Its latest release is `v0.7.0`. What is planned next is in [`docs/COMPAT.md`](docs/COMPAT.md#what-is-left).
 
 ## Run it
 
@@ -81,6 +81,7 @@ Read [`AGENTS.md`](AGENTS.md) before opening a pull request.
 | [`LOGGING.md`](docs/LOGGING.md) | Structured logging and its event catalogue |
 | [`LIGHTNING.md`](docs/LIGHTNING.md) | The Lightning explorer |
 | [`ARK.md`](docs/ARK.md) | Ark VTXO pages: Bark, its wire format and what the server checks |
+| [`OBSERVER.md`](docs/OBSERVER.md) | The network observer: how reachable nodes are counted, and its bounds |
 | [`DEPLOY.md`](docs/DEPLOY.md) | Running it in production |
 | [`DESIGN.md`](docs/DESIGN.md) | Visual design |
 | [`FRONTEND.md`](docs/FRONTEND.md) | Frontend structure, data layer and shared components |
@@ -88,4 +89,4 @@ Read [`AGENTS.md`](AGENTS.md) before opening a pull request.
 
 ## License
 
-[MIT](LICENSE).
+The code is [MIT](LICENSE). The embedded [country and ASN databases](data/geoip/README.md) are by [DB-IP](https://db-ip.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

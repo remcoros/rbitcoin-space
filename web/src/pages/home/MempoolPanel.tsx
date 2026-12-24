@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, Loading as Pending, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading as Pending, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount } from "../../components/Amount";
 import { FeeRate } from "../../components/FeeRate";
@@ -7,13 +7,17 @@ import { SectionHeader } from "../../components/SectionHeader";
 import { ErrorState } from "../../components/States";
 import { formatSize, groupDigits } from "../../lib/format";
 import { type Network, paths } from "../../lib/network";
-import type { Feed } from "./feeds";
+import type { Feed } from "../../lib/feeds";
 import {
   depthRows,
   type FeeBandShare,
+  largestBand,
   type MempoolFigures,
   nextBlockReach,
+  percent,
+  rangeLabel,
   sharesOf,
+  waitingLabel,
 } from "./mempool";
 
 const BLOCK_VSIZE = 1_000_000;
@@ -25,11 +29,75 @@ export function blocksOf(vsize: number): string {
   return `≈ ${groupDigits(n)} ${n === 1 ? "block" : "blocks"}`;
 }
 
-/** A band's range in sat/vB, as short as a row allows: `10+`, `0.5–1`, `< 0.2`. */
-export function rangeLabel(b: FeeBandShare): string {
-  if (b.to === null) return `${b.from}+`;
-  if (b.band === 1) return `< ${b.to}`;
-  return `${b.from}–${b.to}`;
+/**
+ * The whole mempool's virtual size as one bar by fee band, cheapest at the left, each band as wide
+ * as its share. A band that holds any is at least a sliver, so none is lost to rounding. Under it,
+ * the largest band in words, which opens the share of every band that holds any: the figures are a tap or a key away,
+ * never only in a hover title.
+ */
+export function WaitingBar(props: { bands: readonly FeeBandShare[] | undefined }) {
+  const held = () => props.bands?.filter((b) => b.vsize > 0) ?? [];
+  // The same band at the same share is the same line: a new answer alike rewrites nothing.
+  const most = createMemo(() => largestBand(held()), {
+    equals: (a, b) => a?.band === b?.band && a?.share === b?.share,
+  });
+  return (
+    <div class="home-stat home-waiting">
+      <dt class="home-stat__label">Everything waiting, by fee</dt>
+      <dd class="home-waiting__value">
+        <span
+          class="home-waiting__bar"
+          role="img"
+          aria-label={props.bands ? waitingLabel(props.bands) : "Loading"}
+        >
+          {/* By band: each answer is new objects for the same bands. */}
+          <For each={held()} keyed={(b) => b.band}>
+            {(b) => (
+              <span
+                class="home-waiting__band"
+                style={{ "--band": `var(--fee-${b().band})`, "flex-grow": String(b().share) }}
+                title={`${rangeLabel(b())} sat/vB: ${percent(b().share)}`}
+              />
+            )}
+          </For>
+        </span>
+        <span class="home-waiting__ends" aria-hidden="true">
+          <span>cheapest</span>
+          <span>dearest</span>
+        </span>
+        <Show when={most()}>
+          {(m) => (
+            <details class="home-waiting__more">
+              <summary class="home-waiting__summary">
+                <span>
+                  Most at <span class="num">{rangeLabel(m())}</span> sat/vB:{" "}
+                  <span class="num">{percent(m().share)}</span>
+                </span>
+                <span class="home-waiting__toggle">Bands waiting</span>
+              </summary>
+              <ul class="home-waiting__list">
+                <For each={held()} keyed={(b) => b.band}>
+                  {(b) => (
+                    <li class="home-waiting__row">
+                      <i
+                        class="home-waiting__swatch"
+                        style={{ "--band": `var(--fee-${b().band})` }}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <span class="num">{rangeLabel(b())}</span> sat/vB
+                      </span>
+                      <span class="num">{percent(b().share)}</span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </details>
+          )}
+        </Show>
+      </dd>
+    </div>
+  );
 }
 
 /** The pictures' code, one lazy file for both (visuals.tsx). */
@@ -118,6 +186,7 @@ export function MempoolPanel(props: { feed: Feed<MempoolFigures>; network: Netwo
               )}
             </Show>
           </Stat>
+          <WaitingBar bands={m()?.bands} />
         </dl>
       </Show>
       <figure class="home-next" ref={pictures}>

@@ -186,40 +186,55 @@ pub fn movers(rows: &[Row], since: u64) -> Movers {
     }
 }
 
-/// One UTC day's closes: how many of each kind (by [`Kind`]'s code) and the capacity closed.
+/// One UTC day's, or one bucket's, closes: how many of each kind (by [`Kind`]'s code) and the
+/// capacity closed, and how many channels were funded in it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Day {
-    /// The day's midnight, Unix seconds.
+    /// The span's start (a day's midnight), Unix seconds.
     pub time: u64,
     pub closes: [u32; 4],
     pub capacity: u64,
+    pub opened: u32,
 }
 
 /// The `days` UTC days up to the one holding `now`, oldest first, every day present.
 pub fn closes(rows: &[Row], now: u64, days: u64) -> Vec<Day> {
-    let today = now / DAY * DAY;
-    let from = today.saturating_sub(days.saturating_sub(1) * DAY);
-    let mut out: Vec<Day> = (0..days)
+    flows(rows, now, DAY, days)
+}
+
+/// The `count` spans of `step` seconds up to the one holding `now`, each starting at a multiple
+/// of `step` (an hour, six hours or a day lines up with UTC midnight), oldest first, every span
+/// present: the channels funded and closed in each, by their blocks' times.
+pub fn flows(rows: &[Row], now: u64, step: u64, count: u64) -> Vec<Day> {
+    let step = step.max(1);
+    let last = now / step * step;
+    let from = last.saturating_sub(count.saturating_sub(1) * step);
+    let mut out: Vec<Day> = (0..count)
         .map(|i| Day {
-            time: from + i * DAY,
+            time: from + i * step,
             ..Day::default()
         })
         .collect();
+    // Nothing after `now`: the newest span is still under way, and the answer is as of `now`.
+    let at = |time: u64| {
+        time.checked_sub(from)
+            .filter(|_| time <= now)
+            .and_then(|d| usize::try_from(d / step).ok())
+    };
     for r in rows {
+        if let Some(span) = at(r.open).and_then(|i| out.get_mut(i)) {
+            span.opened = span.opened.saturating_add(1);
+        }
         let Some((time, kind)) = r.close else {
             continue;
         };
-        let Some(day) = time
-            .checked_sub(from)
-            .and_then(|d| usize::try_from(d / DAY).ok())
-            .and_then(|i| out.get_mut(i))
-        else {
+        let Some(span) = at(time).and_then(|i| out.get_mut(i)) else {
             continue;
         };
-        if let Some(n) = day.closes.get_mut(kind as usize) {
+        if let Some(n) = span.closes.get_mut(kind as usize) {
             *n = n.saturating_add(1);
         }
-        day.capacity = day.capacity.saturating_add(r.capacity);
+        span.capacity = span.capacity.saturating_add(r.capacity);
     }
     out
 }
@@ -325,20 +340,63 @@ mod tests {
                     time: 8 * DAY,
                     closes: [0, 0, 1, 1],
                     capacity: 700,
+                    opened: 0,
                 },
                 Day {
                     time: 9 * DAY,
                     closes: [0; 4],
                     capacity: 0,
+                    opened: 0,
                 },
                 Day {
                     time: 10 * DAY,
                     closes: [1, 1, 0, 0],
                     capacity: 300,
+                    opened: 0,
                 },
             ]
         );
         assert!(closes(&[], now, 90).iter().all(|d| d.closes == [0; 4]));
         assert_eq!(closes(&[], now, 90).len(), 90);
+    }
+
+    #[test]
+    fn flows_count_opens_and_closes_in_spans_lined_up_with_the_step() {
+        const H: u64 = 3_600;
+        let now = 10 * DAY + 13 * H + 5;
+        let rows = [
+            // Funded in the span from 6:00, closed by force in the one from 12:00.
+            row(
+                1,
+                2,
+                100,
+                10 * DAY + 6 * H,
+                Some((10 * DAY + 12 * H, Kind::Force)),
+            ),
+            // Funded the hour before the first span: its open is not counted, its close is.
+            row(
+                1,
+                2,
+                200,
+                9 * DAY + 23 * H,
+                Some((10 * DAY + 5 * H, Kind::Cooperative)),
+            ),
+            row(1, 2, 300, 10 * DAY + 13 * H, None),
+            // After now, in the next span: not counted.
+            row(1, 2, 400, 10 * DAY + 18 * H, None),
+            // After now but inside the current span: not counted either.
+            row(1, 2, 500, now + 1, None),
+            row(1, 2, 600, 10 * DAY + 13 * H, Some((now + 1, Kind::Force))),
+        ];
+        let spans = flows(&rows, now, 6 * H, 3);
+        let times: Vec<u64> = spans.iter().map(|s| s.time).collect();
+        assert_eq!(times, [10 * DAY, 10 * DAY + 6 * H, 10 * DAY + 12 * H]);
+        let opened: Vec<u32> = spans.iter().map(|s| s.opened).collect();
+        assert_eq!(opened, [0, 1, 2]);
+        assert_eq!(spans[0].closes, [1, 0, 0, 0]);
+        assert_eq!(spans[2].closes, [0, 1, 0, 0]);
+        assert_eq!(spans[2].capacity, 100);
+        // A step of zero is a step of one second, never a division by zero.
+        assert_eq!(flows(&rows, now, 0, 2).len(), 2);
     }
 }

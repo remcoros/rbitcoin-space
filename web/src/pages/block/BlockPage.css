@@ -287,6 +287,11 @@
   .block-miner {
     display: block;
   }
+  /* The fact's grid item: without min-width 0 a long name with its chip and the Stratum V2 mark
+     would widen the column past the page rather than cut to its ellipsis. */
+  .block-fact__value:has(> .block-miner) {
+    min-width: 0;
+  }
   .block-miner:has(.block-sv2) {
     display: flex;
     align-items: baseline;

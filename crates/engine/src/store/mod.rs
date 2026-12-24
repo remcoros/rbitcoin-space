@@ -110,12 +110,16 @@ pub enum Read {
     LightningFunding,
     /// The rows that show which chain a file from before `chain` was written for.
     Chain,
+    AddressBook,
+    PeerSampling,
     /// The address ledger's totals, rows and chart.
     Ledger,
+    /// The network observer's rounds.
+    NetworkRounds,
 }
 
 /// How many kinds of [`Read`] there are: one failure count each.
-const READS: usize = Read::Ledger as usize + 1;
+const READS: usize = Read::NetworkRounds as usize + 1;
 
 impl Read {
     pub fn label(self) -> &'static str {
@@ -133,7 +137,10 @@ impl Read {
             Self::LightningIndex => "lightning_index",
             Self::LightningFunding => "lightning_funding",
             Self::Chain => "chain",
+            Self::AddressBook => "address_book",
+            Self::PeerSampling => "peer_sampling",
             Self::Ledger => "ledger",
+            Self::NetworkRounds => "network_rounds",
         }
     }
 }

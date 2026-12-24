@@ -1,0 +1,48 @@
+name: Refresh DB-IP Lite
+
+on:
+  schedule:
+    - cron: '17 6 6 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency: geoip
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check both upstream digests
+        run: python3 -I .github/update-geoip.py
+      - name: Propose the edition for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git diff --quiet -- data/geoip && exit 0
+          edition=$(cat data/geoip/EDITION)
+          branch="dbip-lite-$edition"
+          title="Refresh the offline DB-IP Lite databases for $edition"
+          gh auth setup-git
+          if gh pr list --base master --head "$branch" --json number --jq '.[].number' | grep -q .; then
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch"; then
+            # Resume after a failed PR creation only if the existing edition still matches.
+            git fetch origin "refs/heads/$branch"
+            git diff --exit-code --quiet FETCH_HEAD -- data/geoip
+          else
+            git switch -c "$branch"
+            git add data/geoip
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "$title"
+            git push origin "$branch"
+          fi
+          gh pr create --base master --head "$branch" --title "$title" \
+            --body 'Updates the country and ASN data together. Both uncompressed files matched the DB-IP digests. Check the SHA-256 manifest and the bundled lookup test before merging.'

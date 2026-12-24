@@ -2,7 +2,7 @@
 
 Who mined each block, each pool's share, the network's hashrate and difficulty over time, and series of block fees, rewards, fee rates and sizes. The server works these out from its own table of blocks and keeps the answers in memory, so a request never waits on the node.
 
-Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1` and `/testnet5/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
+Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1`, `/testnet5/api/v1` and `/shrincsnet/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
 
 ## Parameters
 

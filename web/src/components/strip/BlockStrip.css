@@ -1,0 +1,678 @@
+/* The block strip (docs/DESIGN.md "Components"): projected blocks, the "now" line and the mined
+   blocks, with the live connection's indicator in its head. Shared by every page that shows it. */
+@layer components {
+  /* ---------- The block strip ---------- */
+  .block-strip {
+    background: var(--color-surface-sunken);
+    border-bottom: 1px solid var(--color-line);
+    padding: var(--space-5) 0 var(--space-5);
+  }
+  .block-strip__head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+  }
+  .block-strip__title {
+    font-size: var(--text-xl);
+  }
+  .block-strip__legend {
+    display: flex;
+    gap: var(--space-4);
+    margin-right: auto;
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+  .block-strip__key::before {
+    content: "";
+    display: inline-block;
+    width: 14px;
+    height: 10px;
+    margin-right: var(--space-2);
+    vertical-align: -1px;
+    border: 1.5px dashed var(--color-line-strong);
+    border-radius: 2px;
+  }
+  .block-strip__key--mined::before {
+    border-style: solid;
+    border-color: var(--color-line-strong);
+    background: var(--color-surface);
+  }
+
+  .block-strip__scroller {
+    position: relative;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    /* Moved by a drag, a swipe, the wheel or the keys, not a bar (components/dragScroll.ts). */
+    scrollbar-width: none;
+    /* Room above for the "now" label and the crossing tile's lift. */
+    padding-block: var(--space-6) var(--space-2);
+    padding-inline: max(var(--gutter), var(--safe-l)) max(var(--gutter), var(--safe-r));
+    /* More tiles beyond either edge. */
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--space-5),
+      #000 calc(100% - var(--space-5)),
+      transparent
+    );
+  }
+  .block-strip__scroller::-webkit-scrollbar {
+    display: none;
+  }
+  .block-strip__track {
+    display: flex;
+    align-items: flex-start;
+    width: max-content;
+    margin-inline: auto;
+  }
+  /* Four slots: the next block now, the projected blocks when the server sends them. */
+  .block-strip__upcoming {
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    align-items: flex-start;
+    gap: var(--tile-gap);
+    width: calc(4 * var(--tile-w) + 3 * var(--tile-gap));
+  }
+  .block-strip__pending {
+    align-self: center;
+    max-width: 12rem;
+    margin-right: var(--space-3);
+    margin-bottom: var(--space-5);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    text-align: right;
+    text-wrap: balance;
+  }
+  .block-strip__pending:empty {
+    display: none;
+  }
+  /* Next first in the document, so a screen reader starts at the line; drawn from the line out. */
+  .block-strip__projected {
+    position: relative;
+    display: flex;
+    flex-direction: row-reverse;
+    gap: var(--tile-gap);
+  }
+  .block-strip__now {
+    flex: none;
+    align-self: stretch;
+    position: relative;
+    width: 2px;
+    margin-inline: calc(var(--tile-gap) * 1.6);
+    background: repeating-linear-gradient(to bottom, var(--color-text) 0 4px, transparent 4px 8px);
+  }
+  .block-strip__now-label {
+    position: absolute;
+    top: calc(-1 * var(--space-4));
+    left: 50%;
+    translate: -50% -40%;
+    padding: 0 var(--space-1);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
+    background: var(--color-surface-sunken);
+  }
+  .block-strip__flash {
+    position: absolute;
+    inset: 0 -6px;
+    border-radius: 4px;
+    background: var(--color-accent);
+    opacity: 0;
+  }
+  .block-strip__mined {
+    flex: none;
+    position: relative;
+  }
+  /* A window over every mined block: the lane is as wide as all of them, and each item in the page
+     stands after the empty slots before it (BlockStrip.tsx, docs/FRONTEND.md). */
+  .block-strip__lane {
+    --pitch: calc(var(--tile-w) + var(--tile-gap));
+    position: relative;
+    display: flex;
+    gap: var(--tile-gap);
+    width: calc(var(--slots, 10) * var(--pitch) - var(--tile-gap));
+  }
+  .block-strip__lane > li {
+    margin-inline-start: calc(var(--skip, 0) * var(--pitch));
+  }
+  .block-strip__lane > .strip-tile--leaving {
+    margin-inline-start: 0;
+  }
+  /* Older blocks that could not be loaded: one dashed run, its note kept in view while it is. */
+  .block-strip__gap {
+    flex: none;
+    display: flex;
+    align-items: center;
+    width: calc(var(--span) * var(--pitch) - var(--tile-gap));
+    height: var(--tile-h);
+    border: 1.5px dashed var(--color-line-strong);
+    border-radius: var(--radius-m);
+  }
+  .block-strip__gap-note {
+    position: sticky;
+    left: var(--space-5);
+    max-width: min(100%, 22rem);
+    padding: var(--space-3);
+  }
+  .block-strip__gap-note .state {
+    padding: 0;
+  }
+  .block-strip__end {
+    flex: none;
+    display: flex;
+    align-items: center;
+    width: var(--tile-w);
+    height: var(--tile-h);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+  /* Shown only while the visitor is in the past. On a touch screen it is a thumb high, but the
+     head's row keeps its height, so the strip below never moves when it comes or goes. */
+  .block-strip__back {
+    /* Above the scroller's padding, which its target reaches into. */
+    position: relative;
+    z-index: 1;
+    margin-block: calc((var(--text-xl) * var(--leading-tight) - 32px) / 2);
+  }
+  @media (pointer: coarse) {
+    .block-strip__back {
+      margin-block: calc((var(--text-xl) * var(--leading-tight) - var(--touch)) / 2);
+    }
+  }
+  .block-strip__error {
+    display: flex;
+    align-items: center;
+    width: min(calc(5 * var(--tile-w) + 4 * var(--tile-gap)), 75vw);
+    height: calc(var(--tile-h) + var(--space-1) + 1.5em);
+  }
+  .block-strip__error .state {
+    padding: 0;
+  }
+
+  /* ---------- Tiles ---------- */
+  .strip-tile {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    width: var(--tile-w);
+  }
+  .strip-tile__body {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: var(--tile-h);
+    padding: var(--space-2) var(--space-3);
+    border: 1.5px dashed var(--color-line-strong);
+    /* Nearly square, so the box's faces meet its corners. */
+    border-radius: var(--radius-s);
+    background: transparent;
+    text-decoration: none;
+    transform-origin: 50% 100%;
+    transition:
+      background-color var(--dur-base) var(--ease-out),
+      border-color var(--dur-base) var(--ease-out),
+      box-shadow var(--dur-base) var(--ease-out);
+    /* Every figure over the layers in the text colour: muted text would hold them to a faint tint. */
+    --color-text-muted: var(--color-text);
+  }
+  .strip-tile--mined .strip-tile__body {
+    border-style: solid;
+    border-color: var(--color-line);
+    background: var(--color-surface);
+  }
+  @media (hover: hover) {
+    a.strip-tile__body:hover {
+      color: inherit;
+      border-color: var(--color-text);
+    }
+  }
+  .strip-tile__title {
+    font-size: var(--text-lg);
+    font-weight: var(--weight-bold);
+    line-height: var(--leading-tight);
+    letter-spacing: var(--tracking-tight);
+  }
+  .strip-tile--projected .strip-tile__title {
+    font-size: var(--text-md);
+    font-weight: var(--weight-bold);
+  }
+  /* Each line keeps its height whether it holds a figure, a word or a loading bar. */
+  .strip-tile__fee,
+  .strip-tile__range,
+  .strip-tile__fees {
+    min-height: calc(1em * var(--leading-body));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .strip-tile__fee {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+  }
+  .strip-tile__range,
+  .strip-tile__fees {
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  .strip-tile__fees .unit {
+    color: inherit;
+  }
+  /* The unit a size down, so the median and its swatch fit a phone's tile. */
+  .strip-tile__fee .unit {
+    font-size: var(--text-xs);
+  }
+  /* The whole box is the block's capacity: the gauge fills it from the floor as far as the block
+     is full, so the empty part above reads as room left, never as missing data. It sits behind the
+     figures, first in the box, and its layers carry on round the corner onto the right face
+     (BlockBox.css). */
+  .strip-tile__strata {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+    pointer-events: none;
+    /* Its own stack, so the mark can rise over the gauge without rising over the figures. */
+    isolation: isolate;
+  }
+  .strip-tile__body > :not(.strip-tile__strata) {
+    position: relative;
+  }
+  /* Where the fill reaches, at full strength, in the right padding beside the face, so it never
+     crosses a figure. */
+  .strip-tile__strata::before {
+    content: "";
+    position: absolute;
+    right: 0;
+    bottom: calc(var(--mark-y, 0) * (100% - 2px));
+    width: var(--space-3);
+    height: 2px;
+    background: var(--mark-c, transparent);
+    z-index: 1;
+  }
+  .strip-tile__strata:has(.strata--settle)::before {
+    animation: strip-mark-in var(--dur-slow) var(--ease-out) calc(11 * var(--stagger)) backwards;
+  }
+  .strip-tile__strata:has(.strata--morph)::before {
+    animation: strip-mark-in var(--dur-slow) var(--ease-out) var(--dur-slow) backwards;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .strip-tile__strata:has(.strata--settle, .strata--morph)::before {
+      animation-delay: 0s;
+      animation-duration: var(--dur-fade);
+    }
+  }
+  @keyframes strip-mark-in {
+    from {
+      opacity: 0;
+    }
+  }
+  /* Tinted under the figures, once for every stack it holds, so a projected stack fading under the
+     real one never doubles it; the mark and the right face carry the full colour. */
+  .strip-tile__tint {
+    position: absolute;
+    inset: 0;
+    opacity: var(--tile-tint);
+  }
+  /* A block crossing the line stays provisional until it sets, and deepens with its faces then. */
+  .strip-tile--projected .strip-tile__tint,
+  .strip-tile--crossing .strip-tile__tint {
+    opacity: var(--tile-tint-projected);
+  }
+  /* Clipped here, not on the gauge, whose right face reaches outside it. No seams to run through
+     the figures. */
+  .strip-tile__layers {
+    --strata-seam: transparent;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+  }
+  /* How full the block is, in a neutral tone: fee colors are only for fee data. */
+  .strip-tile__fill {
+    width: 100%;
+    height: 100%;
+    border-radius: 1px;
+    background: var(--color-line);
+    transform: scaleY(var(--fill));
+    transform-origin: bottom;
+    transition: opacity var(--dur-slow) var(--ease-out);
+  }
+  /* The layers have arrived: the gauge they settle over clears away. */
+  .strip-tile__fill--gone {
+    opacity: 0;
+  }
+  .strip-tile__waiting {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .strip-tile__since {
+    min-height: 1.15em;
+    font-size: var(--text-lg);
+    font-weight: var(--weight-bold);
+    line-height: var(--leading-tight);
+  }
+  .strip-tile__since-label {
+    min-height: 1.5em;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  /* Clipped sideways at the tile's inner edge, as the tile once clipped it, so a wide font's count
+     and age stay inside; not up and down, where the note's focus ring reaches. */
+  .strip-tile__foot {
+    display: flex;
+    margin-top: auto;
+    justify-content: space-between;
+    gap: var(--space-1);
+    margin-inline: calc(-1 * var(--space-3));
+    padding-inline: var(--space-3);
+    overflow-x: clip;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    white-space: nowrap;
+  }
+  /* The miner's name; its line is a fixed height, so the name arriving moves nothing. */
+  .strip-tile__pool {
+    height: 1.5em;
+    line-height: 1.5;
+    font-size: var(--text-xs);
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* A projected box is open, and so is a block still crossing the line, until it sets. */
+  .strip-tile--projected .strip-tile__body,
+  .strip-tile--crossing .strip-tile__body {
+    --box-top: transparent;
+    --box-side: transparent;
+    --core-opacity: 0.55;
+  }
+  /* An empty block: a dashed floor, so the empty tile reads as measured, not as missing. */
+  .strip-tile__fill--floor {
+    align-self: flex-end;
+    height: 0;
+    min-height: 0;
+    border-top: 2px dashed var(--color-line-strong);
+    background: none;
+    transform: none;
+  }
+  /* "Nothing waiting" takes the two lines the median and the range would. */
+  .strip-tile--empty .strip-tile__fee {
+    min-height: calc(2em * var(--leading-body));
+    font-size: var(--text-xs);
+    white-space: normal;
+    color: var(--color-text-muted);
+  }
+  /* A crossing block's projected layers, clearing as its real ones grow out of them. */
+  .strip-tile__guess {
+    transition: opacity var(--dur-slow) var(--ease-out);
+  }
+  .strip-tile__guess--gone {
+    opacity: 0;
+  }
+  .strip-tile--leaving {
+    position: absolute;
+    top: 0;
+    pointer-events: none;
+  }
+  .strip-tile--landing {
+    position: relative;
+    z-index: 1;
+  }
+  /* The whole box, its faces too, outlined in the accent. */
+  .strip-tile--landing .strip-tile__body {
+    border-color: var(--color-accent);
+  }
+  .strip-tile--crossing .strip-tile__body {
+    border-style: dashed;
+    background: var(--color-surface-sunken);
+    box-shadow: none;
+  }
+  .strip-tile--skeleton .strip-tile__body {
+    gap: var(--space-2);
+    border-style: solid;
+    border-color: var(--color-line);
+    background: var(--color-surface);
+    animation: strip-breathe 1.6s var(--ease-in-out) infinite;
+  }
+  .strip-tile__bone {
+    display: block;
+    width: 70%;
+    height: 0.75rem;
+    border-radius: var(--radius-s);
+    background: var(--color-surface-sunken);
+  }
+  .strip-tile__bone--title {
+    width: 85%;
+    height: 1.1rem;
+  }
+  .strip-tile__bone--short {
+    width: 45%;
+  }
+  /* A loading bar inside a text line, centered on it. */
+  .strip-tile__bone--line {
+    display: inline-block;
+    height: 0.7em;
+    vertical-align: middle;
+    animation: strip-breathe 1.6s var(--ease-in-out) infinite;
+  }
+  @keyframes strip-breathe {
+    50% {
+      opacity: 0.55;
+    }
+  }
+
+  /* ---------- Live indicator ---------- */
+  .live-state {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--space-2);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+  }
+  .live-state__icon {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    overflow: visible;
+  }
+  .live-state__dot {
+    fill: var(--color-live);
+    stroke: none;
+  }
+  .live-state__cross {
+    display: none;
+    stroke: var(--color-negative);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+  }
+  .live-state--live .live-state__dot {
+    animation: live-state-pulse 2.4s var(--ease-in-out) infinite;
+  }
+  .live-state--connecting .live-state__dot,
+  .live-state--reconnecting .live-state__dot,
+  .live-state--stale .live-state__dot {
+    fill: none;
+    stroke: var(--color-caution);
+    stroke-width: 1.6;
+    stroke-dasharray: 2.6 2;
+  }
+  .live-state--offline .live-state__dot {
+    fill: none;
+    stroke: var(--color-negative);
+    stroke-width: 1.2;
+    r: 5.2;
+  }
+  .live-state--offline .live-state__cross {
+    display: inline;
+  }
+  .live-state__detail {
+    font-size: var(--text-xs);
+    font-weight: var(--weight-regular);
+    color: var(--color-text-muted);
+  }
+  .live-state__detail:empty {
+    display: none;
+  }
+  @keyframes live-state-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  @media (max-width: 40em) {
+    .block-strip {
+      --tile-w: 7.5rem;
+      --tile-h: 10rem;
+      --tile-gap: 0.875rem;
+    }
+    .block-strip__legend,
+    .block-strip__pending {
+      display: none;
+    }
+    /* With its "~", a projected median and its unit overrun a phone's tile (also on a block still
+       crossing); the mined tiles beside it carry the unit. */
+    .strip-tile--projected .strip-tile__fee .unit,
+    .strip-tile--guessing .strip-tile__fee .unit {
+      display: none;
+    }
+    .live-state {
+      margin-left: auto;
+    }
+  }
+}
+
+@layer components {
+  /* ---------- A page's mark ---------- */
+  /* Room under the tiles for the tag, kept whether or not a tile carries it, so the strip never
+     changes height when the mark arrives or moves. */
+  .block-strip--marking .block-strip__scroller {
+    padding-bottom: calc(var(--space-2) + 2.75rem);
+  }
+  /* A marked tile fading out keeps the leaving tiles' place out of the row. */
+  .strip-tile--marked:not(.strip-tile--leaving) {
+    position: relative;
+  }
+  /* The whole box, its faces too, outlined in the ink. */
+  .strip-tile--marked .strip-tile__body {
+    border-color: var(--color-text);
+  }
+  /* The transaction's place in its box, as high as what pays less than it: a tick in the right
+     padding and its square on the box's edge, where no figure reaches, however low it sits. */
+  .strip-tile__level {
+    position: absolute;
+    right: 0;
+    bottom: calc(var(--level) * (100% - 2px));
+    z-index: 2;
+    width: var(--space-3);
+    height: 2px;
+    background: var(--color-text);
+  }
+  .strip-tile__level::after {
+    content: "";
+    position: absolute;
+    right: -7px;
+    top: -5px;
+    width: 12px;
+    height: 12px;
+    border-radius: var(--radius-s);
+    background: var(--swatch, var(--color-text-muted));
+    box-shadow:
+      0 0 0 2px var(--color-surface-sunken),
+      0 0 0 3.5px var(--color-text);
+  }
+  /* Hung from the tile's floor, past the pool line, so it reads as the tile's label. */
+  .strip-tile__tag {
+    position: absolute;
+    top: calc(100% + var(--space-1));
+    left: 50%;
+    translate: -50% 0;
+    display: grid;
+    justify-items: center;
+    width: max-content;
+    max-width: calc(var(--tile-w) + 2 * var(--tile-gap));
+    text-align: center;
+    line-height: var(--leading-snug);
+  }
+  .strip-tile__tag::before {
+    content: "";
+    width: 2px;
+    height: var(--space-2);
+    margin-bottom: 2px;
+    background: var(--color-text);
+  }
+  /* A projected tile's pool line is empty: the stem runs up through it to the tile. */
+  .strip-tile--projected .strip-tile__tag::before {
+    --reach: calc(var(--text-xs) * 1.5 + 2 * var(--space-1));
+    height: calc(var(--space-2) + var(--reach));
+    margin-top: calc(-1 * var(--reach));
+  }
+  .strip-tile__tag-title {
+    font-size: var(--text-sm);
+    font-weight: var(--weight-bold);
+  }
+  .strip-tile__tag-detail {
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  /* A lane anchored on a block deeper than it reaches from the tip: the newer blocks it skips. */
+  .block-strip__skipped {
+    flex: none;
+    align-self: flex-start;
+    display: grid;
+    place-content: center;
+    width: var(--tile-w);
+    height: var(--tile-h);
+    margin-right: var(--tile-gap);
+    border: 1.5px dashed var(--color-line);
+    border-radius: var(--radius-s);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+    text-align: center;
+  }
+}
+
+@layer components {
+  /* ---------- A strip that fits its page (the TV view) ---------- */
+  /* Where its page sets `fit` (the TV view's stage, where its four projected tiles and six mined
+     ones fit), it stands still: no scrolling, no edge fades, the "now" line at a fixed place that
+     the page's layout continues below the strip, and the head laid out on the same line. */
+  /* Its width is the page's, never its tiles': otherwise it grows to hold them all and loads them. */
+  .block-strip--fit {
+    contain: inline-size;
+  }
+  .block-strip--fit .block-strip__head {
+    max-width: none;
+  }
+  /* The section keeps its name for a screen reader; the keys say what each side is. */
+  .block-strip--fit .block-strip__title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* Each key over its own side: "Mined" over the first mined tile. */
+  .block-strip--fit .block-strip__legend {
+    flex: 1;
+    display: grid;
+    grid-template-columns: calc(4 * var(--tile-w) + 3 * var(--tile-gap)) 1fr;
+    column-gap: calc(3.2 * var(--tile-gap) + 2px);
+    margin-right: 0;
+  }
+  .block-strip--fit .block-strip__scroller {
+    overflow-x: clip;
+    mask-image: none;
+  }
+  .block-strip--fit .block-strip__track {
+    margin-inline: 0;
+  }
+  /* Down to the strip's lower edge, where the page carries the line on. */
+  .block-strip--fit .block-strip__now {
+    margin-bottom: calc(-1 * (var(--space-2) + var(--space-5)));
+  }
+}

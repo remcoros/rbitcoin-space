@@ -4,12 +4,15 @@ import { parseConfig } from "./config";
 describe("parseConfig", () => {
   it("keeps known networks and the version", () => {
     expect(
-      parseConfig({ networks: ["mainnet", "signet", "liquid", 3], version: "0.6.0" }),
+      parseConfig({ networks: ["mainnet", "signet", "liquid", 3], version: "0.7.0" }),
     ).toStrictEqual({
       networks: ["mainnet", "signet"],
-      version: "0.6.0",
+      version: "0.7.0",
       ark: {},
       lightning: [],
+      nodes: [],
+      observatory: [],
+      crawl: [],
       broadcast: false,
       faucet: false,
     });
@@ -23,6 +26,9 @@ describe("parseConfig", () => {
       networks: [],
       version: "",
       ark: {},
+      nodes: [],
+      observatory: [],
+      crawl: [],
       lightning: [],
       broadcast: false,
       faucet: false,
@@ -53,6 +59,22 @@ describe("parseConfig", () => {
       signet: ["bark", "arkade"],
       mainnet: ["arkade"],
     });
+  });
+
+  it("keeps only known networks for address book reports", () => {
+    const networks = ["signet"];
+    expect(
+      parseConfig({ networks, observatory: ["signet", "liquid", 1] })?.observatory,
+    ).toStrictEqual(networks);
+    expect(parseConfig({ networks, observatory: true })?.observatory).toStrictEqual([]);
+  });
+
+  it("keeps only known networks for the public network's count", () => {
+    const networks = ["signet"];
+    expect(parseConfig({ networks, crawl: ["signet", "liquid", 1] })?.crawl).toStrictEqual(
+      networks,
+    );
+    expect(parseConfig({ networks, crawl: true })?.crawl).toStrictEqual([]);
   });
 
   it("keeps the known networks with Lightning on", () => {

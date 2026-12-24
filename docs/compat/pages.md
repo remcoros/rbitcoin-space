@@ -17,7 +17,7 @@ Paths are mempool.space's; ours are under the network prefixes in [`ARCHITECTURE
 | Block `/block/:hash` or `/block/:height` | Header, pool, reward, fee range, transactions drawn, paged list, expected-versus-mined view | Esplora; RPC `getblock`; store for audit | served | M1 | ref | `/block/:id`. The audit shows for blocks this server watched arrive |
 | Blocks `/blocks` | Paged block list with fees, size, health | Esplora; store | served | M1 | ref | Median fee rate, total fees, size, weight and match rate |
 | Blocks list: pool column | Who mined each block in the list | Store | served | M3 | — | `/blocks`, the Miner column, linked to the pool's page |
-| Transaction `/tx/:txid` | Inputs and outputs, flow diagram, fee and fee rate, status, ETA, live confirmation, RBF history, CPFP, Lightning channel links | Esplora; engine; Lightning store | served | M1 | — | Every part named, ETA as a projected block and a time. Did not finish rendering headlessly on the reference. With the mempool engine off it checks every 10 s instead of live, and shows no position, CPFP or replacements |
+| Transaction `/tx/:txid` | Inputs and outputs, flow diagram, fee and fee rate, status, ETA, live confirmation, RBF history, CPFP, Lightning channel links | Esplora; engine; Lightning store | served | M1 | — | Every part named, ETA as a projected block and a time. A chime when it confirms while open, which a toggle turns off. Did not finish rendering headlessly on the reference. With the mempool engine off it checks every 10 s instead of live, and shows no position, CPFP or replacements |
 | Address `/address/:address` | Balance, totals, paged history, live updates | Esplora; Electrum push | served | M1 | ref | Large addresses hit the node's 503 cap on totals; the page shows history anyway and says why totals are missing. A public key in the address's place is the page of its pay-to-pubkey outputs, as on the reference ([`API.md`](../API.md#public-keys)) |
 | Address: balance chart | Balance over time | Esplora `/txs/summary` | served | M1 | — | The confirmed balance after each block, as a step line, from at most the newest 200 transactions: a longer history says so and is anchored to the true balance. An address too large for the node to total gets a sentence instead ([`FRONTEND.md`](../FRONTEND.md#the-address-balance-chart)) |
 | Search | Exact txid, block hash, height, address; Lightning node and channel | Esplora; Lightning store | served | M1 | — | The header finds transactions, blocks, heights and addresses on every network. Lightning nodes and channels are found on `/lightning` and `/lightning/search`, by design ([`FRONTEND.md`](../FRONTEND.md#lightning-pages)). Prefix autocomplete is out of scope |
@@ -87,7 +87,7 @@ mempool.space puts these under `/graphs`. Ours are hand-drawn SVG (W10) on `/min
 
 | Feature | What it does | Status | M | Live | Note |
 |---|---|---|---|---|---|---|
-| Network switch | Mainnet, signet, testnet4, Testnet 5 | served | M1 | ref | Plus regtest for development; it lists the networks the server enables |
+| Network switch | Mainnet, signet, testnet4, Testnet 5, Shrincsnet | served | M1 | ref | Plus regtest for development; it lists the networks the server enables |
 | Light and dark themes | Theme choice | served | M1 | — | W1 |
 | Units | BTC or sats | planned | M1 | — | Not built: amounts are in BTC, with sats beside fees |
 | Fiat currency choice | Currency for converted values | planned | M3 | — | Not built. Needs prices, which the owner has parked |

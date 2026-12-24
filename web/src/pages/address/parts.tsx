@@ -10,6 +10,23 @@ export function settled<T>(r: ApiResource<T>): T | undefined {
   return r.state === "ready" || r.state === "refreshing" ? r.latest : undefined;
 }
 
+/**
+ * The balance area's fade, which CSS cannot paint on an SVG fill: AddressPage.css points
+ * `.address-balance .chart__area` at it. The Chart fills only over an axis from zero.
+ */
+export function BalanceFade() {
+  return (
+    <svg class="address-balance__defs" aria-hidden="true">
+      <defs>
+        <linearGradient id="address-balance-fade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" class="address-balance__stop address-balance__stop--top" />
+          <stop offset="1" class="address-balance__stop" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
+
 /** A bar where a value will be, as tall as the line it sits in. */
 export function Skeleton(props: { width: string }) {
   return <span class="skeleton" style={{ "--w": props.width }} aria-hidden="true" />;

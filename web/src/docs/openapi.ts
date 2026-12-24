@@ -248,7 +248,7 @@ export function openapi(sources: ReadonlyMap<string, string>, version: string): 
         url: `${SITE}{network}`,
         description: "Mainnet at the root; the test networks under their prefix",
         variables: {
-          network: { default: "", enum: ["", "/signet", "/testnet4", "/testnet5"] },
+          network: { default: "", enum: ["", "/signet", "/testnet4", "/testnet5", "/shrincsnet"] },
         },
       },
     ],

@@ -130,11 +130,24 @@ async function serveChannel(page: Page): Promise<(answer: unknown, fees?: unknow
 /** Waits for the fee history to be drawn each way, then opens its figures, for `pageFaults`. */
 async function feesDrawn(page: Page, open: boolean) {
   if (!open) return;
-  const ways = page.locator("#fee-history .ln-feehist__way");
-  for (const way of await ways.all())
-    await expect(way.locator("[role='slider'], .ln-feehist__still")).toHaveCount(1);
-  for (const more of await page.locator("#fee-history .chart__figures > summary").all())
-    await more.click();
+  await page.waitForFunction(() => {
+    const ways = document.querySelectorAll("#fee-history .ln-feehist__way");
+    return (
+      ways.length === 2 &&
+      [...ways].every(
+        (way) => way.querySelectorAll("[role='slider'], .ln-feehist__still").length === 1,
+      )
+    );
+  });
+  // The layout check needs both tables drawn. The steps test below exercises the click.
+  const count = await page.locator("#fee-history .chart__figures").evaluateAll((figures) => {
+    for (const details of figures) (details as HTMLDetailsElement).open = true;
+    return figures.length;
+  });
+  await page.waitForFunction(
+    (n) => document.querySelectorAll("#fee-history .chart__table table").length === n,
+    count,
+  );
 }
 
 // A test a view: one test of both loaded the page 26 times and ran past its 30 s on CI's runners.

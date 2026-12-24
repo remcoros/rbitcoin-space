@@ -34,7 +34,7 @@ import {
   weekRows,
   weeksInWords,
 } from "./lightning";
-import { Alias, ask, Tag } from "./parts";
+import { Alias, ask, NodeMark, Tag } from "./parts";
 
 /** Asks for a node's record: its own request, so a page that needs the answer first can hold it. */
 export const askRecord = (network: Network, id: () => string): ApiRequest<NodeCloses> =>
@@ -600,6 +600,7 @@ function Peers(props: { record: NodeCloses }) {
             noscroll
             title="Show only closes with this peer"
           >
+            <NodeMark colour={p.color} />
             <Alias alias={p.alias} max={24} />
           </Link>
           <span class="ln-key" title={p.id}>

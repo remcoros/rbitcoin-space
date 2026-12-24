@@ -1,6 +1,6 @@
 // What the search field loads on first use: what a query looks like as it is typed, and where it
 // leads on Enter. Kept out of the first load (components/SearchField.tsx imports it lazily).
-import { TYPE_NAMES } from "../lib/address";
+import { typeName } from "../lib/address";
 import { fetchApi, fetchApp, isNotFound } from "../lib/api";
 import { type AppConfig, loadConfig } from "../lib/config";
 import { groupDigits } from "../lib/format";
@@ -38,7 +38,7 @@ export function describe(raw: string, network: Network, lightning = false): Read
     const { type, networks } = q.address;
     const theirs = networks.includes(network) ? null : networkNames(networks);
     if (type === "p2pk") return { label: "Public key (P2PK)", ready: true };
-    return { label: `${theirs ?? TYPE_NAMES[type].short} address`, ready: true };
+    return { label: `${theirs ?? typeName(q.address, network).short} address`, ready: true };
   }
   if (raw.length > MAX_QUERY) return { label: "Too long", ready: false };
   const named = lightning && searchProblem(raw) === undefined;

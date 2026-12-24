@@ -3,7 +3,6 @@ import { Link } from "./Link";
 import { scrollCue } from "./scrollCue";
 import "./Periods.css";
 import { dragScroll } from "./dragScroll";
-import { owned } from "./owned";
 
 /**
  * A chart's periods: one row of links, the current one pressed in, scrolling sideways on a phone
@@ -39,13 +38,7 @@ export function Periods(props: {
   });
   return (
     <nav class="periods" aria-label="Period">
-      <ul
-        ref={owned((el) => {
-          list = el;
-          scrollCue(el);
-          dragScroll(el);
-        })}
-      >
+      <ul ref={[(el) => (list = el), scrollCue(), dragScroll()]}>
         <Show when={props.fitted}>
           <li>
             <Link class="periods__item" href={props.href()} aria-current="page">

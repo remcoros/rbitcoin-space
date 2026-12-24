@@ -206,18 +206,29 @@ test.describe("a route that refuses", () => {
     page,
   }) => {
     await serve(page, answers());
-    await page.route(/\/app\/lightning\/movers/, (route) =>
-      route.fulfill({ status: 503, json: { error: "still syncing" } }),
-    );
+    let asks = 0;
+    await page.route(/\/app\/lightning\/movers/, (route) => {
+      asks++;
+      return route.fulfill({ status: 503, json: { error: "still syncing" } });
+    });
     await liveFeed(page);
-    // The page asks again for about a minute before it says so: the clock runs that minute.
+    // The page asks again for about a minute before it says so: the first ask and six retries,
+    // 1 s to 30 s apart with up to a quarter more, 77 s at most (lib/api.ts). The clock runs a
+    // second at a time, since each ask waits for its answer, within the old minute and a half.
     await page.clock.install();
     await page.goto("/regtest/lightning");
     await expect(page.locator(".ln-feed li")).toHaveCount(RECENT.length);
-    await page.clock.runFor(90_000);
-    await expect(page.locator("[aria-labelledby=ln-movers-title]")).toContainText(
-      "The server is busy for a moment",
-    );
+    // At least the first: on a slow feed the first retry may already have gone; seven at the end.
+    await expect.poll(() => asks).toBeGreaterThanOrEqual(1);
+    // Read through a function: the route's handler counts the asks while the loop waits.
+    const asked = () => asks;
+    for (let ran = 0; asked() < 7; ran += 1000) {
+      expect(ran, `ask ${asked() + 1} of 7 within 90 s`).toBeLessThan(90_000);
+      await page.clock.runFor(1000);
+    }
+    const movers = page.locator("[aria-labelledby=ln-movers-title]");
+    await expect(movers).toContainText("The server is busy for a moment");
+    expect(asks).toBe(7);
     await expect(page.getByRole("heading", { name: "Closes by kind" })).toBeVisible();
     await expect(page.getByRole("slider", { name: /Lightning channels/ })).toBeVisible();
   });

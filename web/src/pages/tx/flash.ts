@@ -45,6 +45,7 @@ export function bringIntoView(
   focus.focus({ preventScroll: true });
   endOutline();
   // A fresh start for the fade when the same target is followed twice.
+  // oxlint-disable-next-line typescript/no-meaningless-void-operator -- the read forces the reflow
   void el.offsetWidth;
   el.classList.add("is-flashed");
   const timer = setTimeout(() => {

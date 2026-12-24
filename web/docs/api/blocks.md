@@ -2,7 +2,7 @@
 
 The chain tip, lists of recent blocks, and one block by its hash or height: its fields, header, raw bytes and transactions. These are rbitcoin's Esplora routes, and any Esplora client reads them unchanged. A successful answer is the node's own body. Parameters are checked here first, and an error is this server's own JSON, for example `400` `{"error": "invalid block hash"}` for a malformed hash.
 
-Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api` and `/testnet5/api` on the others.
+Every route here is under the REST base: `/api` on mainnet, `/signet/api`, `/testnet4/api`, `/testnet5/api` and `/shrincsnet/api` on the others.
 
 ## GET /api/blocks/tip/height
 

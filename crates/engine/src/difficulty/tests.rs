@@ -19,6 +19,8 @@ const LIMIT: u32 = 0x1d00_ffff;
 const BITS: u32 = 0x1702_32ac;
 const T0: u64 = 1_790_000_000;
 const NOW_MS: u64 = 1_800_000_000_000;
+/// Blocks in a period on every network with a block every ten minutes.
+const INTERVAL: u32 = 2016;
 
 fn bits(b: u32) -> CompactTarget {
     CompactTarget::from_consensus(b)
@@ -32,8 +34,9 @@ fn block(height: u32, time: u64, b: u32) -> Block {
     }
 }
 
-/// The period starting at `start` (a multiple of 2016) with the tip `mined` blocks after its
-/// first, mined at `pace` seconds each, and the previous period at `previous_bits`.
+/// The period starting at `start` (a multiple of the network's interval) with the tip `mined`
+/// blocks after its first, mined at `pace` seconds each, and the previous period at
+/// `previous_bits`.
 fn period(
     params: &'static Params,
     start: u32,
@@ -44,7 +47,7 @@ fn period(
 ) -> Period {
     let first = block(start, T0, b);
     let previous = start
-        .checked_sub(INTERVAL)
+        .checked_sub(interval(params))
         .map(|h| block(h, T0 - 1_209_600, previous_bits));
     Period::new(
         params,
@@ -99,7 +102,7 @@ fn a_tip_ahead_of_the_clock_moves_the_timespan_not_the_date() {
     // Testnet4 tips often carry timestamps hours ahead of wall-clock time (up to two hours is
     // valid). The retarget measures those timestamps, so the projection starts from the tip;
     // the estimated date is still wall-clock.
-    let p = period(&TESTNET4, 0, 10, 600, LIMIT, LIMIT);
+    let p = period(&TESTNET4, 2016, 10, 600, LIMIT, LIMIT);
     let now = T0 + 6000 - 3600;
     let e = p.estimate(now * 1000);
     assert_eq!(e.estimated_retarget_ms, now * 1000 + 2006 * 600_000);
@@ -274,6 +277,74 @@ fn testnet5_floors_at_its_genesis_bits() {
 }
 
 #[test]
+fn a_period_is_two_weeks_of_blocks_at_the_target_spacing() {
+    for params in [&MAINNET, &SIGNET, &TESTNET4, &REGTEST, &*TESTNET5] {
+        assert_eq!(interval(params), INTERVAL, "{}", params.network);
+    }
+    assert_eq!(interval(&SHRINCSNET), 8064);
+    assert_eq!(period_start(&MAINNET, 6888), 6048);
+    assert_eq!(period_start(&SHRINCSNET, 6888), 0);
+    assert_eq!(period_start(&SHRINCSNET, 8064), 8064);
+}
+
+#[test]
+fn shrincsnet_measures_its_period_against_150_seconds() {
+    // SHRINCSnet 6888 blocks into its second period, at the signet limit's bits.
+    let limit = 0x1e03_77ae;
+    let on_pace = period(&SHRINCSNET, 8064, 6888, 150, limit, limit);
+    let e = on_pace.estimate((T0 + 6888 * 150) * 1000);
+    assert_eq!(e.remaining_blocks, 8064 - 6888);
+    assert_eq!(e.next_retarget_height, 16_128);
+    assert!(close(e.progress_percent, 6888.0 / 8064.0 * 100.0));
+    assert_eq!(e.time_avg_ms, 150_000);
+    assert!(close(e.expected_blocks, 6888.0));
+    // A block every 150 s is on target: only the off-by-one, 8064 blocks over 8063 intervals
+    // (to the precision compact bits keep).
+    let off_by_one = (8064.0 / 8063.0 - 1.0) * 100.0;
+    assert!((e.difficulty_change - off_by_one).abs() < 0.001, "{e:?}");
+    // Read by signet's own rules the same blocks look four times too fast.
+    let e = period(&SIGNET, 6048, 840, 150, limit, limit).estimate((T0 + 840 * 150) * 1000);
+    assert!(e.difficulty_change > 200.0, "{e:?}");
+    // The period before must start 8064 blocks back, not 2016.
+    let first = block(8064, T0, limit);
+    assert_eq!(
+        Period::new(&SHRINCSNET, 8100, T0, first, Some(block(6048, T0, limit))).err(),
+        Some(Invalid::Height)
+    );
+    assert!(Period::new(&SHRINCSNET, 8100, T0, first, Some(block(0, T0, limit))).is_ok());
+    // Twice as fast as the target doubles difficulty.
+    let fast = period(&SHRINCSNET, 8064, 8063, 75, limit, limit).estimate(NOW_MS);
+    assert!((fast.difficulty_change - 100.0).abs() < 0.1, "{fast:?}");
+}
+
+#[test]
+fn a_chains_first_period_is_expected_at_the_target_spacing() {
+    // SHRINCSnet restarted on 2026-12-23 from signet's genesis block of 2020. At block 142, a
+    // pace measured from genesis said the next adjustment was 128,571 days away; one measured
+    // from block 1 would say 3 days, since the first hundred blocks were mined at once.
+    let limit = 0x1e03_77ae;
+    let (genesis, tip_time) = (1_598_918_400, 1_798_036_687);
+    let at = |height, time| {
+        Period::new(&SHRINCSNET, height, time, block(0, genesis, limit), None).unwrap()
+    };
+    let now = (tip_time + 60) * 1000;
+    let e = at(142, tip_time).estimate(now);
+    assert_eq!(e.time_avg_ms, 150_000);
+    assert_eq!(e.remaining_blocks, 7922);
+    assert_eq!(e.remaining_ms, 7922 * 150_000);
+    assert_eq!(e.estimated_retarget_ms, now + 7922 * 150_000);
+    assert_eq!(e.expected_blocks, 142.0);
+    // The retarget does measure from genesis: far over four times two weeks, so difficulty would
+    // fall fourfold, and stays only because it is at the limit already.
+    assert_eq!(e.difficulty_change, 0.0);
+    let harder = Period::new(&SHRINCSNET, 142, tip_time, block(0, genesis, BITS), None).unwrap();
+    assert!((harder.estimate(now).difficulty_change + 75.0).abs() < 1e-3);
+    // The next period is measured again, from its own first block.
+    let second = period(&SHRINCSNET, 8064, 100, 300, limit, limit).estimate(NOW_MS);
+    assert_eq!(second.time_avg_ms, 300_000);
+}
+
+#[test]
 fn refuses_the_wrong_blocks_and_impossible_bits() {
     let ok = |b| block(2016, T0, b);
     let prev = Some(block(0, T0 - 1, LIMIT));
@@ -292,7 +363,7 @@ fn refuses_the_wrong_blocks_and_impossible_bits() {
         Some(Invalid::Height)
     );
     // A height whose next period boundary does not fit a u32.
-    let top = period_start(u32::MAX);
+    let top = period_start(&MAINNET, u32::MAX);
     assert_eq!(
         Period::new(
             &MAINNET,
@@ -440,4 +511,56 @@ fn testnet4_history() {
             Some(h[&(start + INTERVAL)].bits)
         );
     }
+}
+
+/// A chain of headers at `times`, each the child of the one before.
+fn headers(times: &[u32]) -> Vec<Header> {
+    use bitcoin::hashes::Hash;
+    let mut parent = bitcoin::BlockHash::all_zeros();
+    times
+        .iter()
+        .map(|&time| {
+            let h = Header {
+                version: bitcoin::block::Version::TWO,
+                prev_blockhash: parent,
+                merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+                time,
+                bits: bits(BITS),
+                nonce: 0,
+            };
+            parent = h.block_hash();
+            h
+        })
+        .collect()
+}
+
+#[test]
+fn chain_times_follow_an_unbroken_chain() {
+    let h = headers(&[100, 700, 650, 1_300]);
+    let (tip, rest) = h.split_last().unwrap();
+    assert_eq!(chain_times(rest, tip), Some(vec![100, 700, 650, 1_300]));
+    assert_eq!(chain_times(&[], tip), Some(vec![1_300]));
+    // A tip from another branch: its parent is not the last header read.
+    let other = headers(&[100, 700, 651, 1_300]);
+    assert_eq!(chain_times(rest, &other[3]), None);
+    // A gap inside the headers.
+    assert_eq!(chain_times(&[h[0], h[2]], tip), None);
+}
+
+#[test]
+fn intervals_between_timestamps() {
+    // The block before the period's first is read, so every block has an interval.
+    assert_eq!(
+        intervals(&[100, 700, 650, 1_300], true),
+        vec![Some(600), Some(-50), Some(650)]
+    );
+    // The chain's first block has none, nor has the next: genesis can be years older.
+    assert_eq!(
+        intervals(&[100, 700, 650, 1_300], false),
+        vec![None, None, Some(-50), Some(650)]
+    );
+    assert_eq!(intervals(&[100, 700], false), vec![None, None]);
+    assert_eq!(intervals(&[100], true), Vec::<Option<i64>>::new());
+    assert_eq!(intervals(&[100], false), vec![None]);
+    assert_eq!(intervals(&[], false), Vec::<Option<i64>>::new());
 }

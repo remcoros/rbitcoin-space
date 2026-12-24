@@ -483,15 +483,11 @@ test("a figure a column leaves out is its row's second line, never both and neve
     // Phone widths too, where the breakpoint hides the column: the figure must show there as well.
     for (const width of [320, 360, 660, 720, 800, 900, 1040, 1280]) {
       await page.setViewportSize({ width, height: 900 });
+      // The tables fit in the frame after a resize notice: two frames for the notice, two more for
+      // the fit, then every part is read in that settled frame.
+      await frames(page);
       await frames(page);
       for (const { part, name, header } of triples) {
-        // The table fits in the frame after a resize notice; wait until it has.
-        await part.locator(".table-scroll").evaluate(
-          () =>
-            new Promise<void>((resolve) => {
-              requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-            }),
-        );
         const shown = await part.getByRole("columnheader", { name: header }).isVisible();
         const second = await part.locator(".ln-record__second").first().isVisible();
         seen.add(shown ? "shown" : "left out");

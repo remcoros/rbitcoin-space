@@ -64,9 +64,9 @@ function Ranked(props: { network: Network; by: string }) {
     (by, signal) => ask(props.network, `/rankings/${by}?limit=100`, isRankings, signal),
   );
   // A function, so switching the ranking re-picks which columns a phone keeps.
-  const columns = (): Column<RankedNode>[] => [
+  const columns = (rows: readonly RankedNode[]): Column<RankedNode>[] => [
     { header: "Rank", numeric: true, optional: true, drop: 2, cell: (_, i) => groupDigits(i + 1) },
-    ...nodeColumns(props.by === "channels" || props.by === "age" ? props.by : "capacity"),
+    ...nodeColumns(props.by === "channels" || props.by === "age" ? props.by : "capacity", rows),
     {
       header: "First seen",
       optional: props.by !== "age",
@@ -91,7 +91,7 @@ function Ranked(props: { network: Network; by: string }) {
             <div class="ln-busy" aria-busy={r().by === props.by ? "false" : "true"}>
               <DataTable
                 caption={`The 100 nodes ${parseRanking(r().by).words}`}
-                columns={columns()}
+                columns={columns(ranked.latest?.nodes ?? [])}
                 rows={r().nodes}
                 rowHref={(n) => paths.lightningNode(n.id)}
               />

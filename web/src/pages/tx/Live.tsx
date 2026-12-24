@@ -7,6 +7,7 @@ import { Hash } from "../../components/Hash";
 import { Link } from "../../components/Link";
 import { More } from "../../components/More";
 import { TimeUtc } from "../../components/Time";
+import { chimeOn, setChime } from "../../lib/chime";
 import { groupDigits } from "../../lib/format";
 import { type Topic, useLiveStatus, useTopic } from "../../lib/live";
 import { paths } from "../../lib/network";
@@ -18,7 +19,7 @@ import {
   txTopic,
 } from "../../lib/track-topics";
 import { Compare } from "./Compare";
-import { type Liveness, place, type Relatives, group, ratesDiffer, type StripPlace } from "./state";
+import { type Liveness, place, type Relatives, group, ratesDiffer } from "./state";
 
 /** Follows a topic while mounted. `again` gets the function that subscribes afresh. */
 export function Follow<M>(props: {
@@ -78,50 +79,25 @@ export function LiveState(props: { liveness: Liveness; network: string }) {
   );
 }
 
-/**
- * The block strip in small, beside where the transaction is: projected blocks dashed up to the
- * "now" line, mined blocks solid past it, and the transaction one square in its fee colour. Waiting,
- * the square travels only when its block changes; once mined it has crossed the line, and it
- * lands once when that happens while the page is open. Words beside it say the same for a screen
- * reader, so the drawing is hidden from one.
- */
-export function Strip(props: { place: StripPlace; color: string; landed: boolean }) {
-  const cells = (n: number) => Array.from({ length: n }, (_, i) => i);
+/** Turns the chime it plays when it confirms on or off, for every transaction page. */
+export function ChimeToggle() {
   return (
-    <span
-      class="tx-strip"
-      aria-hidden="true"
-      style={{
-        "--c": props.color,
-        "--p": String(props.place.projected),
-        "--m": String(props.place.mined),
-      }}
+    <button
+      type="button"
+      class="btn tx-chime"
+      aria-pressed={chimeOn() ? "true" : "false"}
+      onClick={() => setChime(!chimeOn())}
+      title={chimeOn() ? "A chime plays when it confirms" : "No chime when it confirms"}
     >
-      <span class="tx-strip__track">
-        <For each={cells(props.place.projected)}>{() => <span class="tx-strip__slot" />}</For>
-        <Show when={props.place.here < props.place.projected}>
-          <span class="tx-strip__marker" style={{ "--i": String(props.place.here) }} />
+      <svg class="tx-chime__icon" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3.5 11.5h9l-1.25-1.75V7a3.25 3.25 0 0 0-6.5 0v2.75z" />
+        <path d="M6.6 13.6a1.5 1.5 0 0 0 2.8 0" />
+        <Show when={!chimeOn()}>
+          <path d="M2.5 2.5l11 11" />
         </Show>
-      </span>
-      <span class="tx-strip__now" />
-      {/* Its own block first, drawn farthest right: a later block adds a cell nearer the line,
-          and the cell that landed stays the same element, so the landing never plays again. */}
-      <span class="tx-strip__mined">
-        <For each={cells(props.place.mined)}>
-          {(i) => (
-            <span
-              class={[
-                "tx-strip__slot tx-strip__slot--mined",
-                {
-                  "is-here": props.place.projected + props.place.mined - 1 - i === props.place.here,
-                  "is-landed": props.landed && i === 0,
-                },
-              ]}
-            />
-          )}
-        </For>
-      </span>
-    </span>
+      </svg>
+      Chime<span class="visually-hidden"> when it confirms</span>
+    </button>
   );
 }
 

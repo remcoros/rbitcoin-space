@@ -58,6 +58,11 @@ export interface Series {
 export interface NodeRef {
   id: string;
   alias: string | null;
+  /**
+   * Its announced colour, a claim like its name: read only through `nodeColour`. `null` for a node
+   * that announced none; absent where the answer does not say.
+   */
+  color?: unknown;
 }
 
 export interface BlockRef {
@@ -639,6 +644,16 @@ export const isTxChannels = (v: unknown): v is TxChannels =>
   obj(v) && list(v["opened"], isListedChannel) && list(v["closed"], isListedChannel);
 
 // Names from gossip.
+
+const COLOUR = /^#[0-9a-f]{6}$/i;
+
+/**
+ * A node's announced colour as `#rrggbb`, lowercased, or null for anything else. It is the only
+ * form the page sets, and only as a CSS custom property's value, never as text or markup.
+ */
+export function nodeColour(colour: unknown): string | null {
+  return typeof colour === "string" && COLOUR.test(colour) ? colour.toLowerCase() : null;
+}
 
 // Bidi overrides, embeddings and isolates, and every other invisible format character but the
 // joiner emoji are built with: they could reorder or hide what a name shows.
@@ -1525,6 +1540,8 @@ export interface RecordTally extends ByKind {
 export interface RecordPeer extends ByKind {
   id: string;
   alias: string | null;
+  /** Its announced colour, read only through `nodeColour` (as `NodeRef.color`). */
+  color?: unknown;
   closed: number;
   shares: ByKind | null;
   /** The node's channels with this peer open now. */

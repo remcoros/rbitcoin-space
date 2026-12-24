@@ -17,7 +17,8 @@ mod tracker;
 
 pub use model::{BlockSpends, Delta, Mempool, Removal, TxInfo};
 pub use tracker::{
-    Config, CycleStats, Event, KEPT_OUTPUTS, NodeSource, Source, SourceError, Subscription, Tracker,
+    Config, CycleStats, Event, KEPT_OUTPUTS, NodeSource, Source, SourceError, Subscription,
+    Tracker, UNSTAMPED_TIP, WRONG_BLOCK,
 };
 pub(crate) use tracker::{esplora_err, rpc_err};
 

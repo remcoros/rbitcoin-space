@@ -38,7 +38,7 @@ Make room in the same pull request; never raise a limit to pass. In order: shrin
 7. **Slow waits overlap.** The `e2e` job starts the regtest node and the browser download in the background, then compiles while the node mines.
 8. **Lean debug builds.** CI builds without full debug info to cut compile time and cache size. Some code is optimised even there: secp256k1's C library, which at `-O0` made signature checks most of the Lightning tests' time (a test of 1,500 announcements took 6.9 s; optimised, 0.3 s), and the link preview cards' drawing (`card`, its rasterizer and its compressor), which unoptimised took about a second a card. They build once into the cache.
 9. **The test binaries run at once.** [cargo-nextest](https://nexte.st) runs every test as its own process, eight at a time on the runner's four cores, since most slow tests wait on a socket or a timer ([`.config/nextest.toml`](../.config/nextest.toml)). `cargo test` ran the 28 test binaries one after another, each waiting for its slowest test. nextest is a prebuilt binary checked against a pinned checksum; it adds nothing to the product or the lockfile. Doc tests, which nextest does not run, run after it with `cargo test --doc`. Examples are not built for the tests: clippy already checks they compile.
-10. **Browser tests run as five shards, each on its runner's four cores.** The `e2e` job is a matrix of five runners. Each builds the server and frontend, starts its own node and server, and runs a fifth of the tests with four Playwright workers (`E2E_SHARD=i/n` in [`web/scripts/e2e.sh`](../web/scripts/e2e.sh), passed to Playwright's `--shard`). Playwright runs a project another depends on whole in every shard, so the script runs Playwright twice: the tests that share the node, sharded, then the tests that mine, sharded and with `--no-deps`. Each run writes a JUnit report, and the summary reads both.
+10. **Browser tests run as five shards, each on its runner's four cores.** The `e2e` job is a matrix of five runners. Each builds the server and frontend, starts its own node and server, and runs a fifth of the tests with four Playwright workers (`E2E_SHARD=i/n` in [`web/scripts/e2e.sh`](../web/scripts/e2e.sh), passed to Playwright's `--shard`). Playwright runs a project another depends on whole in every shard, so the script runs Playwright twice: the tests that share the node, sharded, then the tests that mine, sharded and with `--no-deps`. Each run writes a JUnit report, and the summary reads both. CI skips Playwright trace recording because the runner discards the files. Local runs still keep traces on failure.
 11. **Jobs have a 10-minute timeout, except the faucet job which allows 20 minutes for the extra push checks.** A hung job fails fast; a test past 30 s fails too (nextest's `slow-timeout`).
 
 ## Jobs
@@ -46,7 +46,7 @@ Make room in the same pull request; never raise a limit to pass. In order: shrin
 | Job | Runs when | Does |
 |---|---|---|
 | `changes` | always | Decides which jobs below run. Pull requests run only the jobs their paths need; a branch push runs every applicable job when it touches code and none when it touches only docs |
-| `rust` | Rust (`crates/`, the cards' pictures in `fixtures/cards/`, and the load generator in `dev/load/`), lockfile, `.config/nextest.toml` or workflow changes | Format check, clippy with warnings denied, tests with nextest, doc tests |
+| `rust` | Bundled IP data and its updater, Rust (`crates/`, the cards' pictures in `fixtures/cards/`, and the load generator in `dev/load/`), lockfile, `.config/nextest.toml` or workflow changes | Format check, clippy with warnings denied, tests with nextest, doc tests |
 | `faucet` | Rust or regtest changes targeting `testnet5-faucet`, and code pushes there | Build the regtest signer and exercise [chain and crash recovery](FAUCET.md#local-verification). Branch pushes also exercise timed maintenance and the 500-claim boundary. |
 | `web` | `web/`, the files the frontend imports from `design/` (`tokens.css`, `logo.svg`, `fonts/`) or workflow changes | Type check (both tsconfigs), `oxlint` with type-aware rules and the `oxfmt` format check, unit tests, production build, bundle-size check |
 | `e2e` | anything `rust` or `web` runs for, `dev/regtest/` or the [faucet receipt fixture](../fixtures/esplora/testnet4/tx-unconfirmed.json) | `bun run e2e` ([`FRONTEND.md`](FRONTEND.md#browser-tests)): the server and frontend built from the PR, a regtest node with the known chain, Playwright in headless Chromium. Five shards, each on a runner of its own |
@@ -110,6 +110,12 @@ python3 -I dev/audit/audit.py   # exit 0: clean; 1: the issue's Markdown on stdo
 ```
 
 `CARGO_LOCK=<file>` and `WEB_DIR=<directory with package.json and bun.lock>` point it at a temporary copy, for trying a change to the script.
+
+## Offline IP database updates
+
+On the sixth of each month at 06:17 UTC, [Refresh DB-IP Lite](../.github/workflows/geoip.yml) checks both [data files](../data/geoip/README.md) on `master` and proposes a single PR for a new edition. The repository must allow GitHub Actions to create pull requests. A maintainer with write access selects **Approve workflows to run** on the bot PR. GitHub [requires this approval](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow) for pull requests opened by `GITHUB_TOKEN`. The workflow does not merge it. CI checks the SHA-256 manifest and exercises IPv4 and IPv6 lookups in both files. A data change on `master` triggers a release image build.
+
+To retry, dispatch the workflow on `master`, or run `python3 -I .github/update-geoip.py` locally and submit the `data/geoip/` changes together. Both uncompressed files must match the publisher's SHA-1 digests for the current UTC month before either is written. If an edition is late or validation fails, the existing pair stays in service.
 
 ## Other browsers
 

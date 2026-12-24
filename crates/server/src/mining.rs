@@ -59,6 +59,10 @@ const RETRY_MAX: Duration = Duration::from_secs(300);
 /// Answers for a period ending now are recomputed at least this often, blocks or not.
 const MAX_AGE: Duration = Duration::from_secs(600);
 const DAY: u64 = 86_400;
+/// The most blocks `/app/mining/blocks/pools` lists: mainnet's month is about 4,320, so this is
+/// a month of blocks coming 2.3 times as fast. A test network's minimum-difficulty bursts can pass
+/// it; then the page draws its share bar instead. About 250 KB of JSON at most.
+pub const MAX_BLOCK_POOLS: u32 = 10_000;
 
 /// One network's mining answers, held in [`NetworkContext`].
 #[derive(Default)]
@@ -76,6 +80,8 @@ pub struct Mining {
 struct Table {
     version: u64,
     span: Span,
+    /// Blocks in the network's difficulty period: where its retargets are.
+    interval: u32,
 }
 
 /// The answers one computation gives: every pool's statistics and weekly shares together, and
@@ -106,6 +112,7 @@ enum Key {
     FeeRates(Interval),
     FeeRatesPrecise(Interval),
     SizesWeights(Interval),
+    BlockPools(Interval),
 }
 
 /// How far back an answer reaches.
@@ -125,6 +132,8 @@ struct Answer {
     tip_height: u32,
     computed: SystemTime,
     coverage: Option<Coverage>,
+    /// `200`, or a refusal computed and kept like an answer (a period of too many blocks).
+    status: StatusCode,
 }
 
 pub fn routes() -> Router<Arc<NetworkContext>> {
@@ -165,6 +174,7 @@ pub fn routes() -> Router<Arc<NetworkContext>> {
             "/api/v1/mining/blocks/sizes-weights/{interval}",
             get(sizes_weights),
         )
+        .route("/app/mining/blocks/pools/{interval}", get(block_pools))
         .route(
             "/api/v1/mining/blocks/timestamp/{timestamp}",
             get(timestamp),
@@ -275,6 +285,18 @@ series_route!(fee_rates, FeeRates, "mining_block_fee_rates");
 series_route!(fee_rates_precise, FeeRatesPrecise, "mining_block_fee_rates");
 series_route!(sizes_weights, SizesWeights, "mining_block_sizes_weights");
 
+/// Each block's pool, for the mining page's weave: our own route, for periods short enough that
+/// a block each is a small answer.
+async fn block_pools(State(ctx): Ctx, Path(i): Path<String>) -> Response {
+    match interval(&i) {
+        Ok(i @ (Interval::Day | Interval::ThreeDays | Interval::Week | Interval::Month)) => {
+            cached(&ctx, Key::BlockPools(i), "mining_block_pools").await
+        }
+        Ok(_) => ApiError::bad_request("interval too long for a block each").into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 /// The table, or why there is none to answer from.
 fn ready(ctx: &NetworkContext) -> Result<(&Store, Table), ApiError> {
     let store = &ctx.blocks.as_ref().ok_or(NO_TABLE)?.store;
@@ -364,8 +386,17 @@ fn respond(ctx: &NetworkContext, a: &Answer, route: &'static str, source: Source
         a.body.clone(),
     )
         .into_response();
+    *res.status_mut() = a.status;
     let h = res.headers_mut();
-    h.insert(CACHE_CONTROL, HeaderValue::from_static(CACHE));
+    // A refusal kept in memory is still a refusal on the wire, never kept by a cache.
+    h.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static(if a.status == StatusCode::OK {
+            CACHE
+        } else {
+            "no-store"
+        }),
+    );
     if let Ok(tip) = HeaderValue::from_str(&a.tip.to_string()) {
         h.insert("x-bitcoin-chain-tip", tip);
     }
@@ -373,6 +404,11 @@ fn respond(ctx: &NetworkContext, a: &Answer, route: &'static str, source: Source
         "x-bitcoin-chain-tip-height",
         HeaderValue::from(a.tip_height),
     );
+    if let Ok(t) = a.computed.duration_since(SystemTime::UNIX_EPOCH)
+        && let Ok(v) = HeaderValue::from_str(&t.as_micros().to_string())
+    {
+        h.insert("x-data-snapshot", v);
+    }
     if let Some(c) = a.coverage {
         if let Some((height, time)) = c.from {
             h.insert("x-data-from-height", HeaderValue::from(height));
@@ -420,6 +456,7 @@ fn answer(table: Table, body: &impl Serialize, coverage: Option<Coverage>) -> An
         tip_height: table.span.tip,
         computed: SystemTime::now(),
         coverage,
+        status: StatusCode::OK,
     }
 }
 
@@ -1008,7 +1045,13 @@ async fn compute(
     key: Key,
     shared: &Shared,
 ) -> Result<Option<Vec<(Key, Answer)>>, store::Error> {
-    let answers = compute_unchecked(store, table, key, shared).await?;
+    let mut answers = compute_unchecked(store, table, key, shared).await?;
+    // Every answer of one computation carries one time, its snapshot: answers read together (a
+    // series and its rates) can tell they come from the same reads.
+    let at = SystemTime::now();
+    for (_, a) in &mut answers {
+        a.computed = at;
+    }
     Ok((!moved(store, table.span).await?).then_some(answers))
 }
 
@@ -1097,7 +1140,7 @@ async fn compute_unchecked(
                 .network_points(store, span, first_point, i.weekly_hashrate())
                 .await?;
             let r = since(store, span, i.start(now)).await?;
-            let difficulty = blocks::retargets(store, span.from, r.lo, r.hi)
+            let difficulty = blocks::retargets(store, table.interval, span.from, r.lo, r.hi)
                 .await?
                 .into_iter()
                 .map(|t| Adjustment {
@@ -1155,7 +1198,7 @@ async fn compute_unchecked(
         Key::Adjustments(i) => {
             let r = since(store, span, i.start(now)).await?;
             let mut body: Vec<(u64, u32, f64, f64)> =
-                blocks::retargets(store, span.from, r.lo, r.hi)
+                blocks::retargets(store, table.interval, span.from, r.lo, r.hi)
                     .await?
                     .into_iter()
                     .map(|t| {
@@ -1178,7 +1221,39 @@ async fn compute_unchecked(
         | Key::SizesWeights(i)
         | Key::FeeRates(i)
         | Key::FeeRatesPrecise(i) => block_series(store, table, i, now).await?,
+        Key::BlockPools(i) => {
+            let r = since(store, span, i.start(now)).await?;
+            let rows = if r.is_empty() {
+                Vec::new()
+            } else {
+                // One past the cap, so a period over it is known without reading it whole.
+                blocks::block_pools(store, r.lo, r.hi, MAX_BLOCK_POOLS + 1).await?
+            };
+            let c = Some(coverage(store, span, &r).await?);
+            vec![(key, block_pools_answer(table, &rows, c))]
+        }
     })
+}
+
+/// Each block's pool, or a `422` when the period holds more than [`MAX_BLOCK_POOLS`] blocks: a
+/// valid request this route will not serve, so the caller draws the pools' shares instead. Kept
+/// like an answer, so the next refresh answers again once the period holds fewer.
+fn block_pools_answer(
+    table: Table,
+    rows: &[blocks::BlockPool],
+    coverage: Option<Coverage>,
+) -> Answer {
+    if rows.len() > MAX_BLOCK_POOLS as usize {
+        return Answer {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            ..answer(
+                table,
+                &serde_json::json!({ "error": "too many blocks in the period for a block each" }),
+                coverage,
+            )
+        };
+    }
+    answer(table, &rows, coverage)
 }
 
 /// The five block series of an interval, from one read of its buckets: asking for one computes
@@ -1469,6 +1544,7 @@ pub async fn run(ctx: Arc<NetworkContext>) {
     let Some(table) = &ctx.blocks else { return };
     tokio::spawn(fill(Arc::clone(&ctx)));
     let network = ctx.config.network;
+    let interval = engine::difficulty::interval(crate::difficulty::params(network));
     let store = &table.store;
     let mut failures = 0u32;
     loop {
@@ -1505,6 +1581,7 @@ pub async fn run(ctx: Arc<NetworkContext>) {
                 let t = Table {
                     version,
                     span: fp.0,
+                    interval,
                 };
                 ctx.mining.table.send_replace(Some(t));
                 match refresh(&ctx.mining, network, store, t).await {
@@ -1661,7 +1738,11 @@ mod tests {
         fill(&store, 0..11).await;
         let m = Mining::default();
         let span = blocks::span(&store).await.unwrap().unwrap();
-        let t1 = Table { version: 1, span };
+        let t1 = Table {
+            version: 1,
+            span,
+            interval: 2016,
+        };
         let all = Key::Pools(Interval::All);
         m.insert(
             compute(&store, t1, all, &Shared::default())
@@ -1683,9 +1764,14 @@ mod tests {
         let t2 = Table {
             version: 2,
             span: span2,
+            interval: 2016,
         };
         // Refreshing with the old span while the table holds a new tip publishes nothing.
-        let t_stale = Table { version: 2, span };
+        let t_stale = Table {
+            version: 2,
+            span,
+            interval: 2016,
+        };
         assert!(
             !refresh(&m, Network::Regtest, &store, t_stale)
                 .await
@@ -1707,6 +1793,71 @@ mod tests {
                 .unwrap(),
         );
         assert!(m.get(Key::PoolHashrate(1)).is_some());
+        store.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_period_over_the_block_pool_cap_is_refused_until_a_refresh_finds_it_under() {
+        let dir =
+            std::env::temp_dir().join(format!("rbitcoin-space-mining-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::open(&dir, "regtest", store::Options::default()).unwrap();
+        // One past the cap, all stamped in the last hours.
+        let now = unix_now();
+        let n = MAX_BLOCK_POOLS + 1;
+        store
+            .write(move |sql| {
+                let mut stmt = sql.prepare(
+                    "INSERT INTO blocks (height, hash, time, tx_count, size, weight, \
+                     paying_weight, fees, subsidy, reward, difficulty, coinbase_tag, payouts, pool) \
+                     VALUES (?1, ?2, ?3, 2, 1000, 4000, 3000, 10, 50, 60, 1.0, x'', x'', 88)",
+                )?;
+                for h in 0..n {
+                    let mut hash = [0u8; 32];
+                    hash[..4].copy_from_slice(&h.to_le_bytes());
+                    let t = now - u64::from(n - h);
+                    stmt.execute(store::params![h, &hash[..], i64::try_from(t).unwrap_or(0)])?;
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let m = Mining::default();
+        let key = Key::BlockPools(Interval::Day);
+        let span = blocks::span(&store).await.unwrap().unwrap();
+        let t1 = Table {
+            version: 1,
+            span,
+            interval: 2016,
+        };
+        m.insert(
+            compute(&store, t1, key, &Shared::default())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(m.get(key).unwrap().status, StatusCode::UNPROCESSABLE_ENTITY);
+        // The lowest row goes: the history now starts above it, and the period holds the cap.
+        store
+            .write(|sql| {
+                sql.prepare("DELETE FROM blocks WHERE height = 0")?
+                    .execute([])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (span2, _, _) = fingerprint(&store).await.unwrap().unwrap();
+        let t2 = Table {
+            version: 2,
+            span: span2,
+            interval: 2016,
+        };
+        assert!(refresh(&m, Network::Regtest, &store, t2).await.unwrap());
+        let a = m.get(key).unwrap();
+        assert_eq!(a.status, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(&a.body).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), MAX_BLOCK_POOLS as usize);
         store.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1739,7 +1890,11 @@ mod tests {
         let (span, _, _) = fingerprint(&store).await.unwrap().unwrap();
         println!("fingerprint (span and counts): {:.2} ms", ms(s));
         let m = Mining::default();
-        let t = Table { version: 1, span };
+        let t = Table {
+            version: 1,
+            span,
+            interval: 2016,
+        };
         let mut keys = vec![Key::List, Key::Pool(0)];
         for i in Interval::ALL {
             keys.extend([
@@ -1791,6 +1946,7 @@ mod tests {
             let t = Table {
                 version: 1 + u64::from(n),
                 span,
+                interval: 2016,
             };
             assert!(refresh(&m, Network::Regtest, &store, t).await.unwrap());
             println!(

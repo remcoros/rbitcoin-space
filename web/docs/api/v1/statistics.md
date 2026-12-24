@@ -2,7 +2,7 @@
 
 The mempool through time: how many transactions waited, how fast virtual size arrived, the minimum fee, and how much waited at each fee rate. The server samples its mempool once a minute and keeps the samples, rolled into hours after 8 days and into days after 400.
 
-Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1` and `/testnet5/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
+Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1`, `/testnet5/api/v1` and `/shrincsnet/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
 
 ## GET /api/v1/statistics/:interval
 

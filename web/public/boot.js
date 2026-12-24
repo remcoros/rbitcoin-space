@@ -16,7 +16,8 @@
       : location.pathname;
   const first = path.split("/")[1];
   root.dataset["network"] =
-    first !== undefined && ["signet", "testnet4", "testnet5", "regtest"].includes(first)
+    first !== undefined &&
+    ["signet", "testnet4", "testnet5", "shrincsnet", "regtest"].includes(first)
       ? first
       : "mainnet";
 }

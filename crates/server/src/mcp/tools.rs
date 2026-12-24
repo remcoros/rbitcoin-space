@@ -138,8 +138,8 @@ pub(super) fn list(networks: &[Network]) -> Value {
         tool(
             "get_difficulty_adjustment",
             "Difficulty adjustment",
-            "Where the chain is in its 2016-block difficulty period, and the change expected at \
-             the next adjustment.",
+            "Where the chain is in its difficulty period (2016 blocks; 8064 on shrincsnet), and \
+             the change expected at the next adjustment.",
             on(json!({})),
             &[],
         ),

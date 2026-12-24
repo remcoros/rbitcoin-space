@@ -1,6 +1,9 @@
-// The difficulty adjustment (docs/API.md "Difficulty adjustment"): its reply and how it reads.
+// The difficulty adjustment (docs/API.md "Difficulty adjustment"): its reply, how it reads, and
+// how a page keeps it current with the tip.
+import { type Accessor, createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { fetchStamped, withRetry } from "./api";
 import { formatUtc, groupDigits } from "./format";
-import type { Network } from "./network";
+import { blockMinutes, blockSeconds, type Network } from "./network";
 
 /** `/api/v1/difficulty-adjustment`, the fields this page reads. */
 export interface DifficultyAdjustment {
@@ -14,7 +17,11 @@ export interface DifficultyAdjustment {
   expectedBlocks: number;
 }
 
-export const PERIOD = 2016;
+/** The target time a difficulty period takes, in seconds: two weeks on every network. */
+const PERIOD_SECONDS = 14 * 24 * 60 * 60;
+
+/** Blocks in a difficulty period: two weeks of them at the network's pace, so 8 064 on Shrincsnet. */
+export const periodBlocks = (network: Network): number => PERIOD_SECONDS / blockSeconds(network);
 
 const KEYS = [
   "progressPercent",
@@ -69,19 +76,118 @@ export function until(at: number, now: number): string {
 export const retargetUtc = (ms: number): string => formatUtc(Math.floor(ms / 1000), false);
 
 /** Blocks mined in this period, from the reply: `1 795 of 2 016 blocks`. */
-export function periodText(d: DifficultyAdjustment): string {
-  const mined = Math.min(PERIOD, Math.max(0, PERIOD - d.remainingBlocks));
-  return `${groupDigits(mined)} of ${groupDigits(PERIOD)} blocks`;
+export function periodText(d: DifficultyAdjustment, network: Network): string {
+  const all = periodBlocks(network);
+  const mined = Math.min(all, Math.max(0, all - d.remainingBlocks));
+  return `${groupDigits(mined)} of ${groupDigits(all)} blocks`;
 }
 
-/** Where the period would be at one block every ten minutes, compared with where it is. */
-export function paceText(d: DifficultyAdjustment): string {
-  const mined = PERIOD - d.remainingBlocks;
+/** Where the period would be at the network's target pace, compared with where it is. */
+export function paceText(d: DifficultyAdjustment, network: Network): string {
+  const mined = periodBlocks(network) - d.remainingBlocks;
   const ahead = Math.round(mined - d.expectedBlocks);
-  if (ahead === 0) return "Blocks are arriving at the target pace of one every 10 minutes.";
+  const pace = `one every ${blockMinutes(network)} minutes`;
+  if (ahead === 0) return `Blocks are arriving at the target pace of ${pace}.`;
   const n = Math.abs(ahead);
   const blocks = `${groupDigits(n)} ${n === 1 ? "block" : "blocks"}`;
   return ahead > 0
-    ? `${blocks} ahead of one every 10 minutes, so blocks are coming faster than the target.`
-    : `${blocks} behind one every 10 minutes, so blocks are coming slower than the target.`;
+    ? `${blocks} ahead of ${pace}, so blocks are coming faster than the target.`
+    : `${blocks} behind ${pace}, so blocks are coming slower than the target.`;
+}
+
+/** The answer can trail a new tip by a moment; ask again this often, this many times. */
+const BEHIND_RETRY_MS = 1_500;
+const BEHIND_TRIES = 4;
+
+/** The adjustment's answer, kept current with the tip: fetched once, then again on each new tip. */
+export interface AdjustmentFeed {
+  data: Accessor<DifficultyAdjustment | undefined>;
+  error: Accessor<unknown>;
+  /** The tip the answer shown is as of, by hash. */
+  answerTip: Accessor<string | undefined>;
+  load: () => void;
+}
+
+/**
+ * Asks for the adjustment, and again whenever `tip` moves, until the answer is as of that tip (the
+ * server recomputes it a moment after a block). `needsTip`: the caller draws by the answer's tip,
+ * so an answer from the page's cache, which names none, is asked for again at once.
+ */
+export function createAdjustment(
+  network: Network,
+  tip: Accessor<string | undefined>,
+  needsTip = false,
+): AdjustmentFeed {
+  const [data, setData] = createSignal<DifficultyAdjustment>();
+  const [error, setError] = createSignal<unknown>();
+  let controller: AbortController | undefined;
+  let behind: ReturnType<typeof setTimeout> | undefined;
+  let behindTries = 0;
+  /** The tip the shown answer is as of. */
+  let answeredAt: string | undefined;
+  const [answerTip, setAnswerTip] = createSignal<string>();
+
+  /** Asked once already: later asks follow a new tip, which a cached answer would predate. */
+  let asked = false;
+  const load = () => {
+    const fresh = asked;
+    asked = true;
+    controller?.abort();
+    clearTimeout(behind);
+    const c = new AbortController();
+    controller = c;
+    // A 503 before the server's first answer is retried as it says, without showing an error.
+    withRetry(
+      () =>
+        fetchStamped<unknown>(network, "/v1/difficulty-adjustment", {
+          signal: c.signal,
+          cached: !fresh,
+        }),
+      c.signal,
+    ).then(
+      ({ value, tip: at }) => {
+        if (c.signal.aborted) return;
+        // The figures and the tip they are as of move together, and only for a reply that reads:
+        // one that does not leaves both as they were.
+        if (isDifficultyAdjustment(value)) {
+          setData(value);
+          setError(undefined);
+          answeredAt = at?.hash;
+          setAnswerTip(at?.hash);
+          // From the page's cache, with no tip: a picture drawn by the tip's hash needs one now.
+          if (!at && !fresh && needsTip) {
+            load();
+            return;
+          }
+        } else setError(new Error("The server sent a reply that could not be read."));
+        // The answer is as of an older tip than the strip shows: the server is still recomputing.
+        const want = untrack(tip);
+        if (want && at && at.hash !== want && behindTries < BEHIND_TRIES) {
+          behindTries++;
+          behind = setTimeout(load, BEHIND_RETRY_MS);
+        } else behindTries = 0;
+      },
+      (e: unknown) => {
+        if (!c.signal.aborted) setError(e);
+      },
+    );
+  };
+  untrack(load);
+  // A new tip changes the answer. The first tip only arrives with the strip, after `load` above.
+  let changes = 0;
+  createEffect(
+    tip,
+    (now) => {
+      // The strip's first tip: ask again only if the answer already shown is as of another one.
+      if (changes++ === 0 && (answeredAt === undefined || answeredAt === now)) return;
+      behindTries = 0;
+      load();
+    },
+    { defer: true },
+  );
+  onCleanup(() => {
+    controller?.abort();
+    clearTimeout(behind);
+  });
+  return { data, error, answerTip, load };
 }

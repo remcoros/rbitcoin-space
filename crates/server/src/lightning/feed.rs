@@ -19,7 +19,7 @@ use engine::lightning::{self as store_ln, Change, Index, Kind};
 use engine::store::Store;
 use serde_json::{Value, json};
 
-use super::nodes::{Answer, graph, inbound_json, query};
+use super::nodes::{Answer, color as color_of, graph, inbound_json, query};
 use super::{Lightning, hex, json_response, scid_text};
 use crate::NetworkContext;
 use crate::ws::{Frame, Hub, Snapshot, Topic};
@@ -71,6 +71,8 @@ pub(crate) struct Event {
     pub what: What,
     /// Filled from the index when the event is sent: gossip, served as plain strings.
     pub aliases: [Option<String>; 2],
+    /// The nodes' announced colours, `#rrggbb`, filled with the aliases.
+    pub colors: [Option<String>; 2],
 }
 
 impl Event {
@@ -82,6 +84,7 @@ impl Event {
             capacity: o.capacity,
             what,
             aliases: [None, None],
+            colors: [None, None],
         }
     }
 
@@ -140,6 +143,7 @@ impl Event {
                 after: after.fees,
             },
             aliases: [None, None],
+            colors: [None, None],
         })
     }
 
@@ -156,6 +160,7 @@ impl Event {
             json!({
                 "id": self.nodes.get(i).map(|k| hex(k)),
                 "alias": self.aliases.get(i).cloned().flatten(),
+                "color": self.colors.get(i).cloned().flatten(),
             })
         };
         let mut v = json!({
@@ -281,8 +286,10 @@ pub(crate) fn frame_events(mut events: Vec<Event>, dropped: u64) -> (Vec<Event>,
 
 fn names(index: &Index, events: &mut [Event]) {
     for e in events {
-        for (alias, id) in e.aliases.iter_mut().zip(&e.nodes) {
-            *alias = index.node(id).and_then(|n| n.alias()).map(str::to_owned);
+        for ((alias, color), id) in e.aliases.iter_mut().zip(&mut e.colors).zip(&e.nodes) {
+            let n = index.node(id);
+            *alias = n.and_then(|n| n.alias()).map(str::to_owned);
+            *color = n.and_then(color_of);
         }
     }
 }

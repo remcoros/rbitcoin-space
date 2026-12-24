@@ -2,6 +2,7 @@
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 import { FeeRate } from "../../components/FeeRate";
 import { Link } from "../../components/Link";
+import { PoolName } from "../../components/PoolName";
 import { SectionHeader } from "../../components/SectionHeader";
 import { ErrorState } from "../../components/States";
 import { Strata, strataLayers, strataSide } from "../../components/Strata";
@@ -14,7 +15,6 @@ import { paths } from "../../lib/network";
 import { useNetwork } from "../../lib/page";
 import { type BlockSummary, fetchSummaries } from "../../lib/summary";
 import { dragScroll } from "../../components/dragScroll";
-import { owned } from "../../components/owned";
 
 const MAX_WEIGHT = 4_000_000;
 /** The thinnest layer, as a share of the tile's strata box: about 2 px. */
@@ -30,21 +30,24 @@ export function RecentBlocks() {
   };
   const [facts, setFacts] = createSignal<ReadonlyMap<string, BlockSummary>>(new Map());
   let controller: AbortController | undefined;
-  createEffect(list, (shown) => {
-    if (!shown || shown.length === 0) return;
-    controller?.abort();
-    const c = new AbortController();
-    controller = c;
-    // The tiles keep their neutral fill if the facts never come.
-    fetchSummaries(
-      network(),
-      shown.map((b) => b.id),
-      c.signal,
-    ).then(
-      (found) => setFacts(new Map(found)),
-      () => undefined,
-    );
-  });
+  createEffect(
+    () => [list(), network()] as const,
+    ([shown, n]) => {
+      if (!shown || shown.length === 0) return;
+      controller?.abort();
+      const c = new AbortController();
+      controller = c;
+      // The tiles keep their neutral fill if the facts never come.
+      fetchSummaries(
+        n,
+        shown.map((b) => b.id),
+        c.signal,
+      ).then(
+        (found) => setFacts(new Map(found)),
+        () => undefined,
+      );
+    },
+  );
   onCleanup(() => controller?.abort());
 
   return (
@@ -64,7 +67,7 @@ export function RecentBlocks() {
       >
         <ol
           class="mining-tiles"
-          ref={owned((el) => dragScroll(el))}
+          ref={dragScroll()}
           aria-label="Latest blocks, newest first"
           aria-busy={blocks.state === "ready" ? "false" : "true"}
         >
@@ -135,7 +138,7 @@ function Tile(props: { block: Block; facts: BlockSummary | undefined }) {
       </Link>
       {/* Its line is always there, so the name lands without moving anything; the link says it. */}
       <span class="mining-tile__pool" aria-hidden="true" title={miner()}>
-        {miner()}
+        <PoolName name={miner()} />
       </span>
     </li>
   );

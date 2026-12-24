@@ -1,27 +1,12 @@
 // What the block page computes in the browser: subsidy and reward, fullness, the coinbase tag.
 import type { Transaction } from "../../lib/esplora";
 import { formatPowerOfTen, groupDigits, MISSING } from "../../lib/format";
-import type { Network } from "../../lib/network";
+import { subsidy } from "../../lib/halving";
 
-/** Blocks between halvings. Regtest halves every 150 blocks so tests can reach late eras. */
-export const HALVING_INTERVAL: Record<Network, number> = {
-  mainnet: 210_000,
-  signet: 210_000,
-  testnet4: 210_000,
-  testnet5: 210_000,
-  regtest: 150,
-};
+export { HALVING_INTERVAL, subsidy } from "../../lib/halving";
 
 /** Consensus block weight limit, weight units. */
 export const MAX_BLOCK_WEIGHT = 4_000_000;
-
-/** The new coins a block at `height` may create, in sats: 50 BTC halved once per interval, 0 after 64 halvings. */
-export function subsidy(height: number, interval: number): number {
-  if (!Number.isSafeInteger(height) || height < 0 || !(interval > 0)) return 0;
-  const halvings = Math.floor(height / interval);
-  // Dividing by a power of two is exact in a double, so floor matches Core's right shift.
-  return halvings >= 64 ? 0 : Math.floor(5_000_000_000 / 2 ** halvings);
-}
 
 export interface Reward {
   /** What the coinbase pays out, sats. */

@@ -393,6 +393,82 @@ pub struct RpcReachable {
 }
 event!(RpcReachable, "rpc_reachable", Info, keep);
 
+/// Additional RPC source by its one-based position. No host names or upstream messages.
+#[derive(Debug, Serialize)]
+pub struct ObserverStatus {
+    pub network: &'static str,
+    pub observer: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<&'static str>,
+    pub failures: u32,
+}
+event!(ObserverStatus, "observer_status", Info, keep);
+
+/// Snapshot failure with a fixed label, never an address or RPC message.
+#[derive(Debug, Serialize)]
+pub struct ObservatoryFailed {
+    pub network: &'static str,
+    pub error: &'static str,
+    pub failures: u32,
+}
+event!(ObservatoryFailed, "observatory_failed", Warn);
+
+/// First committed snapshot at startup or after failures.
+#[derive(Debug, Serialize)]
+pub struct ObservatoryReady {
+    pub network: &'static str,
+    pub failures: u32,
+}
+event!(ObservatoryReady, "observatory_ready", Info, keep);
+
+/// A round of the network observer ended and its counts were kept (docs/OBSERVER.md). Counts
+/// only: never an address.
+#[derive(Debug, Serialize)]
+pub struct NetworkRoundFinished {
+    pub network: &'static str,
+    pub seconds: u32,
+    /// False when the round's time ran out before every endpoint was tried.
+    pub complete: bool,
+    pub reached: u32,
+    pub v2: u32,
+}
+event!(NetworkRoundFinished, "network_round_finished", Info, keep);
+
+/// A round of the network observer kept nothing. A fixed label, never an address.
+#[derive(Debug, Serialize)]
+pub struct NetworkRoundFailed {
+    pub network: &'static str,
+    pub error: &'static str,
+    pub failures: u32,
+}
+event!(NetworkRoundFailed, "network_round_failed", Warn);
+
+/// The Tor client a round was to reach Tor services through did not answer, so the round left
+/// them untried. A fixed label, never the client's address.
+#[derive(Debug, Serialize)]
+pub struct NetworkTorUnavailable {
+    pub network: &'static str,
+    pub error: &'static str,
+}
+event!(NetworkTorUnavailable, "network_tor_unavailable", Warn);
+
+/// The peer directory could not be refreshed. No upstream text is logged.
+#[derive(Debug, Serialize)]
+pub struct PeerSampleFailed {
+    pub network: &'static str,
+    pub error: &'static str,
+    pub failures: u32,
+}
+event!(PeerSampleFailed, "peer_sample_failed", Warn);
+
+/// The first fresh peer sample after a run of failures.
+#[derive(Debug, Serialize)]
+pub struct PeerSampleRecovered {
+    pub network: &'static str,
+    pub failures: u32,
+}
+event!(PeerSampleRecovered, "peer_sample_recovered", Info, keep);
+
 /// The node answers address and scripthash lookups (`--sh-index`). Written at the first answer
 /// and when it changes; asked at startup and on every Electrum reconnect.
 #[derive(Debug, Serialize)]
@@ -602,15 +678,18 @@ pub struct DifficultyComputed {
 }
 event!(DifficultyComputed, "difficulty_computed", Info, keep);
 
-/// The difficulty-adjustment answer could not be recomputed; the last one is still served.
-/// Written at the 1st, 2nd, 4th, 8th… failure in a row.
+/// The difficulty-adjustment answer, or the period's block times beside it, could not be
+/// recomputed; the last is still served. Written at the 1st, 2nd, 4th, 8th… failure in a row.
 #[derive(Debug, Serialize)]
 pub struct DifficultyRefreshFailed {
     pub network: &'static str,
+    /// `adjustment` (the answer) or `block_times` (the period's headers, read after it).
+    pub stage: &'static str,
     /// The tip the refresh was for.
     pub height: u32,
     /// `timeout`, `unavailable`, `response_too_big`, `decode`, `not_found`, `wrong_height` or
-    /// `invalid_bits`. A moved tip is [`DifficultyRetried`] instead.
+    /// `invalid_bits`; `disconnected` for the block times. A moved tip is [`DifficultyRetried`]
+    /// instead.
     pub error: &'static str,
     pub failures: u32,
 }
@@ -622,11 +701,32 @@ event!(DifficultyRefreshFailed, "difficulty_refresh_failed", Warn);
 #[derive(Debug, Serialize)]
 pub struct DifficultyRetried {
     pub network: &'static str,
+    /// `adjustment` or `block_times`, as in [`DifficultyRefreshFailed`].
+    pub stage: &'static str,
     /// The tip the refresh was for.
     pub height: u32,
     pub retries: u32,
 }
 event!(DifficultyRetried, "difficulty_refresh_retried", Debug);
+
+/// The period's block times were read from the node's headers: after a restart, a reorg or a new
+/// period, never for a block that extends the last tip. After `block_times` failures, the
+/// recovery.
+#[derive(Debug, Serialize)]
+pub struct DifficultyBlockTimesRead {
+    pub network: &'static str,
+    /// The tip they were read for.
+    pub height: u32,
+    /// Headers read, at most a difficulty period's: 2016, or 8064 on Shrincsnet.
+    pub headers: u32,
+    pub duration_ms: f64,
+}
+event!(
+    DifficultyBlockTimesRead,
+    "difficulty_block_times_read",
+    Info,
+    keep
+);
 // The store and the block table.
 
 /// A network's SQLite file could not be opened; that network runs without a store.
@@ -1011,7 +1111,7 @@ event!(MempoolSummary, "mempool_summary", Info, keep);
 #[derive(Debug, Serialize)]
 pub struct MempoolPollFailed {
     pub network: &'static str,
-    /// `busy`, `timeout`, `unavailable`, `response_too_big`, `decode`, `auth` or `failed`.
+    /// A fixed label: the list is in `docs/LOGGING.md`.
     pub error: &'static str,
     pub failures: u32,
     pub retry_in_ms: u64,
@@ -1782,7 +1882,7 @@ mod tests {
         let n = "signet";
         vec![
             both(&ServerStarting {
-                version: "0.6.0",
+                version: "0.7.0",
                 revision: "2912d6f0c3a1e4b5d6c7e8f9a0b1c2d3e4f5a6b7",
                 listen_addr: "127.0.0.1:0".into(),
                 web_dir: "web/dist".into(),
@@ -1965,10 +2065,51 @@ mod tests {
                 height: 975_523,
                 failures: 4,
             }),
+            both(&ObserverStatus {
+                network: n,
+                observer: 1,
+                error: Some("timeout"),
+                failures: 1,
+            }),
+            both(&ObservatoryFailed {
+                network: n,
+                error: "rpc_busy",
+                failures: 2,
+            }),
+            both(&ObservatoryReady {
+                network: n,
+                failures: 3,
+            }),
+            both(&NetworkRoundFinished {
+                network: n,
+                seconds: 2_187,
+                complete: true,
+                reached: 7_325,
+                v2: 6_100,
+            }),
+            both(&NetworkRoundFailed {
+                network: n,
+                error: "no_seeds",
+                failures: 2,
+            }),
+            both(&NetworkTorUnavailable {
+                network: n,
+                error: "no_answer",
+            }),
+            both(&PeerSampleFailed {
+                network: n,
+                error: "rpc_decode",
+                failures: 2,
+            }),
+            both(&PeerSampleRecovered {
+                network: n,
+                failures: 3,
+            }),
             both(&AddressIndexOn { network: n }),
             both(&AddressIndexOff { network: n }),
             both(&DifficultyRetried {
                 network: n,
+                stage: "adjustment",
                 height: 975_523,
                 retries: 2,
             }),
@@ -2047,9 +2188,16 @@ mod tests {
             }),
             both(&DifficultyRefreshFailed {
                 network: n,
+                stage: "block_times",
                 height: 975_523,
                 error: "timeout",
                 failures: 2,
+            }),
+            both(&DifficultyBlockTimesRead {
+                network: n,
+                height: 975_523,
+                headers: 1_796,
+                duration_ms: 41.2,
             }),
             both(&StoreOpenFailed {
                 network: n,
@@ -2689,6 +2837,17 @@ mod tests {
             assert_eq!(text.matches('\n').count(), 1, "{text}");
             assert!(text.contains(&format!(" {name}")), "{text}");
         }
+    }
+
+    #[test]
+    fn an_observer_recovery_omits_the_error() {
+        let event = ObserverStatus {
+            network: "signet",
+            observer: 1,
+            error: None,
+            failures: 3,
+        };
+        assert!(serde_json::to_value(event).unwrap().get("error").is_none());
     }
 
     #[test]

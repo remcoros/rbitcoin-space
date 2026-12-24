@@ -8,6 +8,7 @@ The server serves rbitcoin's Esplora REST API under `/api`: the same routes, sta
 | Signet | `/signet/api` |
 | Testnet4 | `/testnet4/api` |
 | Testnet 5 | `/testnet5/api` |
+| Shrincsnet | `/shrincsnet/api` |
 | Regtest | `/regtest/api` |
 
 A disabled network's base is a `404`.
@@ -305,11 +306,11 @@ New routes follow this pattern; the code is `crates/server/src/api_v1.rs`.
 
 ### Difficulty adjustment
 
-`GET /api/v1/difficulty-adjustment`: where the chain is in its 2016-block difficulty period and what the next retarget is expected to do. Code: `crates/engine/src/difficulty.rs` for the arithmetic, `crates/server/src/difficulty.rs` for the task.
+`GET /api/v1/difficulty-adjustment`: where the chain is in its difficulty period (2016 blocks; 8064 on Shrincsnet, in the table of networks below) and what the next retarget is expected to do. Code: `crates/engine/src/difficulty.rs` for the arithmetic, `crates/server/src/difficulty.rs` for the task.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `progressPercent` | number | Blocks mined after the period's first block, out of 2016 |
+| `progressPercent` | number | Blocks mined after the period's first block, out of the period's 2016 (8064 on Shrincsnet) |
 | `difficultyChange` | number | Expected change at the next retarget, in percent, if the rest of the period is mined at its average pace so far. Exact once the tip is the period's last block |
 | `estimatedRetargetDate` | integer | When the next period's first block is expected, Unix milliseconds: now plus `remainingTime` |
 | `remainingBlocks` | integer | Blocks still to mine, up to and including the next period's first block |
@@ -317,23 +318,32 @@ New routes follow this pattern; the code is `crates/server/src/api_v1.rs`.
 | `previousRetarget` | number | The change at the adjustment that started this period, in percent. `0` in the first period |
 | `previousTime` | integer | Timestamp of this period's first block, Unix seconds |
 | `nextRetargetHeight` | integer | Height of the next period's first block |
-| `timeAvg` | integer | Average time between this period's blocks so far, from their timestamps, in milliseconds. The target spacing (600,000) while the tip is the period's first block |
+| `timeAvg` | integer | Average time between this period's blocks so far, from their timestamps, in milliseconds. The target spacing (600,000; 150,000 on Shrincsnet) while the tip is the period's first block, and in the chain's first period (below) |
 | `adjustedTimeAvg` | integer | Always equal to `timeAvg` |
 | `timeOffset` | integer | Always `0` |
-| `expectedBlocks` | number | Blocks the period would have by now at one per 10 minutes |
+| `expectedBlocks` | number | Blocks the period would have by now at the target spacing: one per 10 minutes, or per 150 seconds on Shrincsnet. In the chain's first period, the blocks it has |
 
 The projection follows consensus exactly: the retarget measures the time from the period's first block to its last (2015 intervals, so a period at exactly 10 minutes a block still raises difficulty by 0.05%), clamps it to between a quarter and four times two weeks, scales the target and stops at the network's minimum difficulty. Replaying 6 recent retargets on each of mainnet, signet and testnet4 from a synced node gave the bits the next period actually carried, every time; fixtures in `fixtures/difficulty/` keep 10 of them as tests.
 
 The remaining blocks are projected from now, or from the tip's timestamp if that is later, because the retarget measures block timestamps rather than our clock. It is recomputed once per new tip (two small Esplora reads: this period's first block and the previous period's) and on a reorg. A read stamped with a different tip than the one being computed is discarded and retried, so blocks from two branches are never combined.
+
+**A chain's first period has no pace to measure**, so it is expected at the target spacing. Its genesis block can be years older than block 1 (a custom signet reuses signet's, of 2020), and a new chain's first blocks are often mined at once. `difficultyChange` still measures from genesis, because the retarget does. Of the networks served this matters on regtest, and on Shrincsnet until block 8,064.
 
 | Network | What the answer means |
 |---|---|
 | Mainnet, signet | As above. Signet has its own, lower minimum difficulty |
 | Testnet4 | BIP94: a retarget scales the bits of the period's *first* block, because its last is usually a minimum-difficulty block mined after a 20-minute gap. `difficultyChange` and `previousRetarget` describe that real difficulty; minimum-difficulty blocks count toward the period and the average like any other. Miners often stamp blocks up to two hours ahead of the clock, which is why the projection starts from the tip's timestamp |
 | Testnet 5 | As mainnet: no minimum-difficulty blocks and no BIP94 (BIP 95). Its minimum difficulty is its genesis block's bits, `0x1a0fffff`, about 1,048,561, so a retarget never goes below that |
-| Regtest | Never retargets. `difficultyChange` and `previousRetarget` are always `0`; the period fields still count toward height multiples of 2016, where nothing happens. Blocks mined in bulk make `timeAvg` near zero, and the first period's average starts at the 2011 genesis block |
+| Shrincsnet | A signet whose blocks aim for 150 seconds: the period is still two weeks, so it is 8,064 blocks (`nextRetargetHeight` is a multiple of 8,064, a retarget measures 8,063 intervals) and every figure above counts against 150 seconds. Read from the node's rules, not yet checked against a real retarget: the chain's first is at height 8,064 |
+| Regtest | Never retargets. `difficultyChange` and `previousRetarget` are always `0`; the period fields still count toward height multiples of 2016, where nothing happens. Past the first period, blocks mined in bulk make `timeAvg` near zero |
 
 How we differ from the reference backend, measured side by side: progress, heights, block counts and `previousTime` match exactly and `previousRetarget` up to floating-point rounding. The reference's `timeAvg` divides the time from the period's first block to *now* by the blocks mined, so it grows between blocks and is wrong when the tip is ahead of the clock; ours uses the tip's timestamp. Its `difficultyChange` follows from that average: within 0.01 percentage points of ours on mainnet and signet, but about two points off on testnet4, where tips run hours ahead. `estimatedRetargetDate` and `remainingTime` differ accordingly.
+
+#### The period's block times
+
+`GET /app/difficulty/blocks` (each network's `/app`) is our own route for the home page's difficulty bars: `{"start": 977760, "intervals": [612, -299, 1043, …]}`, where `start` is the height of the period's first block and `intervals[i]` is the seconds between block `start + i` and the block before it, by their header timestamps, oldest first, up to the tip. Timestamps need not rise, so an interval can be negative. The entries of the chain's first two blocks are `null`: the first has none, and the second's would count from genesis, which can be years older. At most the period's 2016 entries, about 10 KB on mainnet at the end of a period (8064 on Shrincsnet).
+
+The same task keeps it, after the answer above, so a failed read here never holds that answer back: on a block that extends the last tip in the same period it adds the tip's own timestamp and makes no call; after a restart, a reorg or a new period it reads the period's headers from Electrum in `blockchain.block.headers` calls of at most 2016 headers each (one; up to four on Shrincsnet; the tip's own header comes with the tip) and keeps them only if they chain unbroken to the tip. Headers, `Age`, the `503` before the first answer and caching are as for `/api/v1/difficulty-adjustment`. Code: `period_times` in `crates/server/src/difficulty.rs`, `chain_times` and `intervals` in `crates/engine/src/difficulty.rs`.
 
 ### Backend info
 
@@ -342,7 +352,7 @@ How we differ from the reference backend, measured side by side: progress, heigh
 | Field | Here | The reference's |
 |---|---|---|
 | `hostname` | `null` | Its host's name. Private ([`SECURITY.md`](SECURITY.md) rule 17) |
-| `version` | The server's version (`0.6.0`), as `/healthz` and `/app/config` say it | Its own release |
+| `version` | The server's version (`0.7.0`), as `/healthz` and `/app/config` say it | Its own release |
 | `gitCommit` | The commit the binary was built from, the 40 digits `/healthz` reports as `revision` ([`DEPLOY.md`](DEPLOY.md#health)); `null` for a build without one | 9 digits of its own commit |
 | `lightning` | Whether this network serves the Lightning routes | The same |
 | `backend` | `"esplora"`: transactions and addresses come from the node's Esplora | Its address backend: `esplora`, `electrum` or `none` |
@@ -545,6 +555,8 @@ Who mined each block, each pool's share, the network's hashrate and difficulty o
 | `GET /api/v1/mining/blocks/sizes-weights/:interval` | `{sizes: [{avgHeight, timestamp, avgSize}], weights: [{avgHeight, timestamp, avgWeight}]}` | yes |
 | `GET /api/v1/mining/blocks/timestamp/:timestamp` | `{height, hash, timestamp}`: the newest block stamped at or before a Unix time, its time as ISO 8601 | no: one indexed read |
 
+**Each block's pool,** for the mining page's weave, is a route of our own: `GET /app/mining/blocks/pools/:interval` (each network's `/app`) answers `[[timestamp, height, poolId]]`, lowest height first, the pool by the list's id as in `pools/:interval`. It takes only `24h`, `3d`, `1w` and `1m`, since a year would be 52,560 rows; a longer interval is `400 interval too long for a block each`. It lists at most 10,000 blocks (`MAX_BLOCK_POOLS`): mainnet's month is about 4,320, so that is a month of blocks coming 2.3 times as fast, about 250 KB. A period holding more (a test network's minimum-difficulty bursts) is `422 too many blocks in the period for a block each`, with the coverage headers and `Cache-Control: no-store`: a valid request this route will not serve, so draw the shares from `pools/:interval` instead, as the page does. It is one indexed read of the period's rows that stops one past the cap, so a longer run is never read whole, kept in memory and refreshed with the answers above, the refusal too, so it answers again once the period holds fewer.
+
 Hashrates are whole hashes a second and can pass 2⁶⁴ (mainnet's is about 9.5 × 10²⁰), so they are written as integers of up to 39 digits, as the reference writes them. Read them as floating point.
 
 #### Parameters
@@ -555,11 +567,12 @@ Hashrates are whole hashes a second and can pass 2⁶⁴ (mainnet's is about 9.5
 
 #### Coverage
 
-The table is only as complete as the backfill ([`STORE.md`](STORE.md#backfill)), and on a fresh install it is still filling in, newest first. Every answer rests only on the run of rows from the tip down to the first missing height; rows below a gap are left out, so a chart never shows a hole as a dip. Three headers say how far an answer reaches, exposed to cross-origin callers like the chain-tip headers:
+The table is only as complete as the backfill ([`STORE.md`](STORE.md#backfill)), and on a fresh install it is still filling in, newest first. Every answer rests only on the run of rows from the tip down to the first missing height; rows below a gap are left out, so a chart never shows a hole as a dip. Four headers say how far an answer reaches and which computation it came from, exposed to cross-origin callers like the chain-tip headers:
 
 | Header | Value |
 |---|---|
 | `X-Data-From-Height`, `X-Data-From-Time` | The earliest block the answer includes, and its timestamp (Unix seconds). Absent when it includes none |
+| `X-Data-Snapshot` | The computation the answer came from, as its time in microseconds since 1970. Answers computed together (an interval's five block series; every pool's statistics and weekly shares) carry the same one; a refresh gives new ones even when the tip has not moved, since a period's start moves with the clock. Compare it, not the tip, before joining two answers |
 | `X-Data-Complete` | `true` when the answer covers the whole period asked for: the stored history begins before the period does (with the genesis block for `all`, a pool's statistics and its blocks); `false` otherwise. Judged by the first stored block's timestamp, so where timestamps run out of order at the very start of the stored history, a lower height not yet stored may be stamped inside the period: the answer then says `true` while missing it, until the backfill or the clock moves past it. The `lastEstimatedHashrate` fields and a pool's `estimatedHashrate` follow the same rule |
 
 A chart can then say "data from … onward" instead of drawing a false zero. Fee rates exist only for rated rows, the last year by default: a fee-rate point appears only when every block in it is rated, so an average of some is never presented as the whole, and a gap leaves `X-Data-Complete` `false`. A timestamp before the stored history is `404` (`no indexed block at or before that time`) rather than a wrong block. `reward-stats` starts at the stored history when asked for more (`startBlock` says where).
@@ -607,7 +620,7 @@ A block at difficulty *d* takes *d* × 2³² hashes on average, so the hashrate 
 - `lastEstimatedHashrate`, `lastEstimatedHashrate3d` and `lastEstimatedHashrate1w` are the blocks stamped in the last 24 hours, 3 days and 7 days, timed from the block before them: a run of heights from the first block stamped in the window, as the period's `blockCount` counts them. `null` until the whole window is stored, or when it holds no block. By time, not by count: on mainnet 144, 432 and 1,008 blocks are about those times, but on Testnet 5 in November 2026, after its hashrate fell by two thirds, the last 1,008 blocks reached back 92 hours and gave 0.996 PH/s against 0.471 PH/s over the last 24 hours. `currentHashrate` is still the last 1,008 blocks, the reference's figure. A pool's `estimatedHashrate` is its share of the last 24 hours' blocks times the network's hashrate over them, `null` likewise until the day is stored whole; its weekly `avgHashrate` is its share of the week times the week's.
 - **Against the node:** on mainnet, `getnetworkhashps 1008` gave 9.51382 × 10²⁰ and ours 9.51368 × 10²⁰; over 144 blocks 9.47105 × 10²⁰ and 9.47091 × 10²⁰ (the node times from the earliest timestamp in the window rather than the block before it). The node's value does not fit a `u64` either, and asking it would be a node call per request; ours is computed from the table.
 - **Against the reference:** `currentHashrate` within 0.3 % (its window is not stated). Its daily points move 9 % from day to day on average, ours 1.2 %: it uses one day per point.
-- **Retargets** come from the table: the first block of each 2,016-block period against the first of the period before (on testnet4 the last block of a period may be a minimum-difficulty one), both inside the stored history. Identical to the reference for the month compared.
+- **Retargets** come from the table: the first block of each difficulty period (2,016 blocks; 8,064 on Shrincsnet) against the first of the period before (on testnet4 the last block of a period may be a minimum-difficulty one), both inside the stored history. Identical to the reference for the month compared.
 
 #### Differences from the reference
 
@@ -965,7 +978,7 @@ What the Lightning peer knows ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), fr
 | `GET /api/v1/lightning/statistics/latest` | `{"latest": {id, added, channel_count, node_count, total_capacity, tor_nodes, clearnet_nodes, unannounced_nodes, avg_capacity, avg_fee_rate, avg_base_fee_mtokens, med_capacity, med_fee_rate, med_base_fee_mtokens, clearnet_tor_nodes}}`, the reference's fields and order |
 | `GET /api/v1/lightning/statistics/:interval` | `[{added, channel_count, total_capacity, tor_nodes, clearnet_nodes, unannounced_nodes, clearnet_tor_nodes}]`, newest first, as the reference sends them |
 
-**Channels** in both lists: `id` (`<height>x<index>x<output>`), `scid` (the 64-bit id as a decimal string, since JavaScript numbers stop at 2⁵³), `node_one` and `node_two` (`{id, alias}`: the public key in hex and the alias from the live graph, `null` when the graph holds none), `capacity` in sats, `opened` (`{height, hash, time}`), `closed` (`null`, or `{block, txid, kind, fee}`, `kind` being `cooperative`, `force`, `penalty` or `other`) and `penalty` (`null`, or the sweep's `{block, txid}`). The only parameter is `limit`, 1 to 100 (default 25), written plainly: anything else, a repeated `limit` or a leading zero is `400`. An alias is what a node announced: a JSON string, never markup ([`SECURITY.md`](SECURITY.md) rule 14).
+**Channels** in both lists: `id` (`<height>x<index>x<output>`), `scid` (the 64-bit id as a decimal string, since JavaScript numbers stop at 2⁵³), `node_one` and `node_two` (`{id, alias, color}`: the public key in hex, and the alias and the announced colour (`#rrggbb`) from the live graph, each `null` when the graph holds none), `capacity` in sats, `opened` (`{height, hash, time}`), `closed` (`null`, or `{block, txid, kind, fee}`, `kind` being `cooperative`, `force`, `penalty` or `other`) and `penalty` (`null`, or the sweep's `{block, txid}`). The only parameter is `limit`, 1 to 100 (default 25), written plainly: anything else, a repeated `limit` or a leading zero is `400`. An alias is what a node announced: a JSON string, never markup ([`SECURITY.md`](SECURITY.md) rule 14).
 
 **Intervals** are those of [Mempool statistics](#mempool-statistics), with no step finer than ten minutes (`2h` has 12 points, `24h` 144). A point is the mean of the snapshots in its step; a step with none has no point. `X-Data-From-Time` and `X-Data-Complete` say what the answer covers, counted in ten-minute slots. `avg_*` are exact over the step's snapshots (sums divided); `med_*` are **the mean of the snapshots' medians**, since medians cannot be added up. The fee averages leave out policies above 1,000,000 ppm or 1,000,000 msat, which refuse to route; the medians count every policy ([`STORE.md`](STORE.md#ln_statistics)).
 
@@ -1013,12 +1026,13 @@ What the Lightning pages read; one request for each page's main content. Real ma
 
 | Route | Answer |
 |---|---|
-| `GET /overview` | `{statistics, before, top_capacity, top_channels, opened, closed}`: the newest totals as `statistics/latest` gives them (`null` where it answers `404`), the totals a period ago (below), the top 10 nodes by capacity and by open channels (`{id, alias, capacity, channels}`), and the 10 newest opens and closes as in the channel lists above |
+| `GET /overview` | `{statistics, before, top_capacity, top_channels, opened, closed}`: the newest totals as `statistics/latest` gives them (`null` where it answers `404`), the totals a period ago (below), the top 10 nodes by capacity and by open channels (`{id, alias, color, capacity, channels}`, `color` the announced `#rrggbb`, `null` for a node that sent no announcement), and the 10 newest opens and closes as in the channel lists above |
 | `GET /feed` | `{events}`: the newest 20 opens, 20 closes and 20 fee changes, newest first, from memory ([`LIGHTNING.md`](LIGHTNING.md#the-overview)); `[]` until the feed has filled, once the close-watcher has caught up after a start. The same events go out live on the [`lightning-feed`](WS.md#lightning-feed) topic |
 | `GET /movers?period=` | `{period, from, time, capacity_up, capacity_down, channels_up, channels_down, new, left}` for `24h` (the default), `1w` or `1m` (30 days): up to 10 nodes each, from memory, worked out every ten minutes (`time`) for the span since `from` |
+| `GET /flows?period=` | `{period, time, step, spans}` for `24h` (the default), `1w` or `1m`: the channels funded and closed in each hour, six hours or day (`step`, seconds), oldest first, each `{time, opened, cooperative, force, penalty, other}`, every span present, `time` its start, a multiple of `step` (so six hours and days line up with UTC midnight), one span more than the period so they cover its width. By the funding and closing blocks' times, none after `time` (the newest span is still under way); a breach counts as `penalty`. From memory, worked out with the movers every ten minutes (`time`). For the lane under the overview's channels chart |
 | `GET /closes?days=` | `{time, days, total}`: each UTC day's closes, oldest first and ending today, `{time, cooperative, force, penalty, other, capacity}`, every day present, and the same counts summed over the span; `days` 1 to 90, default 30. From memory, worked out every ten minutes (`time`) |
-| `GET /search?q=` | `{nodes: [{id, alias, capacity, channels}], channels: [{id, scid, capacity, state}]}` |
-| `GET /rankings/:by` | `by` is `capacity`, `channels` or `age` (oldest first funding first); `{by, nodes: [{id, alias, capacity, channels, first_seen, last_update}]}`, `?limit=` up to 100 |
+| `GET /search?q=` | `{nodes: [{id, alias, color, capacity, channels}], channels: [{id, scid, capacity, state}]}` |
+| `GET /rankings/:by` | `by` is `capacity`, `channels` or `age` (oldest first funding first); `{by, nodes: [{id, alias, color, capacity, channels, first_seen, last_update}]}`, `?limit=` up to 100 |
 | `GET /nodes/:key` | The node page: below |
 | `GET /nodes/:key/channels?status=&page=&sort=&dir=&q=&peer=&state=&fee=&kind=` | `{status, page, per_page, total, sort, dir, channels}`, and for open channels `states`: open channels from the index, largest first unless sorted otherwise; closed ones from the store, newest close first unless sorted otherwise ([below](#a-nodes-channels)) |
 | `GET /nodes/:key/closes` | The node's close record: below ([A node's close record](#a-nodes-close-record)) |
@@ -1086,7 +1100,7 @@ GET /app/lightning/nodes/03864ef0…3f8f/history   (before the first statistics 
 
 ###### A block's channels
 
-`GET /app/lightning/block/:hash` answers what a block did to the channels the store holds, found by the block's hash, so a block that left the chain finds nothing (a reorg moves or clears its rows, [`STORE.md`](STORE.md#ln_channels)). Each list holds at most 100 channels, largest first (ties by id); `count` is over all of them, so `count` less the list's length were left out. `capacity` is the sum over every channel opened, in sats; `forced` counts the closes by a commitment, breaches included. A row is `{id, scid, capacity, node_one, node_two}`, the ends `{id, alias}` as in the channel lists above; a closed row adds `kind` (`cooperative`, `force`, `penalty` for a breach, `other`). A block we hold no channel for, and a hash no block has, answer the empty lists: about 95 bytes, cached like the routes above. Four indexed reads (`0020`), whatever the block: 0.4 to 1.8 ms of server time on mainnet, 10.8 KB for block 530,205's 40 opens and 15.8 KB for block 975,584's 49 closes and 2 opens, uncompressed.
+`GET /app/lightning/block/:hash` answers what a block did to the channels the store holds, found by the block's hash, so a block that left the chain finds nothing (a reorg moves or clears its rows, [`STORE.md`](STORE.md#ln_channels)). Each list holds at most 100 channels, largest first (ties by id); `count` is over all of them, so `count` less the list's length were left out. `capacity` is the sum over every channel opened, in sats; `forced` counts the closes by a commitment, breaches included. A row is `{id, scid, capacity, node_one, node_two}`, the ends `{id, alias, color}` as in the channel lists above; a closed row adds `kind` (`cooperative`, `force`, `penalty` for a breach, `other`). A block we hold no channel for, and a hash no block has, answer the empty lists: about 95 bytes, cached like the routes above. Four indexed reads (`0020`), whatever the block: 0.4 to 1.8 ms of server time on mainnet, 10.8 KB for block 530,205's 40 opens and 15.8 KB for block 975,584's 49 closes and 2 opens, uncompressed.
 
 ```json
 GET /app/lightning/block/000000000000000000016641ddffd204018c9351cb2678c88e769af064a5a20b
@@ -1108,7 +1122,7 @@ GET /app/lightning/block/000000000000000000016641ddffd204018c9351cb2678c88e769af
 - `state` keeps one operator state: `active` both ends on, `here` only this node's end off, `peer` only the peer's end off, `inactive` both off. An end is off when its policy is disabled or there is none.
 - `fee` keeps one bar of the node's fee histogram, or a run of them: `out:` this node's rate (the histogram's `outgoing`), `in:` the peer's (`incoming`), then the bucket's lower bound, the first and last bucket of a run (`out:10-40` keeps 10 to 49 ppm, a row of the node page's histogram), or `none` for no policy that way.
 
-`total` counts what every filter keeps; `states` counts the channels in each state that every filter but `state` keeps, for the filter's own buttons. A row is `{id, scid, capacity, state, op_state, peer: {id, alias, capacity, channels}, with_peer, fee_rate, own_policy, peer_policy, last_update, funded, closed}`: `op_state` the state above; the peer's own capacity and open channels; `with_peer`, this node's open channels with that peer; `fee_rate`, `own_policy` and `peer_policy` as the channel route serves them (`null` where none); `last_update`, the newer policy's time; `funded`, the funding block's time, `null` until stored; `closed`, `null`.
+`total` counts what every filter keeps; `states` counts the channels in each state that every filter but `state` keeps, for the filter's own buttons. A row is `{id, scid, capacity, state, op_state, peer: {id, alias, color, capacity, channels}, with_peer, fee_rate, own_policy, peer_policy, last_update, funded, closed}`: `op_state` the state above; the peer's own capacity and open channels; `with_peer`, this node's open channels with that peer; `fee_rate`, `own_policy` and `peer_policy` as the channel route serves them (`null` where none); `last_update`, the newer policy's time; `funded`, the funding block's time, `null` until stored; `closed`, `null`.
 
 **Closed channels** sort by `closed`, the closing height; `capacity`; `fee`, the closing fee (unknown last both ways); or `lived`, from funding to closing block time; `desc` without `dir`, and ties newest close, then newest funding, first. `kind` keeps one kind, `penalty` taking in force closes later found to be breaches, as the node's counts do; `peer` one peer; `q` a channel id in either form, a peer key prefix, or the alias of a peer still in the graph (one that has left it is found by its key only). A row is `{id, scid, capacity, state, peer, fee_rate: null, funded, closed, continued_as}`, `continued_as` the id of the channel its close funded (as on [the channel route](#applightning)) or `null`, the peer's `capacity` and `channels` `null` when it has no open channel.
 
@@ -1145,7 +1159,7 @@ GET /app/lightning/nodes/03864ef0…3f8f/closes
 - **`from`** is when the record runs from: with every close read, the history's start (the first statistics snapshot) or the oldest stored close if older; `null` before either exists. `weeks` start on a Monday, 00:00 UTC, oldest first, every week from `from`'s to now present, at most the newest 520: past that, the first week listed also counts every older close, so it is not one week's.
 - **`shares`** are each kind's percent of `closed` to one decimal, `null` below `minimum` closes (20), for the node, each peer and the network alike: a share of a handful of closes is not a rate.
 - **`fees`** sum the closing transactions' fees, sats, over the `known` closes whose fee the node gave. Who paid them the chain does not say.
-- **`peers`** are the other ends of its closed channels: `count` how many, `forced` those whose channels with it ended in a force close or penalty, `list` up to 50 of these, most force closes and penalties first, then most closes, then by key, `more` how many more there are. A peer's `open` is the node's channels with it open now, `held` whether the graph holds it (it has a page), and its `alias` is `null` when the graph holds none.
+- **`peers`** are the other ends of its closed channels: `count` how many, `forced` those whose channels with it ended in a force close or penalty, `list` up to 50 of these, most force closes and penalties first, then most closes, then by key, `more` how many more there are. A peer's `open` is the node's channels with it open now, `held` whether the graph holds it (it has a page), and its `alias` and `color` are `null` when the graph holds none.
 - **`network`** is every stored close as the overview last worked them out (`time`), every ten minutes, from when the history starts; `null` until the first computation after a start. It is not of the same moment as the node's part: a close or sweep since `time` is in the node's figures and not in the network's, and a node's week after `time` has no network week.
 
 **Cost, bounded.** One read of at most 10,001 entries of each of the node's two closed-row indexes, newest close first (`0022`), whatever the node's history, a pass over at most 10,000 rows, and the node's open channels in the index. On mainnet's store of 2026-11-20 (37,822 rows, 1,802 closed) the read for the node with the most closes (403) takes 0.55 ms median, the whole answer 0.2 to 0.8 ms over loopback. On a synthetic store, one request for a node of 50,000 closes across 5,000 peers takes 14 ms and 4.9 MB more peak memory, and for one of 200,000 the same, 14 ms and 5.3 MB, where reading every row took 40 ms and 21 MB, and 157 ms and 77 MB ([`LIGHTNING.md`](LIGHTNING.md#a-nodes-close-record)). `Cache-Control: public, max-age=10`.
@@ -1187,9 +1201,9 @@ A channel's history is one range of at most 100 rows. A node's changes take its 
 
 `before` holds `24h`, `1w` and `1m` (30 days), each `{time, channels, nodes, capacity, med_fee_rate, med_base_fee_msat}` from the first statistics row stored at or after that long ago, and `null` when none lies within a tenth of the period after it (2.4 hours, 16.8 hours, 3 days): the change over a period is `statistics` less it. Three key lookups per request. One series could give the same value, but the week's is 1,008 points.
 
-A **feed event** is `{event, time, id, scid, capacity, node_one, node_two}` with, for `opened` and `closed`, `height`, the funding or closing block; for `closed`, `kind` (`cooperative`, `force`, `penalty` or `other`); for `fee`, `by` (`node_one` or `node_two`: whose policy changed) and `before` and `after` as in the fee history. `time` is the block's or the channel update's own, never later than when the server found it. `node_one` and `node_two` are `{id, alias}`, the alias `null` when the graph holds none.
+A **feed event** is `{event, time, id, scid, capacity, node_one, node_two}` with, for `opened` and `closed`, `height`, the funding or closing block; for `closed`, `kind` (`cooperative`, `force`, `penalty` or `other`); for `fee`, `by` (`node_one` or `node_two`: whose policy changed) and `before` and `after` as in the fee history. `time` is the block's or the channel update's own, never later than when the server found it. `node_one` and `node_two` are `{id, alias, color}`, the alias and colour `null` when the graph holds none.
 
-A **mover** is `{id, alias, capacity_change, channels_change, capacity, channels}`: the change over the period (signed) and what the node holds now by the index (0 for a node gone from the graph, its alias `null`). `new` and `left` rows add `time`, the node's first funding time or its last close's time. The lists are `capacity_up` and `capacity_down` (largest change first), `channels_up` and `channels_down`, `new` (newest first) and `left` (newest close first), each at most 10.
+A **mover** is `{id, alias, color, capacity_change, channels_change, capacity, channels}`: the change over the period (signed) and what the node holds now by the index (0 for a node gone from the graph, its alias and colour `null`). `new` and `left` rows add `time`, the node's first funding time or its last close's time. The lists are `capacity_up` and `capacity_down` (largest change first), `channels_up` and `channels_down`, `new` (newest first) and `left` (newest close first), each at most 10.
 
 ```json
 GET /app/lightning/feed
@@ -1224,9 +1238,10 @@ GET /app/lightning/closes?days=30
 | `/feed`, 60 events | 24 KB | 0.015, 0.03, 0.10 |
 | `/movers`, any period | 11 KB | 0.010, 0.02, 0.06 |
 | `/closes?days=90` (`30`: 2.6 KB) | 7.4 KB | 0.032, 0.06, 0.19 |
+| `/flows`, any period (not yet measured on mainnet; an encoded body, as the movers) | about 2 KB | |
 | `/overview`, with `before` | 14 KB | 0.36, 0.46, 1.18 |
 
-The feed, movers and closes answer from memory: the feed and movers bodies are encoded when they change, a closes answer is summed from 90 kept days per request.
+The feed, movers, flows and closes answer from memory: the feed, movers and flows bodies are encoded when they change, a closes answer is summed from 90 kept days per request.
 
 ##### `/api/v1/lightning/…`
 
@@ -1275,6 +1290,69 @@ Values and their differences from the reference:
 
 Single requests reached 3 to 11 ms while other builds loaded the machine; the least is the code's own cost. Two changes brought it there. The index keeps both nodes' places for every channel, so a list reads each channel's peer and funding time directly: looking each up by binary search had cost ACINQ's lists 1 to 4.5 ms. And a node's closes are read through `0017`'s partial indexes on closed rows, one per end, instead of through the node indexes, which read every open row too (1.4 to 2 ms for ACINQ, now 0.4). The index with funding times, places and ends builds in 25 to 28 ms, as before.
 
+## Bitcoin nodes
+
+`GET /app/nodes?page=1` reads the latest observations on the selected network. The [operator enables it](CONFIG.md#bitcoin-nodes) separately for each network. It measures connections to that one node. Multiple connections can belong to one machine, and a connected peer need not accept incoming connections.
+
+Once a minute, after the [chain check](STORE.md#chain), the server asks the configured node for `getpeerinfo`. It counts sessions with a nonzero protocol version. It discards a reply over 1,024 sessions in full. On a failed read or [history write](STORE.md#tables) it keeps the previous snapshot with its original time. The server prepares all pages together in memory. A visitor never causes a node call, a connection to a peer or a store read.
+
+The peer directory, address book, geography and [public network](#public-network) reports keep plain JSON and prepare a zlib-compressed copy in the background for responses of at least 1 KiB when it saves space. A browser that explicitly lists `deflate` without a quality weight in `Accept-Encoding` can receive `Content-Encoding: deflate`. Both forms send `Vary: Accept-Encoding` and `Cache-Control: no-store`. On restart, the address book and geography reports serve plain JSON as soon as it is ready, while their compressed copies are still being prepared.
+
+- `summary` includes `time` (Unix seconds), `total`, the number using `v2` transport, counts by `clients`, `versions` (six largest groups and a remainder) and `networks`, and six `ages` counts split at 5, 30, 120, 720 and 1,440 whole minutes. A boundary starts the next group. The `history` array gives `time`, `inbound` and `outbound`, oldest first.
+- `peers` lists up to 25 connections, oldest first, each with `client`, `release` (a short numeric version or null), `network`, `transport`, `inbound` and rounded-down `minutes`. The software is self-reported. Only known names and numeric versions leave the server. It omits addresses, identifiers and free text.
+- `page` and `pages` start at one, including an empty directory. Omit the query for the first page. An invalid page returns `400`. A page past the end returns the last page, since connections can change between requests. The route returns `404` when off and `503` before the first successful observation.
+
+### Network observations
+
+When daily history is enabled, `summary.observation` contains `first` (Unix time of the first valid reading in this window), `hours` (24 counts of sampled minutes by UTC hour), `ipv4`, `ipv6`, `clients`, `recovery`, `days` and `partial_days`. The current window runs from `first` through `summary.time`. Each outbound IPv4 or IPv6 address and port counts once, using its last reported client. Private IPs qualify. Inbound connections, anonymous networks and unnegotiated sessions do not. Brief connections between readings can be missed. These figures describe one observer and cannot establish public reachability or network size.
+
+Each read checks the configured chain and requires `initialblockdownload` to be false. A late read (ten seconds or a minute boundary), a malformed endpoint or exceeding 65,536 distinct endpoints invalidates that sample. A restart clears the count unless [restart recovery](CONFIG.md#bitcoin-nodes) is configured and a matching checkpoint exists. Reading again in an already sampled minute refreshes the directory without adding another minute. Minutes missed during downtime remain gaps. A change in the store's chain check resets the window. The `recovery` flag indicates whether the server checkpoints the current window. It does not tell you whether a restart occurred.
+
+Both [daily history](STORE.md#tables) arrays cover the previous 91 UTC dates, oldest first. They exclude today. Each row has `start` (midnight UTC in Unix seconds), `ipv4` and `ipv6`.
+
+- `days` contains only complete days with all 1,440 minutes sampled. Comparisons use the exact earlier complete UTC date and omit percentage change from a zero baseline.
+- `partial_days` adds `minutes` (1–1,439) for incomplete days. These are observed counts without extrapolation. If a reset splits a day, the window with the most sampled minutes wins. The latest partial commit breaks a tie. Independent windows can overlap, so their counts are never added.
+
+A sampled day can have zero endpoints. A day without a saved reading appears in neither array.
+
+### Public network
+
+`GET /app/nodes/public` reports the rounds of the [network observer](OBSERVER.md#in-the-server): how many Bitcoin nodes of this network anyone could connect to, counted by connecting to each address the network advertises. The [operator enables it](CONFIG.md#network-observer) with `{NET}_CRAWL_ENABLED`, apart from the routes above. It takes no query.
+
+- `interval` is the seconds from one round's start to the next: 21,600.
+- `latest` is the newest round in full. `started` is its start in Unix seconds and `seconds` how long it ran. `complete` is false when its time ran out before every endpoint was tried: its counts are then a floor. `truncated` is true when it heard of more endpoints than a round keeps. `reached` counts the endpoints that completed the handshake, over all address families, and `v2` those of them spoken to over the encrypted transport.
+- `latest.families` has `ipv4`, `ipv6` and `onion`. Each gives `measured`, `known`, `tried`, `reached`, `unfinished` and `failed`, the failures by cause, as [`OBSERVER.md`](OBSERVER.md#what-is-counted) defines them. A family with `measured` false was not dialled: its `known` is real and its other counts are zero because nobody tried, not because nothing answered.
+- `latest.versions` has two count maps of the reached endpoints, `software` and `protocol`, with the [peer directory](#bitcoin-nodes)'s client names and validated numeric releases, and the protocol version as a decimal. They list the 24 and the 8 largest groups; `Remaining versions` sums the rest. Both are the peers' own claims.
+- `latest.geography` says where the reached IPv4 and IPv6 endpoints are, or is `null` for a round kept before it was recorded. `edition` names the bundled DB-IP databases, and `reached` has the fields of `reached` in the [geography report](#geography-reports): `countries` (count by ISO code), `unknown_country`, `networks` (the 32 largest, each `asn`, `organization` and `count`), `other_networks` and `unknown_network`. The counts of a kind add up to the IPv4 and IPv6 endpoints reached. Tor endpoints are not located: `latest.families.onion.reached` counts them.
+- `rounds` lists up to 120 rounds, oldest first, the newest included: `started`, `seconds`, `complete`, `reached`, `v2`, and `ipv4`, `ipv6` and `onion`, the endpoints reached in each family. A family the round did not dial is `null`, never zero. A six-hour slot with no entry had no round kept.
+- A count is of reachable endpoints, an address and a port. It is not the number of nodes, machines or operators: nodes that accept no connections are not seen, and one machine on two families is two.
+- The report is prepared once when a round is kept, and once at startup from the rounds already kept. Requests read memory only. A failed store read leaves the previous report and is tried again, after 30 seconds and then doubling up to 15 minutes, without holding a round up. The route returns `404` when the observer is off and `503` while no report is available: before a round has been kept, or while the rounds kept cannot be read.
+
+### Address book reports
+
+`GET /app/nodes/address-book?period=24h` reports what this node knew at each observation. It uses the [address book worker](CONFIG.md#address-book-observatory). A known endpoint may be stale, private or unreachable. These figures cannot establish the number of nodes on the network.
+
+- `period` accepts `24h` (default), `7d` or `30d`. The period ends with the latest successful observation, including after a restart. `from` is the start of its first UTC quarter hour in Unix seconds. `interval` is 900 seconds and `expected` is the number of quarter hours in the period (96, 672 or 2,880).
+- `points` lists observed quarter hours oldest first. Each entry has `time` (actual sample time in Unix seconds), counts of distinct `ipv4` and `ipv6` address and port pairs, and `connected` (how many of those pairs also appeared among negotiated outbound connections). Missing intervals have no entry. A sample can contain zero endpoints. When preparing a report, the worker skips samples ahead of the server clock and checks again when they are due.
+- Each new point includes `coverage`. Earlier records lack this field. `reporting` of `observers` configured nodes supplied valid snapshots, including the primary. A smaller reporting count means partial coverage. `known` counts the union of their address books. `reached_v4` and `reached_v6` count distinct negotiated outbound IP endpoints across those observers, including connections absent from the books. `shared` counts endpoints reached by at least two observers. `matched` counts reached endpoints in the combined books. Each address and port counts once per snapshot, including private addresses. Unobserved endpoints have unknown reachability. A change of observers can change every total. The top-level counts on each point always describe the primary alone.
+- `versions` contains two independent count maps, `software` and `protocol`. Each sums to `coverage.reached_v4 + coverage.reached_v6`. A zero-endpoint sample has two empty maps. Earlier samples without these measurements omit `versions`.
+- Software labels use the [peer directory](#bitcoin-nodes) client names and validated numeric releases. A bare client name means the release was unavailable. Protocol labels are the decimal Bitcoin protocol version reported by the peer. Neither claim is independently verified. Disagreement about one endpoint within a snapshot counts once as `Mixed` in the affected map, regardless of observer order.
+- Each map lists its eight largest groups, breaking ties by label in ascending byte order. `Remaining versions` combines any smaller groups. A missing label means zero only when the map is present and has no remainder.
+- `day_ago` and `week_ago` give the observations in the same UTC quarter hour one and seven days before the latest point. Each can fall outside the selected period. A missing comparison is `null`.
+- The worker prepares all three responses together from committed counts. Requests read memory only. A failed update leaves the previous report and timestamps intact. Failed store reads retry independently of the node, starting after 30 seconds and doubling up to 15 minutes. The route returns `404` when publication is off, `400` for an invalid query and `503` when no report is available.
+
+### Geography reports
+
+`GET /app/nodes/geography?period=24h` reports country and autonomous system counts across the same observers as [address book coverage](#address-book-reports). It shares the publication switches, network prefix, accepted periods, error responses and in-memory serving path. The worker prepares both reports from one committed read. The address book response stays unchanged.
+
+- `as_of` is the time of the latest address book observation in Unix seconds. It anchors `from`, `interval` and `expected` even if that observation lacks geography.
+- `latest` is the newest geography snapshot in the selected period. `day_ago` and `week_ago` use the exact UTC quarter hour one and seven days before that snapshot, even outside the period. A missing snapshot is `null`. A period with only [records without geography](STORE.md#address_book_counts) returns 200 with all three snapshots null and an empty `points` array. A measurement with zero endpoints still has a snapshot.
+- Snapshots and points carry `time`, the DB-IP `edition`, `observers` configured and `reporting` at that time. They describe two independent sets of distinct address and port pairs. `known` covers the combined address books. `reached` covers negotiated outbound connections, including endpoints absent from those books.
+- For each set, a snapshot has a `countries` map from two-letter codes to counts and a `networks` list of up to 32 autonomous systems, largest first with ties by ascending AS number. Each has `asn`, `organization` (text or null) and `count`. `other_networks` counts endpoints in smaller identified systems. If it is positive, an unlisted system may still have endpoints. `unknown_country` and `unknown_network` count missing classifications independently.
+- `points` contains concentration counts in time order. A gap has no entry. For each set, `total` includes unknowns and `countries` counts distinct identified countries. `top_country` and `top_network` count endpoints in the largest identified group of each kind. `top_five_countries` and `top_five_networks` sum the five largest of each kind, or all if fewer. Divide by `total` for shares and leave them undefined at zero. Each point also gives both unknown counts.
+
+[IP Geolocation by DB-IP](https://db-ip.com/) estimates the location and network of each IP. An autonomous system may serve many organizations. These observations cannot identify a node owner, establish a hosting provider or measure the whole Bitcoin network. Changes in observers or database edition can affect trends. See the [data licence and attribution](../data/geoip/README.md).
+
 ## Decoding
 
 `POST /app/decode`, served once for the whole server (like `/app/config`, never under a network's prefix), says what a pasted payment string is and which network it names. The string is the body, as plain text: in no URL, so in no log line or proxy's access log (the request event names the route only, [`LOGGING.md`](LOGGING.md#rules)). It is trimmed; a `lightning:` (or `lightning://`) prefix and upper case are accepted, as QR codes carry them. Nothing is fetched for it: an LNURL or a Lightning address answers the URL a wallet would ask, and the server never asks it; the page asks it from the visitor's browser ([`FRONTEND.md`](FRONTEND.md#decoder)). The page is `/decode` ([`FRONTEND.md`](FRONTEND.md#routing)).
@@ -1322,7 +1400,7 @@ Never LDK's text, and never the input. Answers carry `Cache-Control: no-store`.
 - Call `/api/...` (mainnet) or `/<network>/api/...` with `fetch`. Same origin, so CORS does not apply.
 - Treat any non-2xx as `{"error": string}` JSON. The message is safe to show; the status says what to do: `404` not found, `400` bad input, `503` retry later (or, for address pages, the index is off).
 - Tip and mempool answers are at most a second old by design; poll no faster than that. For live data use the WebSocket when it exists.
-- Difficulty progress is `/api/v1/difficulty-adjustment` ([above](#difficulty-adjustment)). It changes once a block; its time fields can be counted down locally between fetches.
+- Difficulty progress is `/api/v1/difficulty-adjustment` ([above](#difficulty-adjustment)), and the period's block times `/app/difficulty/blocks` ([above](#the-periods-block-times)). Both change once a block; the answer's time fields can be counted down locally between fetches.
 - Fee recommendations come live from the `fees` WebSocket topic ([`WS.md`](WS.md#mempool-topics)), in the same unit as the other topics; `/api/v1/fees/precise` is the HTTP form.
 - Mining charts read `/api/v1/mining/…` ([above](#mining)) and must check `X-Data-From-Time` and `X-Data-Complete`: while the backfill runs, history starts later than asked.
 - The mempool chart reads `/app/mempool/history/:interval` ([`FRONTEND.md`](FRONTEND.md#mempool-history)); its body carries the same coverage.

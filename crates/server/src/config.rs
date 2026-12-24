@@ -15,15 +15,20 @@ pub enum Network {
     Testnet4,
     /// BIP 95. rust-bitcoin and LDK have no such network: it takes testnet4's address forms.
     Testnet5,
+    /// SHRINCSnet (<https://shrincsnet.com/>), a custom signet for post-quantum proposals. It
+    /// shares the default signet's chain name, genesis block and address forms; its block-signing
+    /// challenge ([`Network::signet_challenge`]) and its 150 s blocks tell it apart.
+    Shrincsnet,
     Regtest,
 }
 
 impl Network {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Mainnet,
         Self::Signet,
         Self::Testnet4,
         Self::Testnet5,
+        Self::Shrincsnet,
         Self::Regtest,
     ];
 
@@ -33,7 +38,20 @@ impl Network {
             Self::Signet => "signet",
             Self::Testnet4 => "testnet4",
             Self::Testnet5 => "testnet5",
+            Self::Shrincsnet => "shrincsnet",
             Self::Regtest => "regtest",
+        }
+    }
+
+    /// The network as the observer crawls it; `None` where there is no public network to count.
+    pub(crate) fn chain(self) -> Option<observer::Chain> {
+        match self {
+            Self::Mainnet => Some(observer::Chain::MAINNET),
+            Self::Signet => Some(observer::Chain::SIGNET),
+            Self::Testnet4 => Some(observer::Chain::TESTNET4),
+            Self::Testnet5 => Some(observer::Chain::TESTNET5),
+            // One public node: nothing a round could count.
+            Self::Shrincsnet | Self::Regtest => None,
         }
     }
 
@@ -41,10 +59,24 @@ impl Network {
     pub fn rpc_chain(self) -> &'static str {
         match self {
             Self::Mainnet => "main",
-            Self::Signet => "signet",
+            // A custom signet's node says `signet` too.
+            Self::Signet | Self::Shrincsnet => "signet",
             Self::Testnet4 => "testnet4",
             Self::Testnet5 => "testnet5",
             Self::Regtest => "regtest",
+        }
+    }
+
+    /// The block-signing challenge a node of this network must report beside its chain
+    /// (`getblockchaininfo`'s `signet_challenge`), in lower-case hex. `None` where the chain
+    /// name alone names the network: the default signet takes any signet, as it always has.
+    pub fn signet_challenge(self) -> Option<&'static str> {
+        match self {
+            // The chain started on 2026-12-23. The one before it had another challenge.
+            Self::Shrincsnet => {
+                Some("512103ccf12d97810579693a7dc0b44666bd89cb6b04a7f08a01cf10bceb2388d94c9a51ae")
+            }
+            Self::Mainnet | Self::Signet | Self::Testnet4 | Self::Testnet5 | Self::Regtest => None,
         }
     }
 
@@ -55,6 +87,7 @@ impl Network {
             Self::Signet => "/signet",
             Self::Testnet4 => "/testnet4",
             Self::Testnet5 => "/testnet5",
+            Self::Shrincsnet => "/shrincsnet",
             Self::Regtest => "/regtest",
         }
     }
@@ -65,6 +98,7 @@ impl Network {
             Self::Signet => "SIGNET",
             Self::Testnet4 => "TESTNET4",
             Self::Testnet5 => "TESTNET5",
+            Self::Shrincsnet => "SHRINCSNET",
             Self::Regtest => "REGTEST",
         }
     }
@@ -75,7 +109,9 @@ impl Network {
             Self::Mainnet => Some(ln::Network::Bitcoin),
             Self::Signet => Some(ln::Network::Signet),
             Self::Testnet4 => Some(ln::Network::Testnet4),
-            Self::Testnet5 => None,
+            // SHRINCSnet shares the default signet's genesis block, so LDK's signet would sync
+            // that network's channels, none of them on this chain.
+            Self::Testnet5 | Self::Shrincsnet => None,
             Self::Regtest => Some(ln::Network::Regtest),
         }
     }
@@ -83,7 +119,7 @@ impl Network {
 
 /// A value that must never reach a log line, error or response. `Debug` prints a placeholder and
 /// there is no `Display`, so the only way to read it is to call [`Secret::expose`] on purpose.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Secret(String);
 
 impl Secret {
@@ -108,7 +144,8 @@ pub enum EsploraEndpoint {
 }
 
 /// JSON-RPC endpoint with HTTP Basic credentials.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RpcEndpoint {
     pub host: String,
     pub port: u16,
@@ -127,12 +164,34 @@ pub struct NetworkConfig {
     /// Whether the mempool tracker and projected blocks run (`{NET}_MEMPOOL_ENABLED`). They poll
     /// the node about once a second.
     pub mempool: bool,
+    /// Publish anonymous observations of this node's peer sessions.
+    pub nodes: bool,
+    /// Count distinct outbound IP endpoints within each UTC day.
+    pub node_history: bool,
+    /// A separate, persistent private directory opts into daily sampling checkpoints.
+    pub node_history_key_dir: Option<PathBuf>,
+    /// Record aggregate address book counts and publish them if nodes is enabled.
+    pub observatory: bool,
+    /// Additional operator-owned RPC listeners for this chain's coverage measurements.
+    pub observers: Vec<RpcEndpoint>,
+    /// Count the network's reachable nodes by connecting to them (`{NET}_CRAWL_ENABLED`).
+    pub crawl: bool,
+    /// The Tor client(s) a round reaches Tor services through, each as `host:port` of its SOCKS
+    /// port (`CRAWL_TOR_PROXY`, shared across every network). Empty, Tor services are known and
+    /// not tried.
+    pub crawl_tor: Vec<String>,
     /// The Lightning gossip peer, when `{NET}_LIGHTNING_ENABLED` is `true`.
     pub lightning: Option<LightningConfig>,
     /// The Bark server VTXOs are looked up on (`{NET}_BARK_URL`, docs/ARK.md); unset is off.
     pub bark: Option<bark::Endpoint>,
     /// The Arkade server whose indexer the VTXO page asks, when `{NET}_ARKADE_URL` is set.
     pub arkade: Option<arkade::Endpoint>,
+}
+
+impl NetworkConfig {
+    pub(crate) fn publishes_book(&self) -> bool {
+        self.nodes && self.observatory
+    }
 }
 
 /// The network's Lightning gossip peer (docs/LIGHTNING.md). Its files live in
@@ -486,17 +545,65 @@ impl Config {
             },
         };
 
+        // One or more Tor clients for every network's rounds, checked even where no network is set.
+        let crawl_tor = match var("CRAWL_TOR_PROXY") {
+            None => Vec::new(),
+            Some(list) => parse_crawl_tor_proxies(&list)?,
+        };
+
         let mut networks = Vec::new();
         for network in Network::ALL {
-            if let Some(n) = network_config(network, &var)? {
+            if let Some(mut n) = network_config(network, &var)? {
+                n.crawl_tor.clone_from(&crawl_tor);
                 if n.lightning.is_some() && data_dir.is_none() {
                     return Err(format!(
                         "{}_LIGHTNING_ENABLED needs DATA_DIR: the peer keeps its graph and history there",
                         network.env_prefix()
                     ));
                 }
+                if n.nodes && data_dir.is_none() {
+                    return Err(format!(
+                        "{}_NODES_ENABLED needs DATA_DIR",
+                        network.env_prefix()
+                    ));
+                }
+                if n.observatory && data_dir.is_none() {
+                    return Err(format!(
+                        "{}_OBSERVATORY_ENABLED needs DATA_DIR",
+                        network.env_prefix()
+                    ));
+                }
+                if n.crawl && data_dir.is_none() {
+                    return Err(format!(
+                        "{}_CRAWL_ENABLED needs DATA_DIR",
+                        network.env_prefix()
+                    ));
+                }
+                if n.crawl && network.chain().is_none() {
+                    return Err(format!(
+                        "{}_CRAWL_ENABLED is for a public network of many nodes, and {} is not one",
+                        network.env_prefix(),
+                        network.name()
+                    ));
+                }
+                if let Some(dir) = &n.node_history_key_dir
+                    && !private_directory(dir, data_dir.iter().chain(web_dir.iter()))
+                {
+                    return Err(format!(
+                        "{}_NODES_HISTORY_KEY_DIR needs a private absolute directory outside DATA_DIR and WEB_DIR",
+                        network.env_prefix()
+                    ));
+                }
                 networks.push(n);
             }
+        }
+        if networks.iter().any(|n| n.node_history_key_dir.is_some())
+            && let Some(web) = &web_dir
+        {
+            check_web_tree(web).map_err(|_| {
+                "With sampling recovery, WEB_DIR must be readable and all links must resolve inside it"
+                    .to_owned()
+            })?;
         }
 
         let d = Limits::default();
@@ -865,6 +972,51 @@ where
     }
 }
 
+// Static files are served as the key owner. Check the immutable build once before listening.
+fn check_web_tree(dir: &std::path::Path) -> std::io::Result<()> {
+    let root = dir.canonicalize()?;
+    let mut pending = vec![root.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_symlink() && !entry.path().canonicalize()?.starts_with(&root) {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn private_directory<'a>(dir: &std::path::Path, roots: impl Iterator<Item = &'a PathBuf>) -> bool {
+    if !dir.is_absolute() {
+        return false;
+    }
+    let Ok(path) = dir.canonicalize() else {
+        return false;
+    };
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
+        return false;
+    }
+    meta.is_dir()
+        && roots
+            .filter_map(|root| root.canonicalize().ok())
+            // A symlink inside the web root also exposes a key stored outside it.
+            .all(|root| {
+                !path.starts_with(&root)
+                    && !dir
+                        .ancestors()
+                        .skip(1)
+                        .any(|parent| parent.canonicalize().is_ok_and(|p| p.starts_with(&root)))
+            })
+}
+
 /// `Ok(None)` when none of the network's variables are set; an error when only some are.
 fn network_config(
     network: Network,
@@ -887,7 +1039,17 @@ fn network_config(
         .filter(|(_, v)| v.is_none())
         .map(|(n, _)| n.as_str())
         .collect();
+    let extra = var(&format!("{p}_OBSERVERS"));
+    let node_history_key_dir = var(&format!("{p}_NODES_HISTORY_KEY_DIR")).map(PathBuf::from);
     if missing.len() == names.len() {
+        if node_history_key_dir.is_some() {
+            return Err(format!(
+                "{p}_NODES_HISTORY_KEY_DIR needs a configured network"
+            ));
+        }
+        if extra.is_some() {
+            return Err(format!("{p}_OBSERVERS needs a configured network"));
+        }
         if var(&format!("{p}_BARK_URL")).is_some() {
             return Err(format!(
                 "{p}_BARK_URL is set but {} is not configured",
@@ -935,6 +1097,70 @@ fn network_config(
         Some("false") => false,
         Some(_) => return Err(format!("{p}_MEMPOOL_ENABLED must be true or false")),
     };
+    let nodes = match var(&format!("{p}_NODES_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(format!("{p}_NODES_ENABLED must be true or false")),
+    };
+    let node_history = match var(&format!("{p}_NODES_HISTORY_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") if nodes => true,
+        Some("true") => return Err(format!("{p}_NODES_HISTORY_ENABLED needs {p}_NODES_ENABLED")),
+        Some(_) => return Err(format!("{p}_NODES_HISTORY_ENABLED must be true or false")),
+    };
+    if node_history_key_dir.is_some() && !node_history {
+        return Err(format!(
+            "{p}_NODES_HISTORY_KEY_DIR needs {p}_NODES_HISTORY_ENABLED"
+        ));
+    }
+    let observatory = match var(&format!("{p}_OBSERVATORY_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(format!("{p}_OBSERVATORY_ENABLED must be true or false")),
+    };
+    let crawl = match var(&format!("{p}_CRAWL_ENABLED")).as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(format!("{p}_CRAWL_ENABLED must be true or false")),
+    };
+    let observers = if let Some(raw) = extra {
+        if !observatory {
+            return Err(format!("{p}_OBSERVERS needs {p}_OBSERVATORY_ENABLED"));
+        }
+        // Never include the JSON or a parser error containing credentials in startup logs.
+        let sources = serde_json::from_str::<Vec<RpcEndpoint>>(&raw)
+            .map_err(|_| format!("{p}_OBSERVERS must be a JSON array of RPC settings"))?;
+        if sources.len() > 7 {
+            return Err(format!(
+                "{p}_OBSERVERS accepts at most seven additional observers"
+            ));
+        }
+        let identity = |name: &str, port| {
+            let bare = name.trim_start_matches('[').trim_end_matches(']');
+            let key = bare.parse::<IpAddr>().map_or_else(
+                |_| name.to_ascii_lowercase(),
+                |ip| ip.to_canonical().to_string(),
+            );
+            (key, port)
+        };
+        let mut seen = std::collections::HashSet::from([identity(&host, port)]);
+        for rpc in &sources {
+            if !is_host(&rpc.host)
+                || rpc.port == 0
+                || rpc.user.is_empty()
+                || rpc.user.contains(':')
+                || rpc.password.expose().is_empty()
+                || !seen.insert(identity(&rpc.host, rpc.port))
+            {
+                return Err(format!(
+                    "{p}_OBSERVERS contains invalid or duplicate RPC settings"
+                ));
+            }
+        }
+        sources
+    } else {
+        Vec::new()
+    };
     let lightning = match var(&format!("{p}_LIGHTNING_ENABLED")).as_deref() {
         None | Some("false") => None,
         Some("true") => Some(lightning_config(network, var)?),
@@ -960,6 +1186,14 @@ fn network_config(
         esplora,
         electrum,
         mempool,
+        nodes,
+        node_history,
+        node_history_key_dir,
+        observatory,
+        observers,
+        crawl,
+        // One setting for every network, which the caller fills in.
+        crawl_tor: Vec::new(),
         lightning,
         bark,
         arkade,
@@ -972,10 +1206,16 @@ fn lightning_config(
 ) -> Result<LightningConfig, String> {
     let p = network.env_prefix();
     let Some(chain) = network.ln() else {
-        return Err(format!(
-            "{p}_LIGHTNING_ENABLED cannot be true: LDK, the Lightning library, does not know {}",
-            network.name()
-        ));
+        let why = if network == Network::Shrincsnet {
+            "shrincsnet's first block is signet's, so its Lightning gossip would be signet's"
+                .to_owned()
+        } else {
+            format!(
+                "LDK, the Lightning library, does not know {}",
+                network.name()
+            )
+        };
+        return Err(format!("{p}_LIGHTNING_ENABLED cannot be true: {why}"));
     };
     let d = ln::Config::new(chain, PathBuf::new());
     let peers = match var(&format!("{p}_LIGHTNING_PEERS")) {
@@ -1023,6 +1263,35 @@ fn is_host(s: &str) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         });
     s.parse::<IpAddr>().is_ok() || dns_name
+}
+
+/// Maximum Tor clients named in `CRAWL_TOR_PROXY`: each gets its own fixed slot budget.
+pub const MAX_CRAWL_TOR_PROXIES: usize = 8;
+
+fn parse_crawl_tor_proxies(raw: &str) -> Result<Vec<String>, String> {
+    let err = || {
+        "CRAWL_TOR_PROXY must be host:port (or a comma-separated list of up to 8 distinct entries)"
+            .to_owned()
+    };
+    let mut proxies = Vec::new();
+    // By host and port as read, so the same client spelled another way is still the same.
+    let mut named: Vec<(String, u16)> = Vec::new();
+    for item in raw.split(',') {
+        let entry = item.trim();
+        let Some((host, Some(port))) = host_port(entry) else {
+            return Err(err());
+        };
+        let name = (host.to_ascii_lowercase(), port);
+        if named.contains(&name) {
+            return Err(err());
+        }
+        named.push(name);
+        proxies.push(entry.to_owned());
+    }
+    if proxies.is_empty() || proxies.len() > MAX_CRAWL_TOR_PROXIES {
+        return Err(err());
+    }
+    Ok(proxies)
 }
 
 /// Splits `host[:port]`. An IPv6 host must be bracketed here, or its colons would read as a port.
@@ -1188,6 +1457,216 @@ mod tests {
     }
 
     #[test]
+    fn observatory_collects_without_publishing_peers() {
+        let mut v = signet();
+        assert!(!parse(&v).unwrap().networks[0].observatory);
+        v.push(("SIGNET_OBSERVATORY_ENABLED", "yes"));
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("SIGNET_OBSERVATORY_ENABLED")
+        );
+        v.pop();
+        v.push(("SIGNET_OBSERVATORY_ENABLED", "true"));
+        assert!(parse(&v).unwrap_err().contains("DATA_DIR"));
+        v.push(("DATA_DIR", "data"));
+        let n = &parse(&v).unwrap().networks[0];
+        assert!(n.observatory);
+        assert!(!n.nodes && !n.node_history);
+    }
+
+    #[test]
+    fn the_crawl_is_off_until_asked_for_and_only_where_there_is_a_network() {
+        let mut v = signet();
+        assert!(!parse(&v).unwrap().networks[0].crawl);
+        v.push(("SIGNET_CRAWL_ENABLED", "yes"));
+        assert!(parse(&v).unwrap_err().contains("SIGNET_CRAWL_ENABLED"));
+        v.pop();
+        v.push(("SIGNET_CRAWL_ENABLED", "true"));
+        assert!(parse(&v).unwrap_err().contains("DATA_DIR"));
+        v.push(("DATA_DIR", "data"));
+        let n = &parse(&v).unwrap().networks[0];
+        assert!(n.crawl);
+        assert!(!n.nodes && !n.observatory);
+
+        let renamed: Vec<_> = v
+            .iter()
+            .map(|(key, value)| (key.replace("SIGNET_", "REGTEST_"), *value))
+            .collect();
+        let regtest: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert!(
+            parse(&regtest)
+                .unwrap_err()
+                .contains("REGTEST_CRAWL_ENABLED is for a public network")
+        );
+        let renamed: Vec<_> = v
+            .iter()
+            .map(|(key, value)| (key.replace("SIGNET_", "TESTNET5_"), *value))
+            .collect();
+        let testnet5: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert!(parse(&testnet5).unwrap().networks[0].crawl);
+        // SHRINCSnet has one public node: nothing to count.
+        let renamed: Vec<_> = v
+            .iter()
+            .map(|(key, value)| (key.replace("SIGNET_", "SHRINCSNET_"), *value))
+            .collect();
+        let shrincsnet: Vec<_> = renamed.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let e = parse(&shrincsnet).unwrap_err();
+        assert!(
+            e.contains("SHRINCSNET_CRAWL_ENABLED is for a public network")
+                && e.contains("shrincsnet"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn the_tor_client_for_the_crawl_is_one_address_and_port() {
+        let mut v = signet();
+        assert!(parse(&v).unwrap().networks[0].crawl_tor.is_empty());
+        for proxy in ["tor:9050", "127.0.0.1:9050", "[::1]:9050"] {
+            v.push(("CRAWL_TOR_PROXY", proxy));
+            assert_eq!(parse(&v).unwrap().networks[0].crawl_tor, vec![proxy]);
+            v.pop();
+        }
+        v.push(("CRAWL_TOR_PROXY", "tor1:9050, tor2:9050, [::1]:9051"));
+        assert_eq!(
+            parse(&v).unwrap().networks[0].crawl_tor,
+            vec!["tor1:9050", "tor2:9050", "[::1]:9051"]
+        );
+        v.pop();
+        for bad in [
+            "tor",
+            "tor:",
+            "tor:0",
+            "tor:99999",
+            "socks5://tor:9050",
+            "tor:9050/x",
+            "tor1:9050,",
+            "tor1:9050,tor1:9050",
+            "tor1:9050,TOR1:9050",
+            "tor1:9050,tor1:09050",
+            "t1:9050,t2:9050,t3:9050,t4:9050,t5:9050,t6:9050,t7:9050,t8:9050,t9:9050",
+        ] {
+            v.push(("CRAWL_TOR_PROXY", bad));
+            let error = parse(&v).unwrap_err();
+            assert!(
+                error.contains("CRAWL_TOR_PROXY must be host:port"),
+                "{bad}: {error}"
+            );
+            v.pop();
+        }
+        // It is one setting for the server, so it is checked with no network set too.
+        let error = parse(&[("CRAWL_TOR_PROXY", "tor")]).unwrap_err();
+        assert!(error.contains("CRAWL_TOR_PROXY must be host:port"));
+    }
+
+    #[test]
+    fn observers_are_bounded_distinct_and_keep_credentials_out_of_errors() {
+        let mut vars = signet();
+        let port = parse(&vars).unwrap().networks[0].rpc.port;
+        let source = serde_json::json!({"host":"extra.example","port":port,"user":"rpc","password":"private-value"});
+        let value = serde_json::json!([source]).to_string();
+        vars.push(("SIGNET_OBSERVERS", &value));
+        assert!(parse(&vars).is_err());
+        vars.extend([("DATA_DIR", "data"), ("SIGNET_OBSERVATORY_ENABLED", "true")]);
+        let config = parse(&vars).unwrap();
+        assert_eq!(config.networks[0].observers.len(), 1);
+        assert!(!format!("{config:?}").contains("private-value"));
+        for invalid in [
+            value.replace("extra.example", "NODE.example"),
+            value.replace("extra.example", "user@host"),
+            value.replace("password", "private-value"),
+            serde_json::json!([source, source]).to_string(),
+            serde_json::to_string(&vec![source; 8]).unwrap(),
+        ] {
+            let mut bad = vars.clone();
+            bad.retain(|(k, _)| *k != "SIGNET_OBSERVERS");
+            bad.push(("SIGNET_OBSERVERS", &invalid));
+            let error = parse(&bad).unwrap_err();
+            assert!(error.contains("SIGNET_OBSERVERS") && !error.contains("private-value"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restart_keys_require_a_private_directory_outside_web_and_store() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = &root.0;
+        let key = dir.join("keys");
+        std::fs::DirBuilder::new().mode(0o700).create(&key).unwrap();
+        let web = dir.join("web");
+        std::fs::create_dir(&web).unwrap();
+        let alias = web.join("alias");
+        symlink(&key, &alias).unwrap();
+        let mut v = signet();
+        v.extend([
+            ("DATA_DIR", "data"),
+            ("WEB_DIR", ""),
+            ("SIGNET_NODES_ENABLED", "true"),
+            ("SIGNET_NODES_HISTORY_KEY_DIR", alias.to_str().unwrap()),
+        ]);
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("needs SIGNET_NODES_HISTORY_ENABLED")
+        );
+        v.push(("SIGNET_NODES_HISTORY_ENABLED", "true"));
+        assert!(parse(&v).is_ok());
+        for (root, path) in [("DATA_DIR", dir), ("WEB_DIR", dir), ("WEB_DIR", &web)] {
+            v.push((root, path.to_str().unwrap()));
+            assert!(
+                parse(&v)
+                    .unwrap_err()
+                    .contains("SIGNET_NODES_HISTORY_KEY_DIR")
+            );
+            v.pop();
+        }
+        v.push(("WEB_DIR", web.to_str().unwrap()));
+        v.push(("SIGNET_NODES_HISTORY_KEY_DIR", key.to_str().unwrap()));
+        assert!(parse(&v).unwrap_err().contains("WEB_DIR"));
+        std::fs::remove_file(&alias).unwrap();
+        let assets = web.join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let link = assets.join("nested");
+        symlink(key.join("signet.sampling-key"), &link).unwrap();
+        assert!(parse(&v).unwrap_err().contains("WEB_DIR"));
+        std::fs::remove_file(&link).unwrap();
+        std::fs::write(web.join("index.html"), "test").unwrap();
+        symlink(web.join("index.html"), &link).unwrap();
+        assert!(parse(&v).is_ok());
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("SIGNET_NODES_HISTORY_KEY_DIR")
+        );
+    }
+
+    #[test]
+    fn peer_observation_requires_opt_in_and_history_storage() {
+        let mut v = signet();
+        assert!(!parse(&v).unwrap().networks[0].nodes);
+        v.push(("SIGNET_NODES_ENABLED", "yes"));
+        assert!(parse(&v).unwrap_err().contains("SIGNET_NODES_ENABLED"));
+        v.pop();
+        v.push(("SIGNET_NODES_ENABLED", "true"));
+        assert!(parse(&v).unwrap_err().contains("DATA_DIR"));
+        v.push(("DATA_DIR", "data"));
+        assert!(parse(&v).unwrap().networks[0].nodes);
+        assert!(!parse(&v).unwrap().networks[0].node_history);
+        v.push(("SIGNET_NODES_HISTORY_ENABLED", "true"));
+        assert!(parse(&v).unwrap().networks[0].node_history);
+        v.retain(|(key, _)| *key != "SIGNET_NODES_ENABLED");
+        assert!(
+            parse(&v)
+                .unwrap_err()
+                .contains("needs SIGNET_NODES_ENABLED")
+        );
+    }
+
+    #[test]
     fn arkade_is_off_unless_its_url_is_set() {
         assert!(parse(&signet()).unwrap().networks[0].arkade.is_none());
         let mut v = signet();
@@ -1289,6 +1768,27 @@ mod tests {
         let c = parse_owned(&renamed("TESTNET5", &[])).unwrap();
         assert_eq!(c.networks[0].network, Network::Testnet5);
         assert_eq!(c.networks[0].network.path_prefix(), "/testnet5");
+        // SHRINCSnet shares the default signet's genesis block: LDK's signet would be that
+        // network's graph, so Lightning is refused there too.
+        let mut s = renamed("SHRINCSNET", &on);
+        s.push((
+            "SHRINCSNET_LIGHTNING_PEERS".into(),
+            format!("{peer}@203.0.113.1:9735"),
+        ));
+        let e = parse_owned(&s).unwrap_err();
+        assert!(
+            e.contains("SHRINCSNET_LIGHTNING_ENABLED cannot be true")
+                && e.contains("first block is signet's"),
+            "{e}"
+        );
+        let c = parse_owned(&renamed("SHRINCSNET", &[])).unwrap();
+        let network = c.networks[0].network;
+        assert_eq!(network, Network::Shrincsnet);
+        assert_eq!(network.path_prefix(), "/shrincsnet");
+        // Its node says `signet`; the challenge tells it from the default signet.
+        assert_eq!(network.rpc_chain(), Network::Signet.rpc_chain());
+        assert!(network.signet_challenge().is_some());
+        assert_eq!(Network::Signet.signet_challenge(), None);
     }
 
     #[test]

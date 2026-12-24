@@ -37,10 +37,6 @@ pub(crate) struct Early {
 impl Early {
     /// `Ok` to route the request, holding the client's request slot if it was admitted here;
     /// `Err` with the answer to a refusal.
-    #[expect(
-        clippy::result_large_err,
-        reason = "the error is the response, handed straight to hyper: boxing it would add an allocation to every refusal"
-    )]
     fn step(
         &self,
         req: &mut hyper::Request<Incoming>,

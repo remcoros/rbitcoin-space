@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "dev/load"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -18,6 +18,7 @@ faucet-protocol = { path = "crates/faucet-protocol" }
 ln = { path = "crates/ln" }
 logging = { path = "crates/logging" }
 node = { path = "crates/node" }
+observer = { path = "crates/observer" }
 
 # Link preview cards (crates/card): coverage from outlines, for text and shapes alike. Its std
 # feature only; no libm.
@@ -25,13 +26,15 @@ ab_glyph_rasterizer = "0.1.10"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "matched-path", "tokio"] }
 base64 = "0.22.1"
 bitcoin = { version = "0.32.102", default-features = false, features = ["std", "serde"] }
-bytes = "1.12.1"
+bytes = "1.12.2"
 form_urlencoded = "1.2.2"
 http-body-util = "0.1.5"
-hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper = { version = "1.13.0", features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
 # OAuth account age uses UTC calendar months without a system timezone or timezone database.
 jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+# Read bundled DB-IP Lite MMDBs. No mmap or unchecked UTF-8.
+maxminddb = { version = "0.34.0", default-features = false }
 # The cards' PNG compression: deflate only, without its SIMD checksum.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # LDK, for the gossip-only Lightning peer (docs/LIGHTNING.md). No default features: drops
@@ -44,7 +47,7 @@ ring = "0.17.14"
 subtle = "2.6.1"
 # Bundled: a pinned SQLite compiled in, so neither CI nor the distroless image needs libsqlite3.
 # hooks: the progress handler that enforces the read time limit. Adds no crates.
-rusqlite = { version = "0.42.0", default-features = false, features = ["bundled", "hooks"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
 # Outbound TLS, for the Bark and Arkade servers (docs/ARK.md). ring rather than aws-lc-rs: no C
 # toolchain or cmake, and a smaller build. TLS 1.3 only: no tls12 feature.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }

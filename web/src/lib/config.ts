@@ -10,6 +10,10 @@ export interface AppConfig {
   ark: Partial<Record<Network, string[]>>;
   /** The networks whose operator switched Lightning on; the Lightning tab shows on these alone. */
   lightning: Network[];
+  nodes: Network[];
+  observatory?: Network[];
+  /** The networks whose public nodes this server counts (`{NET}_CRAWL_ENABLED`). */
+  crawl?: Network[];
   /** Whether the server sends transactions (`BROADCAST_ENABLED`); the broadcast page needs it. */
   broadcast: boolean;
   /** The optional Testnet5 faucet, independent of transaction broadcast. */
@@ -37,6 +41,10 @@ export function parseConfig(body: unknown): AppConfig | null {
   const ark = parseArk("ark" in body ? body.ark : undefined);
   const lightning = "lightning" in body && Array.isArray(body.lightning) ? body.lightning : [];
   const known = (list: unknown[]) => list.filter((n) => isNetwork(n));
+  const nodes = "nodes" in body && Array.isArray(body.nodes) ? body.nodes : [];
+  const observatory =
+    "observatory" in body && Array.isArray(body.observatory) ? body.observatory : [];
+  const crawl = "crawl" in body && Array.isArray(body.crawl) ? body.crawl : [];
   const broadcast = "broadcast" in body && body.broadcast === true;
   const faucet = "faucet" in body && body.faucet === true;
   return {
@@ -44,6 +52,9 @@ export function parseConfig(body: unknown): AppConfig | null {
     version,
     ark,
     lightning: known(lightning),
+    nodes: known(nodes),
+    observatory: known(observatory),
+    crawl: known(crawl),
     broadcast,
     faucet,
   };

@@ -38,6 +38,7 @@ import {
   msatAsBtc,
   msatAsSats,
   NAME_IN_LIST,
+  nodeColour,
   type NodeRef,
   plus,
   ppm,
@@ -99,9 +100,10 @@ export function Gate(props: { children: JSX.Element }) {
       </Match>
       <Match when={state() === "off" && !hasLightning(network())}>
         <Empty title={`There is no Lightning on ${NETWORK_NAMES[network()]} here`}>
-          The Lightning software this server runs does not know {NETWORK_NAMES[network()]} yet, so
-          it has no Lightning peer on it. Blocks and transactions are on the{" "}
-          <Link href={paths.home()}>home page</Link>.
+          {network() === "shrincsnet"
+            ? "Lightning tells networks apart by their first block, and Shrincsnet's is signet's, so a Lightning peer here would hear signet's channels. "
+            : `The Lightning software this server runs does not know ${NETWORK_NAMES[network()]} yet, so it has no Lightning peer on it. `}
+          Blocks and transactions are on the <Link href={paths.home()}>home page</Link>.
         </Empty>
       </Match>
       <Match when={state() === "off"}>
@@ -203,12 +205,32 @@ export function Alias(props: { alias: string | null; max?: number }) {
 }
 
 /**
+ * The colour a node announces, as a small square before its name: filled where it is a valid
+ * `#rrggbb`, an empty ring where the node announced none (or something else), and nothing at
+ * all where the answer does not carry colours. Set only as a custom property (CSSOM, so the
+ * style policy allows it), from `nodeColour`'s checked form.
+ */
+export function NodeMark(props: { colour: unknown }) {
+  const c = () => nodeColour(props.colour);
+  return (
+    <Show when={props.colour !== undefined}>
+      <span
+        class={c() === null ? "ln-mark ln-mark--none" : "ln-mark"}
+        aria-hidden="true"
+        style={c() === null ? {} : { "--node": c() ?? "" }}
+      />
+    </Show>
+  );
+}
+
+/**
  * A node in a list: its name linked to its page, and its public key, the identity, under it.
  * `link={false}` for a node the graph no longer holds, whose page would say so and nothing more.
  */
 export function NodeName(props: { node: NodeRef; link?: boolean }) {
   return (
-    <span class="ln-node">
+    <span class={props.node.color === undefined ? "ln-node" : "ln-node ln-node--marked"}>
+      <NodeMark colour={props.node.color} />
       <Show
         when={props.link !== false}
         fallback={
@@ -365,10 +387,48 @@ export function Ends(props: { one: NodeRef; two: NodeRef }) {
 }
 
 /**
- * A node table's columns: the node, then its capacity and channels. The one a list is not
- * ranked by is dropped on phones, so the table fits their width.
+ * A figure with a short bar under it, its share of the list's largest: a drawing of the figure
+ * beside it, so screen readers skip it. `tone` picks its colour (Lightning.css `.ln-bar--*`).
  */
-export function nodeColumns(by: "capacity" | "channels" | "age"): Column<RankedNode>[] {
+export function Bar(props: {
+  value: number;
+  most: number;
+  tone: "series" | "gained" | "lost";
+  children: JSX.Element;
+}) {
+  const share = () => (props.most > 0 ? Math.min(1, Math.abs(props.value) / props.most) : 0);
+  return (
+    <span class="ln-barred">
+      {props.children}
+      <span class={`ln-bar ln-bar--${props.tone}`} aria-hidden="true">
+        <span style={{ "--share": String(share()) }} />
+      </span>
+    </span>
+  );
+}
+
+/** The largest of a list's figures, by size, for its bars. */
+export const largest = <T,>(rows: readonly T[], figure: (r: T) => number): number =>
+  Math.max(0, ...rows.map((r) => Math.abs(figure(r))));
+
+/**
+ * A node table's columns: the node, then its capacity and channels. The one a list is not
+ * ranked by is dropped on phones, so the table fits their width. Given `rows`, the figure it is
+ * ranked by carries a bar, its share of the largest in them.
+ */
+export function nodeColumns(
+  by: "capacity" | "channels" | "age",
+  rows?: readonly RankedNode[],
+): Column<RankedNode>[] {
+  const most = by === "age" || rows === undefined ? 0 : largest(rows, (r) => r[by]);
+  const barred = (key: "capacity" | "channels", n: RankedNode, shown: JSX.Element) =>
+    most === 0 || by !== key ? (
+      shown
+    ) : (
+      <Bar value={n[key]} most={most} tone="series">
+        {shown}
+      </Bar>
+    );
   return [
     { header: "Node", cell: (n) => <NodeName node={n} /> },
     {
@@ -376,14 +436,14 @@ export function nodeColumns(by: "capacity" | "channels" | "age"): Column<RankedN
       numeric: true,
       optional: by === "channels",
       drop: by === "capacity" ? undefined : 4,
-      cell: (n) => <Amount sats={n.capacity} unit={false} short />,
+      cell: (n) => barred("capacity", n, <Amount sats={n.capacity} unit={false} short />),
     },
     {
       header: "Channels",
       numeric: true,
       optional: by !== "channels",
       drop: by === "channels" ? undefined : 4,
-      cell: (n) => groupDigits(n.channels),
+      cell: (n) => barred("channels", n, groupDigits(n.channels)),
     },
   ];
 }

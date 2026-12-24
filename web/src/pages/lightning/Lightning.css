@@ -1819,6 +1819,14 @@
     }
   }
 
+  /* A phone at a larger text size: the field gives its hint the room its padding took, so the
+     whole of "Peer or channel id" shows at 20 px text on 320 px (Chromium 159 sets it wider). */
+  @media (max-width: 18em) {
+    .ln-node-input {
+      padding-inline: var(--space-1);
+    }
+  }
+
   /* Text at 200% on a phone: every box takes the width whole; names, keys and tags wrap in their
      own space, a unit may take the next line, and tables become labelled lists. */
   @media (max-width: 15em) {
@@ -1855,7 +1863,6 @@
        the page's size (global.css, so the browser never zooms into it); the hint takes a size of
        its own. */
     .ln-node-input {
-      padding-inline: var(--space-1);
       font-size: var(--text-xs);
     }
     .ln-node-input::placeholder {
@@ -2080,15 +2087,18 @@
   .ln-reach__label {
     color: var(--color-text-muted);
   }
+  /* The bar takes a line of its own, the full width, so each way's share reads as a length. */
   .ln-reach__bar {
     display: flex;
-    flex: 1 1 10rem;
+    flex: 1 1 100%;
+    order: 1;
     gap: 2px;
-    height: 10px;
+    height: 18px;
     overflow: hidden;
     border-radius: var(--radius-s);
   }
   .ln-reach__key {
+    order: 2;
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-1) var(--space-4);
@@ -2098,28 +2108,33 @@
   }
   .ln-reach__key li {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-1);
   }
   .ln-reach__key .num {
     white-space: nowrap;
   }
+  .ln-reach__count {
+    color: var(--color-text-muted);
+  }
   .ln-reach__swatch {
-    width: 0.625rem;
-    height: 0.625rem;
+    width: 0.75rem;
+    height: 0.75rem;
     border-radius: var(--radius-s);
   }
+  /* Each way its own colour: clearnet the series blue, Tor its violet, both the teal between. */
   .ln-reach--clear {
     background: var(--series-1);
   }
   .ln-reach--both {
-    background: color-mix(in srgb, var(--series-1) 50%, var(--series-2));
+    background: var(--ln-age);
   }
   .ln-reach--tor {
-    background: var(--series-2);
+    background: var(--ln-tor);
   }
   .ln-reach--none {
-    background: color-mix(in srgb, var(--color-text-muted) 45%, var(--color-surface));
+    background: var(--pool-other);
   }
 
   /* Panels that belong together, side by side on a wide screen. */
@@ -2135,6 +2150,10 @@
   /* The chart's space is held while its code loads: the plot, its axis, the readings. */
   .ln-ov .ln-chart {
     min-height: calc(220px + 4.5rem);
+  }
+  /* Room for the channels chart's lane, its reading and its key (133 px, measured). */
+  .ln-ov .ln-chart--lane {
+    min-height: calc(220px + 4.5rem + 8.5rem);
   }
 
   .ln-controls {
@@ -2386,6 +2405,10 @@
     .ln-ov .ln-chart {
       min-height: calc(220px + 3 * 1.5625rem + 3.5rem);
     }
+    /* On a phone the lane's reading and key take more lines (172 px, measured). */
+    .ln-ov .ln-chart--lane {
+      min-height: calc(220px + 3 * 1.5625rem + 3.5rem + 10.75rem);
+    }
     .ln-ov-fig {
       padding: var(--space-2) var(--space-3);
     }
@@ -2498,10 +2521,10 @@
     min-height: 2px;
     background: var(--sw);
   }
-  /* Neutrals for the ordinary closes, the status colours for the exceptions; never the blue and
-     ochre that mean a channel's two directions. */
+  /* A calm teal for the ordinary close, the status colours for the exceptions, a grey for the
+     rest; never the blue and ochre that mean a channel's two directions. */
   .ln-close-cooperative {
-    --sw: color-mix(in srgb, var(--color-text) 30%, var(--color-surface));
+    --sw: var(--ln-coop);
   }
   .ln-close-force {
     --sw: var(--ln-caution);
@@ -3004,5 +3027,194 @@
     font-size: var(--text-xs);
     color: var(--color-text-muted);
     white-space: nowrap;
+  }
+}
+
+/* Colour where it carries meaning ("Mineral", DESIGN.md "Lightning"). */
+@layer pages {
+  /* A node's announced colour: a small square before its name. A faint ring in the text colour
+     keeps a black or white square in view on either theme; a node that announced none has the
+     ring alone. The colour is a checked #rrggbb set as --node, never text. */
+  .ln-mark {
+    flex: none;
+    display: inline-block;
+    width: 0.75rem;
+    height: 0.75rem;
+    margin-right: var(--space-2);
+    border-radius: 3px;
+    background: var(--node);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-text) 30%, transparent);
+    vertical-align: -0.05em;
+  }
+  .ln-mark--none {
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--color-line-strong);
+  }
+  /* In a list the square stands before the name, the key under the name. */
+  .ln-node--marked {
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+  }
+  .ln-node--marked > * {
+    grid-column: 2;
+  }
+  .ln-node--marked > .ln-mark {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .ln-node-head h1 .ln-mark {
+    width: 0.625em;
+    height: 0.625em;
+    margin-right: 0.3em;
+    border-radius: 0.15em;
+    vertical-align: 0.05em;
+  }
+
+  /* The feed's kinds: the icon on a chip in the event's colour, and the same colour for the
+     capacity bar under its amount. */
+  .ln-ev--opened {
+    --ev: var(--ln-age);
+  }
+  .ln-ev--cooperative {
+    --ev: var(--color-line-strong);
+  }
+  .ln-ev--force {
+    --ev: var(--ln-caution);
+  }
+  .ln-ev--penalty {
+    --ev: var(--color-negative);
+  }
+  .ln-ev--other {
+    --ev: var(--color-text-muted);
+  }
+  .ln-ev--fee {
+    --ev: var(--series-3);
+  }
+  .ln-feed__kind .ln-icon {
+    box-sizing: content-box;
+    padding: 3px;
+    border-radius: 6px;
+    color: var(--ev);
+    background: color-mix(in srgb, var(--ev) 16%, transparent);
+  }
+  .ln-feed__kind .ln-tag {
+    gap: var(--space-2);
+  }
+  .ln-feed__cap {
+    display: block;
+    width: 5rem;
+    height: 4px;
+    margin: 3px 0 2px auto;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--color-line);
+  }
+  .ln-feed__cap > span {
+    display: block;
+    width: calc(var(--share) * 100%);
+    height: 100%;
+    margin-left: auto;
+    background: var(--ev);
+  }
+
+  /* A figure with a bar under it, its share of the list's largest. */
+  .ln-barred {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+  }
+  .ln-bar {
+    display: block;
+    width: 4.5rem;
+    height: 4px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--color-line);
+  }
+  .ln-bar > span {
+    display: block;
+    width: calc(var(--share) * 100%);
+    min-width: 2px;
+    height: 100%;
+    margin-left: auto;
+    background: var(--bar);
+  }
+  .ln-bar--series {
+    --bar: var(--series-1);
+  }
+  .ln-bar--gained {
+    --bar: var(--ln-age);
+  }
+  .ln-bar--lost {
+    --bar: var(--color-line-strong);
+  }
+
+  /* The key to the lane under the channels' chart. */
+  /* The key and the failure line stacked in one cell: as tall as the taller, whichever shows. */
+  .ln-lane-keys {
+    display: grid;
+    margin: var(--space-2) 0 0;
+  }
+  .ln-lane-keys > * {
+    grid-area: 1 / 1;
+  }
+  /* Plain text, so its Try again is a link in a sentence: inline, like any other. */
+  .ln-lane-failed {
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  .ln-lane-key {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    margin: 0;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  /* Before the flows come: its room held, nothing shown. */
+  .ln-lane-key--pending {
+    visibility: hidden;
+  }
+  .ln-lane-retry {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--color-text);
+    font: inherit;
+    font-weight: var(--weight-medium);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+    cursor: pointer;
+  }
+  /* A button is never inline text, so on a touch screen it takes a thumb's whole target; the cell
+     it shares with the key holds that room from the first draw. */
+  @media (pointer: coarse) {
+    .ln-lane-retry {
+      min-width: var(--touch);
+      min-height: var(--touch);
+    }
+  }
+  .ln-lane-key__item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .ln-lane-key__swatch {
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 2px;
+  }
+  .ln-lane--opened {
+    background: var(--ln-age);
+  }
+  .ln-lane--closed {
+    background: var(--color-line-strong);
+  }
+  .ln-lane--force {
+    background: var(--ln-caution);
   }
 }

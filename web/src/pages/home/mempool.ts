@@ -170,3 +170,35 @@ export function depthRows(bands: readonly FeeBandShare[]): DepthRow[] {
 export function nextBlockReach(rows: readonly DepthRow[]): DepthRow | undefined {
   return rows.find((r) => r.deep >= 1) ?? undefined;
 }
+
+/** A band's range in sat/vB, as short as a row allows: `10+`, `0.5–1`, `< 0.2`. */
+export function rangeLabel(b: FeeBandShare): string {
+  if (b.to === null) return `${b.from}+`;
+  if (b.band === 1) return `< ${b.to}`;
+  return `${b.from}–${b.to}`;
+}
+
+/** A share as a short percentage: `31%`, `0.4%`, `< 0.1%`. */
+export function percent(share: number): string {
+  const p = share * 100;
+  if (p >= 10) return `${Math.round(p)}%`;
+  if (p >= 0.1) return `${p.toFixed(1)}%`;
+  return "< 0.1%";
+}
+
+/** What the waiting bar shows, in words: each band that holds any, cheapest first. */
+export function waitingLabel(bands: readonly FeeBandShare[]): string {
+  const held = bands.filter((b) => b.vsize > 0);
+  if (held.length === 0) return "Nothing is waiting.";
+  return `Everything waiting by fee rate, cheapest first: ${held
+    .map((b) => `${rangeLabel(b)} sat/vB ${percent(b.share)}`)
+    .join(", ")}.`;
+}
+
+/** The band holding the most virtual size, the cheaper on a tie; undefined when none holds any. */
+export function largestBand(bands: readonly FeeBandShare[]): FeeBandShare | undefined {
+  return bands.reduce<FeeBandShare | undefined>(
+    (best, b) => (b.vsize > (best?.vsize ?? 0) ? b : best),
+    undefined,
+  );
+}

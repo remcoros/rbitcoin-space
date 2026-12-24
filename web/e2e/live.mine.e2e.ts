@@ -6,10 +6,13 @@
 // Each test makes its own transactions and confirms them in blocks that hold nothing else: later
 // tests count on the scenario's mempool.
 import type { APIRequestContext, Page, WebSocketRoute } from "@playwright/test";
-import { chain, expect, PROJECTION_LAG_MS, test } from "./fixtures";
+import { TOPIC_WAIT_MS } from "../src/lib/replacements";
+import { chain, expect, PROJECTION_LAG_MS, test, waitForBlockList } from "./fixtures";
 import { block, coinbase, freshAddress, gate, keep, MINER_SCRIPT, pay, spending } from "./regtest";
 
 const MINER = chain.addresses.miner;
+// Asked every 100 ms, not on expect.poll's backoff to 1 s: each wait ends as the server catches up.
+const SERVER = { timeout: PROJECTION_LAG_MS, intervals: [100] };
 
 test.beforeEach(async ({ mine }) => {
   // The fixture waits for the server to sit on the node's tip.
@@ -29,18 +32,14 @@ async function holdSocket(page: Page) {
 /** Waits until the server's blocks topic and tip routes are on `hash`. */
 async function serverOn(request: APIRequestContext, hash: string) {
   await expect
-    .poll(async () => (await request.get("/regtest/api/blocks/tip/hash")).text(), {
-      timeout: PROJECTION_LAG_MS,
-    })
+    .poll(async () => (await request.get("/regtest/api/blocks/tip/hash")).text(), SERVER)
     .toBe(hash);
 }
 
 /** Waits until the server's mempool engine no longer holds `txid`. */
 async function leftMempool(request: APIRequestContext, txid: string) {
   await expect
-    .poll(async () => (await request.get(`/regtest/app/tx/${txid}/relatives`)).status(), {
-      timeout: PROJECTION_LAG_MS,
-    })
+    .poll(async () => (await request.get(`/regtest/app/tx/${txid}/relatives`)).status(), SERVER)
     .toBe(404);
 }
 
@@ -54,7 +53,7 @@ async function seen(request: APIRequestContext, txid: string) {
             await request.get(`/regtest/api/v1/transaction-times?txId[]=${txid}`)
           ).json()) as number[]
         )[0] ?? 0,
-      { timeout: PROJECTION_LAG_MS },
+      SERVER,
     )
     .toBeGreaterThan(0);
 }
@@ -69,12 +68,23 @@ test.describe("transaction page", () => {
   }) => {
     const txid = await pay(rpc, freshAddress(), 50_000n);
     const g = await holdSocket(page);
-    await page.goto(`/regtest/tx/${txid}`);
-    await expect(badge(page)).toHaveText("Unconfirmed");
-    await block(rpc, MINER, [txid]);
-    // Left before anyone followed it: the topic's first word is `unknown`.
-    await leftMempool(request, txid);
-    g.open();
+    // A tip change during a strip history read returns 503. Let it read after indexing.
+    await page.route(/\/regtest\/api\/v1\/blocks\/\d+$/, async (route) => {
+      await g.shut;
+      await route.continue();
+    });
+    try {
+      await page.goto(`/regtest/tx/${txid}`);
+      await expect(badge(page)).toHaveText("Unconfirmed");
+      const hash = await block(rpc, MINER, [txid]);
+      await expect
+        .poll(async () => (await request.get(`/regtest/api/v1/block/${hash}`)).status(), SERVER)
+        .toBe(200);
+      // Left before anyone followed it: the topic's first word is `unknown`.
+      await leftMempool(request, txid);
+    } finally {
+      g.open();
+    }
     await expect(badge(page)).toHaveText("Confirmed");
   });
 
@@ -141,10 +151,12 @@ test.describe("block page", () => {
 
 test.describe("home page's block strip", () => {
   const newest = (page: Page) =>
-    page.locator(".home-strip__lane > li[data-id]:not(.home-tile--leaving)").first();
+    page.locator(".block-strip__lane > li[data-id]:not(.strip-tile--leaving)").first();
 
   test("a block found before the page follows shows", async ({ page, rpc, request }) => {
     const tip = await rpc<string>("getbestblockhash");
+    // With the socket held, nothing can correct a cached list from the previous test.
+    await waitForBlockList(request, tip);
     const g = await holdSocket(page);
     await page.goto("/regtest/");
     await expect(newest(page)).toHaveAttribute("data-id", tip);
@@ -199,14 +211,15 @@ test.describe("replacements", () => {
   test("a replacement made before the page follows shows", async ({ page, rpc, request }) => {
     const replace = await versions(rpc, request);
     const g = await holdSocket(page);
+    await page.clock.install();
     await page.goto("/regtest/rbf");
-    // With no word from the topic the page asks anyway, after a few seconds.
+    await expect(page.getByRole("heading", { level: 1, name: "Replacements" })).toBeVisible();
+    // With no word from the topic the page asks anyway, after TOPIC_WAIT_MS of its own clock.
+    await page.clock.fastForward(TOPIC_WAIT_MS);
     await expect(asked(page)).toBeVisible({ timeout: PROJECTION_LAG_MS });
     const b = await replace();
     await expect
-      .poll(async () => (await request.get("/regtest/api/v1/replacements")).text(), {
-        timeout: PROJECTION_LAG_MS,
-      })
+      .poll(async () => (await request.get("/regtest/api/v1/replacements")).text(), SERVER)
       .toContain(b);
     g.open();
     await expect(story(page, b)).toBeVisible();

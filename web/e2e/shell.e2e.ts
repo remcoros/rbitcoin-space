@@ -381,10 +381,10 @@ test("the header keeps a usable search and apart sections down to a zoomed phone
       .getByRole("navigation", { name: "Main" })
       .getByRole("link")
       .evaluateAll((all) => all.map((a) => a.getBoundingClientRect()));
-    for (let i = 1; i < links.length; i++) {
-      expect((links[i]?.left ?? 0) >= (links[i - 1]?.right ?? 0), `sections at ${width} px`).toBe(
-        true,
-      );
+    expect(links).toHaveLength(3);
+    for (const [i, link] of links.entries()) {
+      for (const other of links.slice(i + 1))
+        expect(overlaps(link, other), `sections at ${width} px`).toBe(false);
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       width,

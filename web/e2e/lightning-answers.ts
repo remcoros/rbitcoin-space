@@ -45,6 +45,18 @@ export const mainnet = (): Record<string, unknown> => ({
   // Recorded 2026-11-15 from a mainnet server with the overview's feed; the feed cut to two of each.
   "movers?period=1w": recorded("movers-1w"),
   "closes?days=30": recorded("closes-30"),
+  // No server had the flows route when these were recorded: each period answers with no spans,
+  // so the chart draws an empty lane (its drawing is tested in LightningPages.test.tsx).
+  ...Object.fromEntries(
+    [
+      ["24h", 3600],
+      ["1w", 21_600],
+      ["1m", 86_400],
+    ].map(([period, step]) => [
+      `flows?period=${period}`,
+      { period, time: 1_794_780_968, step, spans: [] },
+    ]),
+  ),
   feed: recorded("feed"),
   [`nodes/${ACINQ}`]: recorded("node-acinq"),
   [`nodes/${ACINQ}/history`]: recorded("node-acinq-history"),

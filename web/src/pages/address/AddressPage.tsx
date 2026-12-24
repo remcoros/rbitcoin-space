@@ -19,7 +19,7 @@ import type { AddressStats, Transaction } from "../../lib/esplora";
 import { truncateMiddle } from "../../lib/format";
 import { NETWORK_NAMES, type Network, onNetwork, paths } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
-import { type Recognised, recognise, TYPE_NAMES } from "../../lib/address";
+import { type Recognised, recognise, typeName } from "../../lib/address";
 import { type AddressMessage, addressTopic } from "../../lib/track-topics";
 import { refusal } from "./address";
 import { BalanceChart } from "./BalanceChart";
@@ -41,6 +41,7 @@ const PREFIXES: Record<Network, string> = {
   signet: "tb1, m, n or 2",
   testnet4: "tb1, m, n or 2",
   testnet5: "tb1, m, n or 2",
+  shrincsnet: "tb1, m, n or 2",
   regtest: "bcrt1, m, n or 2",
 };
 
@@ -98,8 +99,8 @@ export default function AddressPage() {
           <h1>{isKey() ? "Public key" : "Address"}</h1>
           <Show when={found()}>
             {(f) => (
-              <span class="address-type" title={TYPE_NAMES[f().type].long}>
-                {TYPE_NAMES[f().type].short}
+              <span class="address-type" title={typeName(f(), network()).long}>
+                {typeName(f(), network()).short}
               </span>
             )}
           </Show>

@@ -5,7 +5,7 @@
 import type { TxStatus } from "../../lib/esplora";
 import { formatFeeRate, formatSize, groupDigits } from "../../lib/format";
 import type { LiveStatus } from "../../lib/live";
-import type { Network } from "../../lib/network";
+import { blockMinutes, type Network } from "../../lib/network";
 import {
   isTxid,
   linksOf,
@@ -173,6 +173,15 @@ export const LEFT_WITH_PARENT =
   "Not replaced itself: it left the mempool with a transaction it depended on, which was replaced.";
 
 /**
+ * Whether it just confirmed in front of the reader: from any other state the page had shown, so
+ * never on the first load, and not for a confirmed transaction that only moved to another block.
+ * When the chime plays, and the moment the announcement says "Confirmed in block N."
+ */
+export function confirmedWhileOpen(before: Shown, after: Shown): boolean {
+  return after.kind === "confirmed" && before.kind !== "confirmed" && before.kind !== "loading";
+}
+
+/**
  * The sentence to announce once when the shown state changes, or undefined. `child`: the page
  * already knows its own link is a child's (docs/MEMPOOL.md, "Versions").
  */
@@ -221,16 +230,7 @@ export function announcement(before: Shown, after: Shown, child = false): string
   return after.kind === "gone" ? "No longer in the mempool." : undefined;
 }
 
-/** Average block interval in minutes; regtest has none (blocks come when someone mines one). */
-const INTERVAL_MIN: Record<Network, number | undefined> = {
-  mainnet: 10,
-  signet: 10,
-  testnet4: 10,
-  testnet5: 10,
-  regtest: undefined,
-};
-
-/** "40 minutes", "2 hours", "1 hour 10 minutes": whole blocks of ten minutes, so coarse already. */
+/** "40 minutes", "2 hours", "1 hour 10 minutes": whole blocks of the network's pace, so coarse already. */
 export function duration(minutes: number): string {
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;
@@ -269,7 +269,8 @@ export function place(p: Position, network: Network): Place {
     p.aheadTxs === 0
       ? "Nothing is ahead of it: no waiting transaction would be mined before it."
       : `${txs} (${formatSize(p.aheadVsize)}) would be mined before it.`;
-  const interval = INTERVAL_MIN[network];
+  // Regtest has no pace: its blocks come when someone mines one.
+  const interval = network === "regtest" ? undefined : blockMinutes(network);
   let when: string;
   if (interval === undefined) {
     when = "Regtest has no block schedule: it confirms when someone mines a block.";
@@ -281,39 +282,6 @@ export function place(p: Position, network: Network): Place {
     when = `Roughly ${duration(n * interval)} at the usual pace of a block every ${interval} minutes, if nothing that pays more arrives.`;
   }
   return { where, page: last ? p.blocks : n, ahead, when };
-}
-
-/** Blocks the summary's strip draws: six, the confirmations most services wait for. */
-export const STRIP_BLOCKS = 6;
-
-/**
- * The summary's block strip: projected blocks dashed to the left of the "now" line, mined blocks
- * solid to its right. `here` is the cell that holds the transaction, counted from the left across
- * both sides.
- */
-export interface StripPlace {
-  projected: number;
-  mined: number;
-  here: number;
-}
-
-/**
- * Where the transaction sits on the strip. Waiting, its projected block among the projection's
- * blocks, the next one beside the line and anything past the last in the last. Mined, it has
- * crossed the line: its block is the farthest right, the blocks found since between it and the
- * line, and the dashed slots left are the confirmations still to come, up to six.
- */
-export function stripPlace(
-  at: { position: Position } | { confirmations: number | undefined },
-): StripPlace {
-  if ("position" in at) {
-    const projected = Math.max(1, at.position.blocks);
-    const block = Math.min(Math.max(0, at.position.block), projected - 1);
-    return { projected, mined: 0, here: projected - 1 - block };
-  }
-  const mined = Math.min(STRIP_BLOCKS, Math.max(1, at.confirmations ?? 1));
-  const projected = STRIP_BLOCKS - mined;
-  return { projected, mined, here: projected + mined - 1 };
 }
 
 /** The projected block in a few words, for the summary: "Next block", "~3 blocks", "7+ blocks". */

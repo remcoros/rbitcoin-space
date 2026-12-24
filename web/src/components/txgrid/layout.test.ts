@@ -120,7 +120,9 @@ describe("layout", () => {
     const rnd = random(7);
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(rnd() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j] as GridTx, shuffled[i] as GridTx];
+      const swap = shuffled[i] as GridTx;
+      shuffled[i] = shuffled[j] as GridTx;
+      shuffled[j] = swap;
     }
     const a = layout(FULL, 6 / 5, 1_000_000);
     const b = layout(shuffled, 6 / 5, 1_000_000);

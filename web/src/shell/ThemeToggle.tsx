@@ -1,9 +1,7 @@
-import { onSettled } from "solid-js";
-import { scheme, toggleTheme, watchTheme } from "../lib/theme";
+import { scheme, toggleTheme } from "../lib/theme";
 
 /** Switches between light and dark. Picking what the OS shows goes back to following the OS. */
 export function ThemeToggle() {
-  onSettled(watchTheme);
   return (
     <button
       class="icon-btn theme-toggle"

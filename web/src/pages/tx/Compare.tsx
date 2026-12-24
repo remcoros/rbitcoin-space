@@ -45,10 +45,14 @@ export function Compare(props: {
     const b = props.versions[props.to];
     return a && b && a !== b ? `${a}/${b}` : false;
   };
-  const [answer, { refetch }] = createRequest(ids, async (pair, signal) => {
+  const ask = () => {
+    const pair = ids();
+    return pair !== false && ([network(), pair] as const);
+  };
+  const [answer, { refetch }] = createRequest(ask, async ([n, pair], signal) => {
     const [a, b] = pair.split("/");
     const r = parseComparison(
-      await fetchApp<unknown>(network(), `/tx/${a}/compare/${b}`, { signal, cached: true }),
+      await fetchApp<unknown>(n, `/tx/${a}/compare/${b}`, { signal, cached: true }),
     );
     if (!r) throw new Error("unreadable comparison");
     return r;

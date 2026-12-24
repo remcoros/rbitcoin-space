@@ -26,6 +26,13 @@ pub enum SourceError {
     Failed(String),
 }
 
+// The tracker's own `SourceError::Failed` texts, named so the server can label them exactly.
+
+/// Esplora's tip answer did not carry the chain-tip stamp of the hash it named.
+pub const UNSTAMPED_TIP: &str = "tip answer without a matching stamp";
+/// Esplora answered a block request with another block.
+pub const WRONG_BLOCK: &str = "block answer has another hash";
+
 /// Everything the tracker reads from the node. [`NodeSource`] is the real one; tests mock it.
 pub trait Source: Send + Sync + 'static {
     fn mempool_info(&self) -> impl Future<Output = Result<MempoolInfo, SourceError>> + Send;
@@ -117,7 +124,7 @@ impl Source for NodeSource {
         let s = self.esplora.tip_hash().await.map_err(esplora_err)?;
         s.tip
             .filter(|t| t.hash == s.value)
-            .ok_or_else(|| SourceError::Failed("tip answer without a matching stamp".into()))
+            .ok_or_else(|| SourceError::Failed(UNSTAMPED_TIP.into()))
     }
 
     async fn block(&self, hash: BlockHash) -> Result<bitcoin::Block, SourceError> {
@@ -769,7 +776,7 @@ impl<S: Source> Poller<S> {
                     if b.hash != hash {
                         held.extend(chain);
                         self.blocks = held;
-                        return Err(SourceError::Failed("block answer has another hash".into()));
+                        return Err(SourceError::Failed(WRONG_BLOCK.into()));
                     }
                     b
                 }

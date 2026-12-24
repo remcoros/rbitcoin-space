@@ -1,4 +1,4 @@
-import { createSignal, flush, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, flush, For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Link } from "./Link";
 import { scrollCue } from "./scrollCue";
@@ -81,42 +81,46 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const step = (c: Column<T>) => c.drop ?? (c.optional === true ? 1 : 0);
   const [dropped, setDropped] = createSignal(0);
   const gone = (c: Column<T>) => step(c) > 0 && step(c) <= dropped();
+  /** The last step there is to drop to. */
+  const last = createMemo(() => Math.max(0, ...props.columns.map(step)));
   /** Drops columns, least important first, until the table fits its panel or none are left. */
-  const fit = (scroller: HTMLElement) => {
-    const last = Math.max(0, ...props.columns.map(step));
-    let width = -1;
-    const over = () => scroller.scrollWidth > scroller.clientWidth + 1;
-    const refit = () => {
-      // A new width starts over, so columns come back where there is room again; content that
-      // arrived and widened the table (a miner's name, a fee) drops more from where it is.
-      const same = scroller.clientWidth === width;
-      if (same && !over()) return;
-      width = scroller.clientWidth;
-      for (let d = same ? dropped() : 0; d <= last; d++) {
-        setDropped(d);
-        flush();
-        if (!over()) break;
-      }
-      props.onDropped?.(dropped());
-    };
-    // Absent where there is no layout (tests): the phone's CSS still drops the optional columns.
-    if (typeof ResizeObserver === "undefined") return;
-    // Next frame, not inside the observer: resizing what it watches from its own callback is a
-    // loop the browser reports (WebKit as an uncaught error). One refit however many notices.
-    let frame = 0;
-    const observer = new ResizeObserver(() => {
-      if (frame !== 0) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        refit();
+  const fit = () =>
+    owned<HTMLElement>((scroller) => {
+      let width = -1;
+      const over = () => scroller.scrollWidth > scroller.clientWidth + 1;
+      const refit = () => {
+        // A new width starts over, so columns come back where there is room again; content that
+        // arrived and widened the table (a miner's name, a fee) drops more from where it is.
+        const same = scroller.clientWidth === width;
+        if (same && !over()) return;
+        width = scroller.clientWidth;
+        for (let d = same ? dropped() : 0; d <= last(); d++) {
+          setDropped(d);
+          flush();
+          if (!over()) break;
+        }
+        props.onDropped?.(dropped());
+      };
+      // Absent where there is no layout (tests): the phone's CSS still drops the optional columns.
+      if (typeof ResizeObserver === "undefined") return undefined;
+      // Next frame, not inside the observer: resizing what it watches from its own callback is a
+      // loop the browser reports (WebKit as an uncaught error). One refit however many notices.
+      let frame = 0;
+      const observer = new ResizeObserver(() => {
+        if (frame !== 0) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          refit();
+        });
       });
+      observer.observe(scroller);
+      // The table too: its content can widen it while the panel stays as it was.
+      if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
+      return () => {
+        cancelAnimationFrame(frame);
+        observer.disconnect();
+      };
     });
-    onCleanup(() => cancelAnimationFrame(frame));
-    observer.observe(scroller);
-    // The table too: its content can widen it while the panel stays as it was.
-    if (scroller.firstElementChild) observer.observe(scroller.firstElementChild);
-    onCleanup(() => observer.disconnect());
-  };
   const heading = (c: Column<T>) => (
     <>
       <Show
@@ -139,13 +143,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
   );
   return (
     <Show when={props.rows.length > 0 || props.empty === undefined} fallback={props.empty}>
-      <div
-        class="table-scroll"
-        ref={owned((el) => {
-          fit(el);
-          scrollCue(el);
-        })}
-      >
+      <div class="table-scroll" ref={[fit(), scrollCue()]}>
         <table class={["table", { "table--rows": props.rowHref !== undefined }]}>
           <caption class={{ "visually-hidden": !props.showCaption, table__caption: true }}>
             {props.caption}

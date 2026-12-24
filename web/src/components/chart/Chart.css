@@ -46,6 +46,9 @@
   .chart__when {
     font-weight: var(--weight-bold);
   }
+  .chart__when--span {
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
   .chart__values {
     display: flex;
     flex-wrap: wrap;
@@ -92,6 +95,12 @@
   .chart__now {
     align-self: baseline;
   }
+  /* A lane reading's forms take the same cell as the figure's reserve, on its baseline, not the
+     row under it. */
+  .chart__figure > .chart__stack {
+    grid-area: 1 / 1;
+    align-self: baseline;
+  }
   .chart__figure::before,
   .chart__figure::after {
     content: attr(data-widest);
@@ -116,6 +125,15 @@
     height: 0;
     border-top: 2.5px dashed var(--series-2);
     border-radius: 0;
+  }
+  .chart__key--partial::before {
+    content: "";
+    display: block;
+    width: 8px;
+    height: 8px;
+    margin: 1px auto;
+    border: 2px solid var(--series-2);
+    transform: rotate(45deg);
   }
   .chart__key--band-1 {
     background: color-mix(in oklab, var(--series-1) 18%, transparent);
@@ -214,6 +232,34 @@
   .chart__layer--fee {
     fill: var(--fill);
   }
+  /* A column is filled from its style: its fee band, or muted without one. */
+  .chart__column {
+    shape-rendering: crispEdges;
+  }
+  /* A stretch behind the plot (a difficulty period): faint, a hairline where it starts. */
+  .chart__span rect {
+    fill: color-mix(in oklab, var(--series-1) 7%, transparent);
+  }
+  .chart__span--2 rect {
+    fill: color-mix(in oklab, var(--series-2) 9%, transparent);
+  }
+  .chart__span line {
+    stroke: var(--color-line);
+  }
+  /* Labels over the plot keep a halo of the panel, so a line under them never cuts a letter. */
+  .chart__span-label,
+  .chart__over-label {
+    paint-order: stroke;
+    stroke: var(--color-surface);
+    stroke-width: 3px;
+    stroke-linejoin: round;
+  }
+  .chart__over-label {
+    fill: var(--color-text);
+  }
+  .chart__over path {
+    fill: var(--color-text);
+  }
   /* The layer under the pointer keeps its own colour, so it still matches its key: the others
      step back and it takes an outline in the text colour. Never the accent, which means
      "current" or "found" elsewhere. */
@@ -250,6 +296,43 @@
   }
   .chart__mark--2 {
     fill: var(--series-2);
+  }
+  .chart__partial {
+    stroke: var(--series-2);
+    stroke-width: 2;
+    fill: var(--color-surface);
+  }
+  /* A lane of counts under the plot (ChartLane): its colours are the page's, by layer. */
+  .chart__lane-at {
+    fill: color-mix(in srgb, var(--color-text) 8%, transparent);
+  }
+  /* The span read, on a line of its own under the points' readout. */
+  .chart__lane-readout {
+    flex: 1 1 100%;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-3);
+    margin: var(--space-1) 0 0;
+  }
+  /* A lane whose counts have not come: its room held, nothing shown. */
+  .chart__lane--pending {
+    visibility: hidden;
+  }
+  .chart__stack {
+    display: inline-grid;
+    justify-items: start;
+  }
+  .chart__stack > * {
+    grid-area: 1 / 1;
+  }
+  .chart__stack-form {
+    visibility: hidden;
+  }
+  .chart__lane-zero {
+    stroke: var(--color-line-strong);
+    stroke-width: 1;
+    shape-rendering: crispEdges;
   }
 
   .chart__caption {

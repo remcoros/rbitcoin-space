@@ -1,0 +1,574 @@
+/* The TV view (docs/DESIGN.md "TV view"): a 16:9 stage of 96 × 54 rem on a landscape screen,
+   the root's size scaled so it fills the screen; one column that scrolls on a phone or portrait. */
+@layer pages {
+  .tv {
+    /* Where the strip draws its "now" line: the gutter, four projected tiles and their gaps, and
+       the line's own margin (BlockStrip.css). */
+    --tv-now-x: calc(var(--gutter) + 4 * var(--tile-w) + 4.6 * var(--tile-gap));
+  }
+  .tv__stage {
+    display: flex;
+    flex-direction: column;
+  }
+  .tv__now {
+    display: none;
+  }
+
+  /* ---------- Kiosk: the cursor and the controls ---------- */
+  :root.tv-cursorless,
+  :root.tv-cursorless * {
+    cursor: none;
+  }
+  /* On the raised surface, shown on input and gone 3 s after it; sized in rem so it grows with
+     the stage, and never under a thumb's 44 px where the stage's rem is small (a landscape
+     tablet). */
+  .tv-controls {
+    position: fixed;
+    z-index: var(--z-header);
+    inset-inline: 0;
+    bottom: max(var(--space-4), env(safe-area-inset-bottom, 0px));
+    width: fit-content;
+    max-width: calc(100% - 2 * var(--gutter));
+    margin-inline: auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-l);
+    background: var(--color-surface-raised);
+    box-shadow: var(--shadow-pop);
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity var(--dur-fade) var(--ease-out),
+      visibility 0s linear var(--dur-fade);
+  }
+  .tv-controls--shown {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity var(--dur-fade) var(--ease-out);
+  }
+  .tv-controls .btn {
+    min-height: max(2.75rem, var(--touch));
+    white-space: nowrap;
+    padding-inline: var(--space-3) var(--space-4);
+  }
+  .tv-controls svg {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+  .tv-controls .btn svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+  }
+  /* Music wanted but held until a press (Music.tsx): pressed, quietly, its dot an empty ring. */
+  .tv-controls .btn[data-music="waiting"] {
+    background: var(--color-surface);
+  }
+  .tv-controls .btn[data-music="waiting"]::before {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-accent);
+  }
+  /* The site's theme toggle, drawn as big as the buttons beside it. */
+  .tv-controls .icon-btn {
+    width: max(2.75rem, var(--touch));
+    height: max(2.75rem, var(--touch));
+  }
+  .tv-controls .icon-btn::before {
+    inset: 0;
+    border-color: var(--color-line-strong);
+  }
+
+  /* ---------- The bar ---------- */
+  .tv-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+    min-height: 3.6rem;
+    padding-inline: max(var(--gutter), var(--safe-l)) max(var(--gutter), var(--safe-r));
+  }
+  .tv-bar__brand .logo {
+    width: 1.9rem;
+    height: 1.9rem;
+  }
+  .tv-bar__network {
+    color: var(--color-text-muted);
+  }
+  .tv-bar__state {
+    display: flex;
+    align-items: center;
+    gap: var(--space-5);
+    margin-left: auto;
+  }
+  .tv-bar__clock {
+    font-size: var(--text-xl);
+    font-weight: var(--weight-medium);
+  }
+
+  /* ---------- Under the strip ---------- */
+  .tv-label {
+    font-size: var(--text-md);
+    font-weight: var(--weight-medium);
+    color: var(--color-text-muted);
+  }
+  .tv__waiting {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+    min-width: 0;
+    padding: var(--space-5) max(var(--gutter), var(--safe-r)) var(--space-4)
+      max(var(--gutter), var(--safe-l));
+  }
+
+  /* The fee to pay now: one card for each answer, its band's colour along its top. */
+  .tv-fees__list {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-3);
+    margin-top: var(--space-3);
+  }
+  /* A container, so its figure can step down to its width rather than be cut (below). */
+  .tv-fees__item {
+    grid-column: span var(--span);
+    position: relative;
+    container-type: inline-size;
+    padding: var(--space-3) var(--space-3) var(--space-2);
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-m);
+  }
+  .tv-fees__item::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto;
+    height: 0.22rem;
+    border-radius: calc(var(--radius-m) - 1px) calc(var(--radius-m) - 1px) 0 0;
+    background: var(--band, var(--color-line));
+  }
+  .tv-fees__when {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+  .tv-fees__rate {
+    display: flex;
+    flex-direction: column;
+    line-height: var(--leading-tight);
+  }
+  .tv-fees__rate .num,
+  .tv-fees__missing {
+    font-size: var(--text-2xl);
+    font-weight: var(--weight-bold);
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  /* As large as its card allows: a long rate (`1 250`) in a wide face steps down to fit, at about
+     two thirds of an em a character, never past the page's largest size. */
+  .tv-fees__rate .num {
+    font-size: min(var(--rate-max, var(--text-2xl)), calc(100cqi / (var(--chars, 4) * 0.66)));
+  }
+  /* Two answers to a row on a phone, as on the home page; one where two do not fit. */
+  @media (max-width: 40em) {
+    .tv-fees__list {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .tv-fees__item {
+      grid-column: auto;
+    }
+    .tv-fees__item--row,
+    .tv-fees__item--all {
+      grid-column: span 2;
+    }
+  }
+  @media (max-width: 18.75em) {
+    .tv-fees__list {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .tv-fees__item--row,
+    .tv-fees__item--all {
+      grid-column: auto;
+    }
+  }
+  .tv-fees__unit {
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  .tv-fees__note,
+  .tv-fees__none,
+  .tv-mempool__note {
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  /* Waiting in the mempool: three figures, then the bands as one bar. */
+  .tv-figures {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--space-2) var(--space-5);
+    margin-top: var(--space-3);
+  }
+  /* The label follows its figure in the document, as a list's term must; it reads under it. */
+  .tv-figure {
+    display: flex;
+    flex-direction: column-reverse;
+  }
+  .tv-figure__value {
+    font-size: var(--text-2xl);
+    font-weight: var(--weight-bold);
+    letter-spacing: -0.01em;
+    line-height: var(--leading-tight);
+  }
+  .tv-figure__label {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+  .tv-bands__bar {
+    display: flex;
+    gap: 1px;
+    height: 1.3rem;
+    margin-top: var(--space-4);
+    overflow: hidden;
+    border-radius: var(--radius-s);
+    background: var(--color-surface-sunken);
+  }
+  .tv-bands__band {
+    flex-basis: 0;
+    min-width: 2px;
+    background: var(--band);
+  }
+  .tv-bands__ends {
+    display: flex;
+    justify-content: space-between;
+    margin-top: var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+  .tv-bands__most {
+    font-size: var(--text-sm);
+  }
+
+  /* ---------- The mempool's last two hours ---------- */
+  .tv-history {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: var(--space-5) max(var(--gutter), var(--safe-r)) var(--space-4)
+      max(var(--gutter), var(--safe-l));
+  }
+  .tv-history__head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-4);
+  }
+  .tv-history__late {
+    font-weight: var(--weight-medium);
+    color: var(--color-text);
+  }
+  .tv-history__note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+  .tv-history__empty {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    min-height: 8rem;
+    margin-top: var(--space-4);
+    padding: var(--space-4);
+    border: 1px dashed var(--color-line-strong);
+    border-radius: var(--radius-m);
+    color: var(--color-text-muted);
+    text-align: center;
+    text-wrap: balance;
+  }
+  .tv-history__empty:empty {
+    border-color: transparent;
+  }
+  .tv-chart {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    margin-top: var(--space-4);
+  }
+  .tv-chart {
+    container-type: inline-size;
+  }
+  .tv-chart__plot {
+    position: relative;
+    flex: 1;
+    min-height: 14rem;
+  }
+  /* The drawing, "now" at its left edge, on the line; the value labels in the gutter at its right. */
+  .tv-chart__area {
+    position: absolute;
+    inset: 0 3.6rem 0 0;
+  }
+  .tv-chart__svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .tv-chart__layer {
+    fill: var(--band);
+  }
+  .tv-chart__grid {
+    position: absolute;
+    inset-inline: 0;
+    top: calc(var(--y) * 100%);
+    border-top: 1px solid var(--color-line);
+  }
+  .tv-chart__value {
+    position: absolute;
+    right: 0;
+    top: calc(var(--y) * 100%);
+    translate: 0 -50%;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    white-space: nowrap;
+  }
+  /* The record before it began: hatched, so an empty stretch never reads as an empty mempool. */
+  .tv-chart__unrecorded {
+    position: absolute;
+    inset-block: 0;
+    left: calc(var(--x0) * 100%);
+    width: calc((var(--x1) - var(--x0)) * 100%);
+    background: repeating-linear-gradient(-45deg, var(--color-line) 0 1px, transparent 1px 0.5rem);
+  }
+  /* From the plot's top down to the line, the label at its foot: taller than the room above the
+     line (an old record's age wrapping on a narrow chart), it grows down rather than out the top. */
+  .tv-chart__latest {
+    position: absolute;
+    top: 0;
+    left: var(--space-3);
+    height: calc(var(--y) * 100%);
+    min-height: fit-content;
+    max-width: calc(100% - 2 * var(--space-3));
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-end;
+  }
+  .tv-chart__latest p {
+    margin-bottom: 0.3rem;
+    padding: 0.1rem var(--space-2);
+    border-radius: var(--radius-s);
+    background: var(--color-bg);
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+  .tv-chart__latest b {
+    font-size: var(--text-md);
+    color: var(--color-text);
+    white-space: nowrap;
+  }
+  .tv-chart__axis {
+    position: relative;
+    height: 1.9rem;
+    margin-right: 3.6rem;
+    border-top: 1px solid var(--color-line-strong);
+  }
+  /* A block took transactions out in this minute. */
+  .tv-chart__block {
+    position: absolute;
+    top: 0;
+    left: calc(var(--x) * 100%);
+    width: 1px;
+    height: 0.5rem;
+    background: var(--color-text-muted);
+  }
+  .tv-chart__time {
+    position: absolute;
+    bottom: 0;
+    left: calc(var(--x) * 100%);
+    translate: -50% 0;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    white-space: nowrap;
+  }
+  .tv-chart__time--start {
+    translate: var(--space-2) 0;
+  }
+  .tv-chart__time--end {
+    translate: -100% 0;
+  }
+  /* Too narrow for five labels a reader can place: the axis names its ends. */
+  @container (max-width: 36rem) {
+    .tv-chart__time--middle {
+      display: none;
+    }
+  }
+
+  /* ---------- The rail ---------- */
+  .tv-rail {
+    display: grid;
+    border-top: 1px solid var(--color-line);
+    background: var(--color-surface);
+  }
+  /* Each cell from the top, so the three labels share a line. */
+  .tv-rail__cell {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 0.2rem;
+    min-width: 0;
+    padding: var(--space-3) max(var(--gutter), var(--safe-r)) var(--space-3)
+      max(var(--gutter), var(--safe-l));
+  }
+  .tv-rail__value {
+    font-size: 1.55rem;
+    font-weight: var(--weight-bold);
+    letter-spacing: -0.01em;
+    line-height: var(--leading-tight);
+  }
+  .tv-since__value {
+    font-size: var(--text-2xl);
+  }
+  .tv-rail__line {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+  .tv-rail__line b {
+    font-weight: var(--weight-medium);
+    color: var(--color-text);
+  }
+  .tv-rail__bar {
+    position: relative;
+    display: block;
+    height: 0.32rem;
+    margin-top: var(--space-1);
+    overflow: hidden;
+    border-radius: var(--radius-pill);
+    background: var(--color-line);
+  }
+  /* Grown with a transform, so the bar never lays the rail out again. */
+  .tv-rail__done {
+    position: absolute;
+    inset: 0;
+    background: var(--series-1);
+    transform: scaleX(var(--p));
+    transform-origin: left;
+  }
+
+  /* ---------- One column: a phone, a portrait screen, or a reader's larger text ---------- */
+  .tv:not(.tv--stage) .tv-rail__cell + .tv-rail__cell {
+    border-top: 1px solid var(--color-line);
+  }
+  .tv:not(.tv--stage) .tv-history__note {
+    font-size: var(--text-xs);
+  }
+
+  /* ---------- The stage ---------- */
+  /* Where TvPage's stageQuery holds (a landscape screen on which the stage's rem is at least three
+     quarters of the reader's text size), the page marks the root and the view; elsewhere it
+     stacks, as on a phone. */
+  :root.tv-root {
+    font-size: min(calc(100vw / 96), calc(100dvh / 54));
+  }
+  /* A test network's band stays above the stage: 2 × space-1 of padding, a line of text-sm at
+     the body's leading (1.8125 rem in all) and its 2 px border. */
+  :root.tv-root:not([data-network="mainnet"]) {
+    font-size: min(calc(100vw / 96), calc((100dvh - 2px) / 55.8125));
+  }
+  .tv--stage {
+    --tile-w: 7.5rem;
+    --tile-h: 9.5rem;
+    --tile-gap: 1.6rem;
+    --gutter: 1.6rem;
+    position: relative;
+    flex: 1;
+    display: grid;
+    place-items: center;
+    /* The nudged stage reaches a pixel or two past the view: cut, never a page that scrolls. */
+    overflow: clip;
+    /* Round a stage on a screen of another shape. */
+    background: var(--color-surface-sunken);
+  }
+  .tv--stage .tv__stage {
+    width: 96rem;
+    height: 54rem;
+    overflow: hidden;
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    background: var(--color-bg);
+    outline: 1px solid var(--color-line);
+    /* The burn-in nudge (TvPage): a jump of a pixel or two after each block, never animated. The
+       column that scrolls moves under the reader anyway, so it stays put. */
+    transform: translate(var(--tv-nudge-x, 0), var(--tv-nudge-y, 0));
+  }
+  /* The controls in the middle of the stage's own bar, which holds nothing there: the stage is
+     centred in the view, so its top is half its height above the view's middle. On a short
+     screen that bar is thinner than the controls, so they sit lower, keeping 4 px above them for
+     a focus ring (2 px out, 2 px wide), which the stage would otherwise cut. */
+  .tv--stage .tv-controls {
+    --tv-controls-h: calc(max(2.75rem, var(--touch)) + 2 * var(--space-1) + 2px);
+    position: absolute;
+    top: calc(50% - 27rem + max(4px, 1.8rem - var(--tv-controls-h) / 2));
+    bottom: auto;
+  }
+  .tv--stage .tv__lower {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--tv-now-x) minmax(0, 1fr);
+    min-height: 0;
+  }
+  /* The strip's "now" line, carried on down to the rail. */
+  .tv--stage .tv__now {
+    display: block;
+    position: absolute;
+    inset-block: 0;
+    left: var(--tv-now-x);
+    width: 2px;
+    background: repeating-linear-gradient(to bottom, var(--color-text) 0 4px, transparent 4px 8px);
+    pointer-events: none;
+  }
+  .tv--stage .tv-rail {
+    grid-template-columns: var(--tv-now-x) minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .tv--stage .tv-rail__cell + .tv-rail__cell {
+    border-left: 1px solid var(--color-line);
+  }
+  .tv--stage .tv__waiting {
+    justify-content: space-between;
+    padding: var(--space-5) var(--space-7) var(--space-4) var(--gutter);
+  }
+  .tv--stage .tv-history {
+    padding: var(--space-5) var(--gutter) var(--space-4) 0;
+  }
+  /* Off the line, which the chart itself starts on. */
+  .tv--stage .tv-history__head,
+  .tv--stage .tv-history__empty {
+    margin-left: var(--space-5);
+  }
+  .tv--stage .tv-fees__item {
+    --rate-max: 3rem;
+  }
+  /* Drawn in px elsewhere: on the stage they grow with it, so a 4K screen shows them too. */
+  .tv--stage .live-state {
+    font-size: var(--text-md);
+  }
+  .tv--stage .live-state__icon {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+  .tv--stage .block-strip__key::before {
+    width: 0.875rem;
+    height: 0.625rem;
+  }
+  .tv--stage .tv-chart__plot {
+    min-height: 0;
+  }
+}

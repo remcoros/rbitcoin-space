@@ -48,6 +48,10 @@ jobs:
           base: ${{ github.event_name == 'push' && github.ref || '' }}
           filters: |
             rust: &rust
+              - data/geoip/**
+              - .github/update-geoip.py
+              - .github/test-geoip.py
+              - .github/workflows/geoip.yml
               - Cargo.toml
               - Cargo.lock
               - rust-toolchain.toml
@@ -142,6 +146,8 @@ jobs:
           mkdir "$RUNNER_TEMP/nextest"
           tar xzf "$RUNNER_TEMP/nextest.tgz" -C "$RUNNER_TEMP/nextest" cargo-nextest
           echo "$RUNNER_TEMP/nextest" >> "$GITHUB_PATH"
+      - run: python3 -I .github/test-geoip.py
+      - run: cd data/geoip && sha256sum asn.mmdb country.mmdb | diff -u SHA256SUMS -
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # Examples are not tests: clippy above already checks they build.
@@ -265,7 +271,8 @@ jobs:
       - run: bun install --frozen-lockfile
         working-directory: web
       # Four workers on the runner's four cores: the tests mostly wait on the page and the node.
-      - run: bun run e2e --workers=4 --reporter=list,junit
+      # Keep the JUnit reports. The runner discards Playwright traces without uploading them.
+      - run: bun run e2e --workers=4 --reporter=list,junit --trace=off
         working-directory: web
         env:
           PLAYWRIGHT_JUNIT_OUTPUT_NAME: ${{ runner.temp }}/e2e-junit.xml

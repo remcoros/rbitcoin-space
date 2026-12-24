@@ -5,7 +5,7 @@ import { Link } from "../../components/Link";
 import { SectionHeader } from "../../components/SectionHeader";
 import { Empty, ErrorState } from "../../components/States";
 import { TimeAgo } from "../../components/Time";
-import { formatFeeRate } from "../../lib/format";
+import { feeColor, formatFeeRate } from "../../lib/format";
 import { type Network, paths } from "../../lib/network";
 import { createReplacements, type Story } from "../../lib/replacements";
 import { MinedStatus } from "./Status";
@@ -19,6 +19,9 @@ const GAP_MS = 10_000;
 const rateText = (r: number | null | undefined) =>
   r === null || r === undefined ? "–" : formatFeeRate(r);
 
+const stripe = (r: number | null | undefined) =>
+  r === null || r === undefined ? undefined : feeColor(r);
+
 const COLUMNS: Column<Story | null>[] = [
   {
     header: "Replacement",
@@ -26,7 +29,10 @@ const COLUMNS: Column<Story | null>[] = [
     short: "Tx",
     cell: (s) =>
       s ? (
-        <Hash value={s.id} href={paths.tx(s.id)} copy={false} fit />
+        // The standing version's fee colour, a mark beside the id: its rate is in the next column.
+        <span class="rbf-recent__stripe" style={{ "--band": stripe(s.versions.at(-1)?.tx.rate) }}>
+          <Hash value={s.id} href={paths.tx(s.id)} copy={false} fit />
+        </span>
       ) : (
         <span class="rbf-recent__bone" />
       ),

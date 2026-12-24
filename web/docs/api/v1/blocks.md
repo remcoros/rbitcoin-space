@@ -2,7 +2,7 @@
 
 Blocks with the `extras` mempool.space adds: who mined each one, what it paid, its fee rates and how it compared with the block the server expected. Also every transaction of a block in short form, and the audits behind that comparison.
 
-Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1` and `/testnet5/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
+Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1`, `/testnet5/api/v1` and `/shrincsnet/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
 
 ## GET /api/v1/blocks[/:start_height]
 

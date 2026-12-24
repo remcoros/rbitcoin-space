@@ -4,6 +4,7 @@ import {
   type DifficultyAdjustment,
   isDifficultyAdjustment,
   paceText,
+  periodBlocks,
   periodText,
   retargets,
   retargetUtc,
@@ -35,17 +36,30 @@ describe("difficulty wording", () => {
     expect(retargets("signet")).toBe(true);
     expect(retargets("testnet4")).toBe(true);
     expect(retargets("testnet5")).toBe(true);
+    expect(retargets("shrincsnet")).toBe(true);
   });
 
   it("counts the period and compares it with the target pace", () => {
-    expect(periodText(reply)).toBe("1 795 of 2 016 blocks");
-    expect(paceText(reply)).toBe(
+    expect(periodText(reply, "mainnet")).toBe("1 795 of 2 016 blocks");
+    expect(paceText(reply, "mainnet")).toBe(
       "137 blocks behind one every 10 minutes, so blocks are coming slower than the target.",
     );
-    expect(paceText({ ...reply, expectedBlocks: 1794 })).toBe(
+    expect(paceText({ ...reply, expectedBlocks: 1794 }, "mainnet")).toBe(
       "1 block ahead of one every 10 minutes, so blocks are coming faster than the target.",
     );
-    expect(paceText({ ...reply, expectedBlocks: 1795.2 })).toContain("at the target pace");
+    expect(paceText({ ...reply, expectedBlocks: 1795.2 }, "mainnet")).toContain(
+      "at the target pace",
+    );
+  });
+
+  it("counts Shrincsnet's period as two weeks of blocks 150 seconds apart", () => {
+    expect(periodBlocks("mainnet")).toBe(2016);
+    expect(periodBlocks("shrincsnet")).toBe(8064);
+    const there = { ...reply, remainingBlocks: 1170, expectedBlocks: 6894 };
+    expect(periodText(there, "shrincsnet")).toBe("6 894 of 8 064 blocks");
+    expect(paceText(there, "shrincsnet")).toBe(
+      "Blocks are arriving at the target pace of one every 2.5 minutes.",
+    );
   });
 
   it("says when the next adjustment is due", () => {

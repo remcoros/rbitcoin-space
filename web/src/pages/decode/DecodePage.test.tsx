@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "../../components/test-utils";
+import { mount, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import DecodePage from "./DecodePage";
 import { isDecoded, readFragment, splitHost } from "./decode";
@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 const text = (el: HTMLElement) => (el.textContent ?? "").replaceAll(" ", " ");
-const shows = async (el: HTMLElement, s: string) => vi.waitFor(() => expect(text(el)).toContain(s));
+const shows = async (el: HTMLElement, s: string) => waitFor(() => expect(text(el)).toContain(s));
 const open = (pasted: string) =>
   mount(() => <DecodePage />, `/decode#${encodeURIComponent(pasted)}`);
 const json =
@@ -293,7 +293,7 @@ describe("asking the service an LNURL names", () => {
     const box = el.querySelector("textarea") as HTMLTextAreaElement;
     box.value = "satoshi@bitcoin.or";
     box.dispatchEvent(new Event("input", { bubbles: true }));
-    await vi.waitFor(() => expect(aborted).toBe(1));
+    await waitFor(() => expect(aborted).toBe(1));
     expect(text(el)).not.toContain("From the service");
     box.value = "satoshi@bitcoin.org";
     box.dispatchEvent(new Event("input", { bubbles: true }));

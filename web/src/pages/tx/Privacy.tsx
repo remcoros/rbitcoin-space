@@ -3,7 +3,6 @@
 // The words are all in privacytext.ts; this file only lays them out, as text nodes.
 import { createMemo, For, onCleanup, Show } from "solid-js";
 import { More } from "../../components/More";
-import { SectionHeader } from "../../components/SectionHeader";
 import type { PrivacyReport } from "../../lib/privacy";
 import {
   CHECKS,
@@ -279,40 +278,15 @@ function Partial(props: { lines: Sentence[] }) {
 export const LIST_ID = "pv-list";
 
 /**
- * On the transaction page. Beside the flow (`rail`), its own panel in the side column, always
- * with its heading: before "Details" with something to report, after it with nothing. Under the flow (`under`, a narrow screen), quiet, in the flow's own panel; with
- * nothing to show, one muted line and no heading.
+ * On the transaction page, under the flow, quiet, in the flow's own panel; with nothing to show,
+ * one muted line and no heading.
  */
-export function TxPrivacy(props: { report: PrivacyReport; place: "rail" | "under" }) {
+export function TxPrivacy(props: { report: PrivacyReport }) {
   const w = useWords(
     () => props.report,
     () => false,
   );
-  return (
-    <Show
-      when={props.place === "under"}
-      fallback={
-        <section class="pv-rail" id={LIST_ID} aria-labelledby="pv-rail-title">
-          <SectionHeader title={LIST_TITLE} id="pv-rail-title" />
-          <Show
-            when={w.said().length > 0}
-            fallback={
-              <p class="pv-none">
-                <Eye tone="neutral" />
-                {w.nothing()}
-              </p>
-            }
-          >
-            <FindingList said={w.said()} />
-          </Show>
-          <Partial lines={w.partial()} />
-          <WhatThisChecks />
-        </section>
-      }
-    >
-      <Under w={w} />
-    </Show>
-  );
+  return <Under w={w} />;
 }
 
 function Under(props: { w: ReturnType<typeof useWords> }) {

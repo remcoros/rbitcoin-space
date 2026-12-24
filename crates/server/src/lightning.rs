@@ -1240,10 +1240,13 @@ fn block_json(b: &store_ln::Block) -> Value {
     json!({ "height": b.height, "hash": b.hash.to_string(), "time": b.time })
 }
 
-/// A stored channel, with its nodes' aliases from the live graph when it holds them. An alias
-/// is gossip: serialized as a JSON string, never interpreted.
-fn channel_json(c: &Channel, aliases: &HashMap<[u8; 33], String>) -> Value {
-    let node = |id: &[u8; 33]| json!({ "id": hex(id), "alias": aliases.get(id) });
+/// A stored channel, with its nodes' aliases and colours from the live graph when it holds them.
+/// An alias is gossip: serialized as a JSON string, never interpreted.
+fn channel_json(c: &Channel, names: &HashMap<[u8; 33], Name>) -> Value {
+    let node = |id: &[u8; 33]| {
+        let n = names.get(id);
+        json!({ "id": hex(id), "alias": n.and_then(|n| n.alias.as_deref()), "color": n.and_then(|n| n.color.as_deref()) })
+    };
     json!({
         "id": scid_text(c.open.scid),
         "scid": c.open.scid.to_string(),
@@ -1264,15 +1267,28 @@ fn channel_json(c: &Channel, aliases: &HashMap<[u8; 33], String>) -> Value {
     })
 }
 
-/// The aliases of `channels`' nodes, from the index (none before the first).
-fn aliases(l: &Lightning, channels: &[Channel]) -> HashMap<[u8; 33], String> {
+/// What the graph says a node is called and its colour: both its own claims.
+struct Name {
+    alias: Option<String>,
+    color: Option<String>,
+}
+
+/// The aliases and colours of `channels`' nodes, from the index (none before the first).
+fn aliases(l: &Lightning, channels: &[Channel]) -> HashMap<[u8; 33], Name> {
     let Some(index) = l.index() else {
         return HashMap::new();
     };
     channels
         .iter()
         .flat_map(|c| [c.open.node_one, c.open.node_two])
-        .filter_map(|id| Some((id, index.node(&id)?.alias()?.to_owned())))
+        .filter_map(|id| {
+            let n = index.node(&id)?;
+            let name = Name {
+                alias: n.alias().map(str::to_owned),
+                color: nodes::color(n),
+            };
+            Some((id, name))
+        })
         .collect()
 }
 

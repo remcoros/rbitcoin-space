@@ -31,7 +31,7 @@ function box() {
   el.hasPointerCapture = () => false;
   createRoot((d) => {
     dispose = d;
-    dragScroll(el);
+    dragScroll()(el);
   });
   const followed = vi.fn<() => void>();
   link.addEventListener("click", (e) => {

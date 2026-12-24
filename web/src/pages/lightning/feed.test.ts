@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  capacityShare,
+  closedIn,
   drawnDays,
   feedTopic,
   isCloses,
   MIN_DAYS,
   isFeedEvent,
+  isFlows,
   KEEP,
   moversFor,
   place,
@@ -132,5 +135,40 @@ describe("movers", () => {
     expect(
       moversFor(movers({ capacity_up: [], capacity_down: [] }), "capacity", "either"),
     ).toStrictEqual([]);
+  });
+});
+
+describe("the lane's spans", () => {
+  const span = (time: number, opened = 0) => ({
+    time,
+    opened,
+    cooperative: 2,
+    force: 1,
+    penalty: 1,
+    other: 0,
+  });
+  const flows = { period: "1w", time: 100, step: 10, spans: [span(0, 3), span(10, 5)] };
+
+  it("reads a flows answer, and refuses one it cannot draw", () => {
+    expect(isFlows(flows)).toBe(true);
+    expect(isFlows({ ...flows, step: 0 })).toBe(false);
+    expect(isFlows({ ...flows, spans: [{ ...span(0), opened: "3" }] })).toBe(false);
+    expect(isFlows({ ...flows, period: undefined })).toBe(false);
+  });
+
+  it("counts every close in a span, whatever its kind", () => {
+    expect(closedIn(span(0))).toBe(4);
+  });
+});
+
+describe("a feed row's capacity bar", () => {
+  it("spans 10 000 sats to 10 BTC on a log scale, a sliver at least", () => {
+    expect(capacityShare(1e9)).toBe(1);
+    expect(capacityShare(5e9)).toBe(1);
+    expect(capacityShare(1e6)).toBeCloseTo(0.4);
+    expect(capacityShare(1e8)).toBeCloseTo(0.8);
+    expect(capacityShare(1e4)).toBe(0.04);
+    expect(capacityShare(0)).toBe(0.04);
+    expect(capacityShare(Number.NaN)).toBe(0.04);
   });
 });

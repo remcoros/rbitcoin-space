@@ -11,8 +11,7 @@ import {
   transactionsTopic,
 } from "../../lib/mempool-topics";
 import type { Network } from "../../lib/network";
-import { projectedTopic } from "../../lib/projected-topic";
-import { createPoll, type Feed } from "./feeds";
+import { createPoll, type Feed } from "../../lib/feeds";
 import {
   figuresFromSummary,
   figuresFromTopic,
@@ -20,7 +19,8 @@ import {
   isRecentList,
   type MempoolFigures,
 } from "./mempool";
-import { EMPTY_MODEL, type ProjectionModel, receive } from "./projection";
+import { createProjection } from "../../components/strip/PageStrip";
+import type { ProjectionModel } from "../../components/strip/projection";
 
 /** How often the fallback asks. Tip and mempool answers are cached for a second on the server. */
 const MEMPOOL_MS = 10_000;
@@ -45,7 +45,6 @@ export function createLiveMempool(network: Network, status: Accessor<LiveStatus>
   const [off, setOff] = createSignal(false);
   const [state, setState] = createSignal<MempoolState>();
   const [seen, setSeen] = createSignal<SeenTxs>();
-  const [projection, setProjection] = createSignal<ProjectionModel>(EMPTY_MODEL);
   const [silent, setSilent] = createSignal(false);
   const grace = setTimeout(() => setSilent(true), TOPIC_GRACE_MS);
   onCleanup(() => clearTimeout(grace));
@@ -69,18 +68,11 @@ export function createLiveMempool(network: Network, status: Accessor<LiveStatus>
       // Each message is the whole state: the snapshot after a reconnect replaces what was missed.
     },
   });
-  useTopic(projectedTopic, {
-    message: (m) => {
-      setOff(m.type === "off");
-      setProjection((p) => receive(p, m, Date.now()));
-    },
-    resync: () => {
-      // Each message is the whole state: the snapshot after a reconnect replaces what was missed.
-    },
-  });
+  const { projection, off: projectionOff } = createProjection();
 
-  const live = () => status() === "live" && !off();
-  const down = () => off() || status() === "reconnecting" || status() === "offline";
+  const live = () => status() === "live" && !off() && !projectionOff();
+  const down = () =>
+    off() || projectionOff() || status() === "reconnecting" || status() === "offline";
   // A topic sends only when its state changes, so silence after its first state is not a fault:
   // the server says `stale` when it loses its node. Silence before it is a server still starting.
   const polling = {

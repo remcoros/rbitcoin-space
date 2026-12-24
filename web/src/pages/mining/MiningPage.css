@@ -307,7 +307,6 @@
     height: 1.5em;
     font-size: var(--text-xs);
     line-height: 1.5;
-    color: var(--color-text-muted);
     text-align: center;
     white-space: nowrap;
     overflow: hidden;
@@ -461,6 +460,38 @@
     color: inherit;
   }
 
+  /* Under each figure, its course or its progress, on a line held whether there is one or not. */
+  .mining-fig__graphic {
+    display: flex;
+    align-items: center;
+    height: 24px;
+    margin-top: auto;
+    padding-top: var(--space-1);
+  }
+  .mining-fig__graphic .mining-epoch {
+    flex: 1;
+    margin: 0;
+  }
+  .mining-spark {
+    display: block;
+    width: 100%;
+    height: 22px;
+    overflow: visible;
+  }
+  .mining-spark path {
+    fill: none;
+    stroke-width: 1.5px;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .mining-spark__line {
+    stroke: var(--series-1);
+  }
+  .mining-spark__step {
+    stroke: var(--series-2);
+    stroke-dasharray: 4 3;
+  }
+
   /* The retarget period as a bar: mined so far, and a tick where ten-minute blocks would be. */
   .mining-epoch {
     position: relative;
@@ -549,6 +580,166 @@
   .mining-tab:focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 1px;
+  }
+
+  /* The period woven by pool: a row a day, each block a stripe, the most rows its period can draw
+     held while it loads and after, so a period with fewer moves nothing below it. */
+  .mining-weave {
+    --row: 12px;
+    --gap: 3px;
+    min-height: calc(var(--rows) * (var(--row) + var(--gap)) + 1.6em);
+    margin-bottom: var(--space-3);
+  }
+  .mining-weave--many {
+    --row: 6px;
+    --gap: 2px;
+  }
+  .mining-weave__rows {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--gap) var(--space-2);
+    border-radius: var(--radius-s);
+  }
+  .mining-weave__rows:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 3px;
+  }
+  .mining-weave__label {
+    font-size: var(--text-xs);
+    line-height: var(--row);
+    color: var(--color-text-muted);
+    text-align: right;
+    white-space: nowrap;
+  }
+  .mining-weave--many .mining-weave__label {
+    overflow: visible;
+    font-size: 0.6875rem;
+  }
+  .mining-weave__row {
+    display: block;
+    width: 100%;
+    height: var(--row);
+  }
+  .mining-weave__row rect {
+    fill: var(--pool-other);
+  }
+  .mining-weave__row .mining-weave__p1 {
+    fill: var(--pool-1);
+  }
+  .mining-weave__row .mining-weave__p2 {
+    fill: var(--pool-2);
+  }
+  .mining-weave__row .mining-weave__p3 {
+    fill: var(--pool-3);
+  }
+  .mining-weave__row .mining-weave__p4 {
+    fill: var(--pool-4);
+  }
+  .mining-weave__row .mining-weave__p5 {
+    fill: var(--pool-5);
+  }
+  .mining-weave__row .mining-weave__p6 {
+    fill: var(--pool-6);
+  }
+  .mining-weave__row .mining-weave__p7 {
+    fill: var(--pool-7);
+  }
+  .mining-weave__row .mining-weave__p8 {
+    fill: var(--pool-8);
+  }
+  .mining-weave__row .mining-weave__p9 {
+    fill: var(--pool-9);
+  }
+  .mining-weave__row .mining-weave__p10 {
+    fill: var(--pool-10);
+  }
+  .mining-weave__row .mining-weave__p11 {
+    fill: var(--pool-11);
+  }
+  .mining-weave__row .mining-weave__p12 {
+    fill: var(--pool-12);
+  }
+  .mining-weave__row .mining-weave__on {
+    fill: none;
+    stroke: var(--color-text);
+    stroke-width: 2px;
+    vector-effect: non-scaling-stroke;
+  }
+  .mining-weave__reading {
+    min-height: 1.4em;
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+    overflow-wrap: anywhere;
+  }
+
+  /* A past adjustment's size, from the middle: up to the right, down to the left. */
+  .mining-change {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .mining-diverge {
+    position: relative;
+    display: block;
+    flex: none;
+    width: 64px;
+    height: 8px;
+  }
+  .mining-diverge::before {
+    content: "";
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    left: 50%;
+    width: 1px;
+    background: var(--color-line-strong);
+  }
+  .mining-diverge__bar {
+    position: absolute;
+    inset-block: 0;
+    width: max(1.5px, calc(var(--size) * 50%));
+    border-radius: var(--radius-s);
+  }
+  .mining-diverge__bar--up {
+    left: 50%;
+    background: var(--series-1);
+  }
+  .mining-diverge__bar--down {
+    right: 50%;
+    background: var(--series-2);
+  }
+
+  /* The fee key under the fee columns. */
+  .mining-feekey {
+    margin-top: var(--space-3);
+  }
+  .mining-feekey__title {
+    margin: 0 0 var(--space-1);
+    font-size: var(--text-xs);
+    color: var(--color-text-muted);
+  }
+
+  /* A pool's share beside its figure: a short bar in its colour, the largest pool's full. */
+  .mining-share {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .mining-share__track {
+    display: block;
+    width: 32px;
+    height: 6px;
+    overflow: hidden;
+    border-radius: var(--radius-pill);
+    background: var(--color-surface-sunken);
+  }
+  .mining-share__track > span {
+    display: block;
+    width: calc(var(--p) * 100%);
+    min-width: 2px;
+    height: 100%;
   }
 
   /* Pools: the share bar is the table's key, and each row repeats its pool's colour. */
@@ -737,6 +928,10 @@
   @media (max-width: 23.75em) {
     .mining-fig__value {
       font-size: var(--text-md);
+    }
+    /* The share's bar gives way before any column does: the figure beside it says the same. */
+    .mining-share__track {
+      display: none;
     }
   }
   /* A large text size: regtest's difficulty is wider than half the panel, so one to a row. */

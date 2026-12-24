@@ -6,11 +6,15 @@ import {
   For,
   Match,
   onCleanup,
+  onSettled,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Amount, Sats } from "../../components/Amount";
+import { createMarkSlot, type OfferMark, type StripMark } from "../../components/strip/mark";
+import { PageStrip } from "../../components/strip/PageStrip";
 import { FeeRate } from "../../components/FeeRate";
 import { Note } from "../../components/Note";
 import { Hash, HashFull } from "../../components/Hash";
@@ -43,9 +47,11 @@ import { CompareLine } from "./Compare";
 import { Flow, type Selection } from "./Flow";
 import { Inspector } from "./Inspector";
 import { LookalikeNotice, lookalikeTitle, marksOf } from "./Lookalike";
-import { Chain, Follow, Group, leftWithParent, LiveState, POLL_MS, Strip } from "./Live";
+import { arm, chime, chimeOn } from "../../lib/chime";
+import { Chain, ChimeToggle, Follow, Group, leftWithParent, LiveState, POLL_MS } from "./Live";
 import {
   announcement as sayChange,
+  confirmedWhileOpen,
   LEFT_WITH_PARENT,
   answered,
   EMPTY,
@@ -64,8 +70,6 @@ import {
   type Replacements,
   type Shown,
   shown,
-  type StripPlace,
-  stripPlace,
 } from "./state";
 import { confirmations, features, isCoinbase, isTxid, lockTimeMeaning, vsize } from "./tx";
 import { checkPrivacy } from "../../lib/privacy";
@@ -95,17 +99,35 @@ export default function TransactionPage() {
   const params = useParams<{ txid: string }>();
   const network = useNetwork();
   const id = () => (isTxid(params.txid) ? params.txid.toLowerCase() : null);
-  usePageTitle(() => (id() ? `Transaction ${truncateMiddle(id() ?? "")}` : "Transaction"));
+  // Confirmed while the tab was in the background: said in the tab's title until it is looked at.
+  const [unseen, setUnseen] = createSignal(false);
+  usePageTitle(
+    () =>
+      `${unseen() ? "✓ Confirmed: " : ""}${id() ? `Transaction ${truncateMiddle(id() ?? "")}` : "Transaction"}`,
+  );
+  // Where it is, on the block strip above the page: set by the page once it knows.
+  const [mark, offerMark] = createMarkSlot();
   return (
-    <div class="wrap tx-page">
-      <Show
-        when={id() ? `${network()}/${id()}` : null}
-        keyed
-        fallback={<BadInput value={params.txid} />}
-      >
-        {(key) => <TransactionView txid={key.slice(key.indexOf("/") + 1)} />}
+    <>
+      <Show when={id()}>
+        <PageStrip mark={mark} />
       </Show>
-    </div>
+      <div class="wrap tx-page">
+        <Show
+          when={id() ? `${network()}/${id()}` : null}
+          keyed
+          fallback={<BadInput value={params.txid} />}
+        >
+          {(key) => (
+            <TransactionView
+              txid={key.slice(key.indexOf("/") + 1)}
+              onMark={offerMark}
+              onUnseen={setUnseen}
+            />
+          )}
+        </Show>
+      </div>
+    </>
   );
 }
 
@@ -134,7 +156,13 @@ function BadInput(props: { value: string }) {
   );
 }
 
-function TransactionView(props: { txid: string }) {
+function TransactionView(props: {
+  txid: string;
+  /** Says where it is on the page's block strip, or nothing. */
+  onMark: OfferMark;
+  /** Whether it confirmed while the tab was in the background and has not been looked at since. */
+  onUnseen: (unseen: boolean) => void;
+}) {
   const network = useNetwork();
   const [tx, { refetch }] = createApi<Transaction>(() => `/tx/${props.txid}`, { cached: true });
   // Fetched alongside the transaction rather than after it, so neither waits on the other.
@@ -188,11 +216,10 @@ function TransactionView(props: { txid: string }) {
   const live = createMemo(() => liveness(model(), socket(), quiet()));
   const shownNow = createMemo(() => shown(model(), live() === "live"));
   createEffect(
-    () => tx.state,
-    () => {
-      const t = ready();
+    () => [ready(), missing()] as const,
+    ([t, gone]) => {
       if (t) setModel((m) => answered(m, t.status, txAsked, txReq));
-      else if (missing()) setModel((m) => answered(m, "missing", txAsked, txReq));
+      else if (gone) setModel((m) => answered(m, "missing", txAsked, txReq));
     },
   );
 
@@ -260,11 +287,12 @@ function TransactionView(props: { txid: string }) {
     }
     checking = true;
     again = false;
-    const asked = model().clock;
+    // As of the ask: a poll's first check starts inside an effect's callback.
+    const asked = untrack(model).clock;
     const req = ++requests;
     try {
       try {
-        const next = await fetchApi<TxStatus>(network(), `/tx/${props.txid}/status`, {
+        const next = await fetchApi<TxStatus>(untrack(network), `/tx/${props.txid}/status`, {
           signal: controller.signal,
         });
         setModel((m) => answered(m, next, asked, req));
@@ -359,8 +387,9 @@ function TransactionView(props: { txid: string }) {
   createEffect(
     () => shownNow().kind,
     (kind) => {
-      if (missing() && (kind === "mempool" || kind === "confirmed")) {
-        txAsked = model().clock;
+      // As the kind changes: whether it was missing then, and the clock it is asked at.
+      if (untrack(missing) && (kind === "mempool" || kind === "confirmed")) {
+        txAsked = untrack(model).clock;
         txReq = ++requests;
         refetch();
       }
@@ -394,10 +423,14 @@ function TransactionView(props: { txid: string }) {
   };
   // The page's own abort signal, not the request's: an answer a newer request replaced still
   // records what it learned in the model.
-  const [replacements] = createRequest(replacementsKey, async () => {
+  const replacementsAsk = () => {
+    const k = replacementsKey();
+    return k !== false && ([network(), k] as const);
+  };
+  const [replacements] = createRequest(replacementsAsk, async ([n]) => {
     try {
       const r = parseReplacements(
-        await fetchApp<unknown>(network(), `/tx/${props.txid}/replacements`, {
+        await fetchApp<unknown>(n, `/tx/${props.txid}/replacements`, {
           signal: controller.signal,
           cached: true,
         }),
@@ -469,8 +502,11 @@ function TransactionView(props: { txid: string }) {
   const fallbackRelatives = (id: string, epoch: number) =>
     lastRelatives?.txid === id && lastRelatives.epoch === epoch ? lastRelatives.value : null;
   const [relativesRes, { refetch: refetchRelatives }] = createRequest(
-    relativesKey,
-    async (_key, signal) => {
+    () => {
+      const k = relativesKey();
+      return k !== false && ([network(), k] as const);
+    },
+    async ([n], signal) => {
       const id = props.txid;
       const epoch = activeEpoch;
       const reqId = ++relativesReqId;
@@ -482,7 +518,7 @@ function TransactionView(props: { txid: string }) {
       const deadline = setTimeout(() => reqAbort.abort(), RELATIVES_TIMEOUT_MS);
       try {
         const parsed = parseRelatives(
-          await fetchApp<unknown>(network(), `/tx/${id}/relatives`, { signal: reqAbort.signal }),
+          await fetchApp<unknown>(n, `/tx/${id}/relatives`, { signal: reqAbort.signal }),
         );
         if (signal.aborted || reqAbort.signal.aborted || epoch !== activeEpoch) {
           return { epoch, value: fallbackRelatives(id, epoch) };
@@ -541,21 +577,48 @@ function TransactionView(props: { txid: string }) {
   createEffect(childNow, (is, was) => {
     if (is && was !== true) say(LEFT_WITH_PARENT);
   });
-  const [justConfirmed, setJustConfirmed] = createSignal(false);
   const [reorged, setReorged] = createSignal<number>();
-  createEffect(shownNow, (after, before) => {
-    if (!before) return;
-    const said = sayChange(before, after, childNow());
-    if (said !== undefined) say(said);
-    if (after.kind === "confirmed") {
-      // Once, when it confirms; the block's time arriving a moment later changes nothing.
-      if (before.kind !== "confirmed") setJustConfirmed(before.kind === "mempool");
-      setReorged(undefined);
-    } else {
-      setJustConfirmed(false);
-      if (after.kind === "mempool" && before.kind === "confirmed") setReorged(before.height);
-    }
+  createEffect(
+    () => [shownNow(), childNow()] as const,
+    ([after, child], prev) => {
+      const before = prev?.[0];
+      // Only a change of state is said; one of `child` alone is the effect above's.
+      if (!before || before === after) return;
+      const said = sayChange(before, after, child);
+      if (said !== undefined) say(said);
+      if (confirmedWhileOpen(before, after)) {
+        chime();
+        if (document.visibilityState === "hidden") props.onUnseen(true);
+      } else if (after.kind !== "confirmed") {
+        // Sent back by a reorganisation before the tab was looked at: the title no longer holds.
+        props.onUnseen(false);
+      }
+      if (after.kind === "confirmed") {
+        setReorged(undefined);
+      } else if (after.kind === "mempool" && before.kind === "confirmed") {
+        setReorged(before.height);
+      }
+    },
+  );
+
+  const seen = () => {
+    if (document.visibilityState === "visible") props.onUnseen(false);
+  };
+  document.addEventListener("visibilitychange", seen);
+  onCleanup(() => {
+    document.removeEventListener("visibilitychange", seen);
+    props.onUnseen(false);
   });
+  // Waiting to be mined, or for a transaction the node does not know yet to appear: what the
+  // chime is for. The reader's first press or key while it waits lets the browser play it.
+  const waits = () => {
+    const kind = shownNow().kind;
+    return following() && (kind === "mempool" || (missing() && kind === "gone"));
+  };
+  createEffect(
+    () => waits() && chimeOn(),
+    (armed) => (armed ? arm() : undefined),
+  );
 
   const topic = txTopic(props.txid);
   return (
@@ -590,6 +653,9 @@ function TransactionView(props: { txid: string }) {
           <Show when={following()}>
             <LiveState liveness={live()} network={NETWORK_NAMES[network()]} />
           </Show>
+          <Show when={waits()}>
+            <ChimeToggle />
+          </Show>
         </div>
         <HashFull value={props.txid} copyLabel="Copy transaction ID" />
       </header>
@@ -616,7 +682,7 @@ function TransactionView(props: { txid: string }) {
               confs={confs()}
               spends={spends}
               spendsTip={spendsTip}
-              justConfirmed={justConfirmed()}
+              onMark={props.onMark}
               reorged={reorged()}
               replaced={replaced()}
               versions={replacements()?.versions}
@@ -808,7 +874,8 @@ function Body(props: {
   confs: number | undefined;
   spends: () => Outspend[] | null | undefined;
   spendsTip: () => ChainTip | undefined;
-  justConfirmed: boolean;
+  /** Says where it is on the page's block strip, or nothing. */
+  onMark: OfferMark;
   /** The height of the block that held it, when a reorganisation sent it back to the mempool. */
   reorged: number | undefined;
   /** What it replaced, as far as the server remembers. */
@@ -836,19 +903,10 @@ function Body(props: {
   // after it loads. A coinbase has no sender to give away and shows nothing.
   const privacy = createMemo(() => checkPrivacy(props.tx));
   const privacyMarks = createMemo(() => cardMarks(shownFindings(privacy(), false)));
-  // Wide, the list is a panel of its own in the side column, first when it has something to say;
-  // narrower, it sits under the flow and the summary carries a line that leads to it
-  // (docs/DESIGN.md "Transaction").
-  // Findings, or only part checked: what the summary's line counts.
-  const reported = () => sayCount(privacy()) !== null;
-  const stackedQuery = matchMedia(`(max-width: ${STACKED})`);
-  const [stacked, setStacked] = createSignal(stackedQuery.matches);
-  const onStacked = (e: MediaQueryListEvent) => setStacked(e.matches);
-  stackedQuery.addEventListener("change", onStacked);
-  onCleanup(() => stackedQuery.removeEventListener("change", onStacked));
+  // The list sits under the flow, in its panel, beside the cards it marks; the summary carries a
+  // line that leads to it (docs/DESIGN.md "Transaction").
 
-  // Wide, the inspector opens in the side panel beside the flow, so nothing moves; narrower, the
-  // panel is under the flow, and what opened is brought into view.
+  // The inspector opens under the flow, above the details, and what opened is brought into view.
   const select = (s: Selection) => {
     const cur = selected();
     if (cur && cur.side === s.side && cur.index === s.index) {
@@ -859,15 +917,13 @@ function Body(props: {
       return;
     }
     setSelected(s);
-    const under = stacked();
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     requestAnimationFrame(() => {
-      if (under) {
-        inspectorHeading?.scrollIntoView({
-          block: "nearest",
-          behavior: reduce ? "auto" : "smooth",
-        });
-      }
+      // To the top, under the header, so its facts are in view and not only its heading.
+      inspectorHeading?.scrollIntoView({
+        block: "start",
+        behavior: reduce ? "auto" : "smooth",
+      });
       inspectorHeading?.focus({ preventScroll: true });
     });
   };
@@ -1014,16 +1070,23 @@ function Body(props: {
     if (!judged() || props.spends() === undefined) return false;
     return `${at?.block_height}:${at?.block_hash}`;
   };
-  const [verdict] = createRequest(verdictKey, async (key, signal) => {
+  // Its rate and parents never change for one transaction: they ride along, asking nothing more.
+  const verdictAsk = () => {
+    const k = verdictKey();
+    return (
+      k !== false && ([network(), k, rate(), parentsOf(props.tx.vin ?? []).join(" ")] as const)
+    );
+  };
+  const [verdict] = createRequest(verdictAsk, async ([n, key, own, parents], signal) => {
     const [h = "", block = ""] = key.split(":");
     const height = Number(h);
     try {
       return await judgeFee({
-        rate: rate(),
+        rate: own,
         block,
         height,
-        parents: parentsOf(props.tx.vin ?? []),
-        summary: async () => (await fetchSummaries(network(), [block], signal)).get(block),
+        parents: parents === "" ? [] : parents.split(" "),
+        summary: async () => (await fetchSummaries(n, [block], signal)).get(block),
         // Spends answered before this block was known (asked as it arrived, before a live
         // confirmation, or while another block held it at this height) cannot show a child mined
         // in it: they are asked again.
@@ -1033,11 +1096,11 @@ function Body(props: {
           const sameLoad = props.tx.status.block_hash === block;
           return sameLoad && tip !== undefined && tip.height >= height
             ? { value, tip }
-            : fetchStamped<Outspend[]>(network(), `/tx/${props.tx.txid}/outspends`, {
+            : fetchStamped<Outspend[]>(n, `/tx/${props.tx.txid}/outspends`, {
                 signal,
               });
         },
-        status: (txid) => fetchStamped<TxStatus>(network(), `/tx/${txid}/status`, { signal }),
+        status: (txid) => fetchStamped<TxStatus>(n, `/tx/${txid}/status`, { signal }),
       });
     } catch {
       return undefined;
@@ -1071,29 +1134,49 @@ function Body(props: {
   const totalOut = () => props.tx.vout.reduce((sum, o) => sum + o.value, 0);
   const ins = () => props.tx.vin?.length ?? 0;
   const outs = () => props.tx.vout.length;
-  /** Where it sits on the strip: in its projected block, or past the line in its own. */
-  const stripAt = (): StripPlace | undefined => {
-    if (confirmed()) return stripPlace({ confirmations: props.confs });
-    const p = mempool()?.position;
-    return p ? stripPlace({ position: p }) : undefined;
-  };
-  // A coinbase pays no fee rate, and fee colour is for fees.
-  const stripColor = () => {
-    const p = mempool()?.position;
-    if (p) return feeColor(p.effectiveRate);
-    const r = rate();
-    return r === undefined ? "var(--color-text-muted)" : feeColor(r);
-  };
   /** How many confirmations it has, against the six most wait for or a reward's hundred. */
-  const confirmedSub = (): string => {
+  const confirmedSub = (): string => confirmationsLine(props.confs);
+  /** A count of confirmations in words, against the six most wait for or a reward's hundred. */
+  const confirmationsLine = (c: number | undefined): string => {
     if (genesis()) return "Never spendable";
-    const c = props.confs;
     if (c === undefined) return "";
     const target = coinbase() ? MATURE : SETTLED;
     if (c < target) return `${groupDigits(c)} of ${groupDigits(target)} confirmations`;
     const count = plural(c, "confirmation");
     return coinbase() ? `Spendable: ${count}` : count;
   };
+  /** What is ahead of it in the queue, in a few words. */
+  const aheadShort = (p: { aheadTxs: number }) =>
+    p.aheadTxs === 0
+      ? "Nothing ahead"
+      : `${groupDigits(p.aheadTxs)} tx${p.aheadTxs === 1 ? "" : "s"} ahead`;
+  // Where it is on the block strip above the page: its projected block, at its depth there in the
+  // fee colour of the group it will be mined with, or its own block once mined.
+  const mark = createMemo((): StripMark | undefined => {
+    const st = status();
+    const subject = props.tx.txid;
+    if (confirmed() && st?.block_height !== undefined && st.block_hash !== undefined) {
+      const height = st.block_height;
+      return {
+        subject,
+        at: { height, hash: st.block_hash },
+        title: "This transaction",
+        // Counted from the strip's own tip, which moves on after the page stops following.
+        detail: (top: number) => confirmationsLine(Math.max(1, top - height + 1)),
+      };
+    }
+    const p = mempool()?.position;
+    if (!p || props.liveness === "off") return undefined;
+    return {
+      subject,
+      at: { projected: p.block },
+      aheadVsize: p.aheadVsize,
+      color: feeColor(p.effectiveRate),
+      title: "This transaction",
+      detail: aheadShort(p),
+    };
+  });
+  onSettled(() => props.onMark(mark));
   /** Why there is no place in the queue to show, in a few words. */
   const unplaced = () =>
     props.liveness === "off"
@@ -1145,11 +1228,6 @@ function Body(props: {
                       <span class="visually-hidden">block </span>
                       <span class="num">{groupDigits(st().block_height ?? Number.NaN)}</span>
                     </Link>
-                    <Strip
-                      place={stripAt() ?? stripPlace({ confirmations: undefined })}
-                      color={stripColor()}
-                      landed={props.justConfirmed}
-                    />
                     <span class="tx-answer__sub">{confirmedSub()}</span>
                   </dd>
                 </>
@@ -1165,7 +1243,6 @@ function Body(props: {
                       fallback={
                         <>
                           <span class="tx-answer__value">{MISSING}</span>
-                          <span class="tx-strip" aria-hidden="true" />
                           <span class="tx-answer__sub">{unplaced()}</span>
                         </>
                       }
@@ -1178,18 +1255,11 @@ function Body(props: {
                           >
                             {placeShort(p())}
                           </Link>
-                          <Strip
-                            place={stripAt() ?? stripPlace({ position: p() })}
-                            color={stripColor()}
-                            landed={false}
-                          />
                           <span
                             class="tx-answer__sub num"
                             title={`${formatSize(p().aheadVsize)} ahead of it`}
                           >
-                            {p().aheadTxs === 0
-                              ? "Nothing ahead"
-                              : `${groupDigits(p().aheadTxs)} tx${p().aheadTxs === 1 ? "" : "s"} ahead`}
+                            {aheadShort(p())}
                           </span>
                         </>
                       )}
@@ -1275,9 +1345,8 @@ function Body(props: {
             </Show>
           </dd>
         </div>
-        {/* Narrow, a row of its own under the figures: the list is under the flow, off the first
-            screen. Wide, the list opens the side column, in sight, so no row. */}
-        <Show when={stacked() && !privacy().coinbase && sayCount(privacy())}>
+        {/* A row of its own under the figures: the list is under the flow, off the first screen. */}
+        <Show when={!privacy().coinbase && sayCount(privacy())}>
           {(line) => (
             <div class="tx-answer__cell tx-answer__cell--privacy">
               <dt class="visually-hidden">Privacy</dt>
@@ -1427,16 +1496,29 @@ function Body(props: {
               setSelected(null);
             }}
           />
-          <Show when={stacked() && !privacy().coinbase}>
-            <TxPrivacy report={privacy()} place="under" />
+          <Show when={!privacy().coinbase}>
+            <TxPrivacy report={privacy()} />
           </Show>
         </section>
 
-        {/* The facts that are left; an input's or output's inspector takes their place. */}
-        <div class={["tx-rail", { "tx-rail--open": selected() !== null }]}>
-          {/* With something to report, the list opens the column, beside the marks it explains. */}
-          <Show when={!stacked() && !privacy().coinbase && reported()}>
-            <TxPrivacy report={privacy()} place="rail" />
+        {/* The facts that are left, under the flow; an input's or output's inspector opens above them. */}
+        <div class="tx-rail">
+          {/* Keyed: each selection mounts fresh, so no "Show all" carries over to another item. */}
+          <Show when={selected()} keyed>
+            {(s) => (
+              <div class="tx-rail__over">
+                <Inspector
+                  tx={props.tx}
+                  selected={s}
+                  outspends={props.spends}
+                  onClose={() => setSelected(null)}
+                  lookalike={marks()}
+                  ref={(el) => {
+                    inspectorHeading = el;
+                  }}
+                />
+              </div>
+            )}
           </Show>
           <section class="tx-rail__details" aria-labelledby="tx-details-title">
             <SectionHeader title="Details" id="tx-details-title" />
@@ -1522,27 +1604,6 @@ function Body(props: {
               {(r) => <Group relatives={r()} txid={props.tx.txid} rate={rate() ?? null} />}
             </Show>
           </section>
-          {/* Nothing to report: one muted panel, after the details. */}
-          <Show when={!stacked() && !privacy().coinbase && !reported()}>
-            <TxPrivacy report={privacy()} place="rail" />
-          </Show>
-          {/* Keyed: each selection mounts fresh, so no "Show all" carries over to another item. */}
-          <Show when={selected()} keyed>
-            {(s) => (
-              <div class="tx-rail__over">
-                <Inspector
-                  tx={props.tx}
-                  selected={s}
-                  outspends={props.spends}
-                  onClose={() => setSelected(null)}
-                  lookalike={marks()}
-                  ref={(el) => {
-                    inspectorHeading = el;
-                  }}
-                />
-              </div>
-            )}
-          </Show>
         </div>
       </div>
       <Show
@@ -1565,9 +1626,6 @@ function Body(props: {
     </>
   );
 }
-
-/** Where the side panel moves under the flow (docs/DESIGN.md "Breakpoints"). */
-const STACKED = "65em";
 
 const plural = (n: number, word: string) => `${groupDigits(n)} ${word}${n === 1 ? "" : "s"}`;
 

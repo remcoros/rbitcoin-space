@@ -1,4 +1,4 @@
-import { onCleanup } from "solid-js";
+import { owned } from "./owned";
 
 /** How far a press moves before it is a drag, not a click. */
 const THRESHOLD = 6;
@@ -10,15 +10,28 @@ const FRICTION = 0.95;
 const MIN_SPEED = 0.02;
 
 /**
- * Use as a `ref` through `owned` (./owned.ts) on anything that scrolls sideways with its scrollbar
- * hidden. A mouse press and drag scrolls it, and on release it glides on and slows, as a swipe
- * does on a touch screen (unless motion is reduced). Touch and pen are left to the browser. A press that moves less than
- * a few pixels is still a click, and a drag released over a link does not follow it. While the
- * mouse is over a box that can scroll, it is marked `data-grab`; while dragging, `data-dragging`.
- * Returns a stop for the glide: call it before scrolling the box from code, since a smooth scroll
- * may not have moved the box by the glide's next frame, which would then carry on over it.
+ * A `ref` for anything that scrolls sideways with its scrollbar hidden (`ref={dragScroll()}`). A
+ * mouse press and drag scrolls it, and on release it glides on and slows, as a swipe does on a
+ * touch screen (unless motion is reduced). Touch and pen are left to the browser. A press that
+ * moves less than a few pixels is still a click, and a drag released over a link does not follow
+ * it. While the mouse is over a box that can scroll, it is marked `data-grab`; while dragging,
+ * `data-dragging`. Its `stop` ends the glide: call it before scrolling the box from code, since a
+ * smooth scroll may not have moved the box by the glide's next frame, which would then carry on
+ * over it. While `still` says so, the box stands still: a press is a click and nothing is marked.
  */
-export function dragScroll(el: HTMLElement): () => void {
+export function dragScroll(
+  still: () => boolean = () => false,
+): ((el: HTMLElement) => void) & { stop: () => void } {
+  let stop: (() => void) | undefined;
+  const ref = owned<HTMLElement>((el) => {
+    const drag = attach(el, still);
+    stop = drag.stop;
+    return drag.detach;
+  });
+  return Object.assign(ref, { stop: () => stop?.() });
+}
+
+function attach(el: HTMLElement, still: () => boolean): { stop: () => void; detach: () => void } {
   let pointer: number | undefined;
   let lastX = 0;
   let dragging = false;
@@ -37,7 +50,7 @@ export function dragScroll(el: HTMLElement): () => void {
   };
   const onEnter = (e: PointerEvent) => {
     if (e.pointerType === "mouse") {
-      el.toggleAttribute("data-grab", el.scrollWidth - el.clientWidth > 1);
+      el.toggleAttribute("data-grab", !still() && el.scrollWidth - el.clientWidth > 1);
     }
   };
   const onDown = (e: PointerEvent) => {
@@ -45,7 +58,7 @@ export function dragScroll(el: HTMLElement): () => void {
     if (e.pointerType !== "mouse" || e.button !== 0) return;
     // A modified click opens a link elsewhere or selects: it stays a click.
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    if (el.scrollWidth - el.clientWidth <= 1) return;
+    if (still() || el.scrollWidth - el.clientWidth <= 1) return;
     pointer = e.pointerId;
     lastX = e.clientX;
     dragging = false;
@@ -128,7 +141,7 @@ export function dragScroll(el: HTMLElement): () => void {
   el.addEventListener("keydown", stopGlide);
   el.addEventListener("click", onClick, true);
   el.addEventListener("dragstart", onDragStart);
-  onCleanup(() => {
+  const detach = () => {
     stopGlide();
     clearTimeout(unclick);
     el.removeEventListener("pointerenter", onEnter);
@@ -140,6 +153,6 @@ export function dragScroll(el: HTMLElement): () => void {
     el.removeEventListener("keydown", stopGlide);
     el.removeEventListener("click", onClick, true);
     el.removeEventListener("dragstart", onDragStart);
-  });
-  return stopGlide;
+  };
+  return { stop: stopGlide, detach };
 }

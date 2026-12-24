@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "../../components/test-utils";
+import { mount, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import MempoolPage from "./MempoolPage";
 import { history, point, T0 } from "./testdata";
@@ -43,7 +43,7 @@ const press = (chart: HTMLElement, key: string) => {
 const button = (el: HTMLElement, name: string) =>
   [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === name);
 const drawn = async (el: HTMLElement) => {
-  await vi.waitFor(() => expect(sizeChart(el)?.querySelector("svg")).toBeInstanceOf(SVGSVGElement));
+  await waitFor(() => expect(sizeChart(el)?.querySelector("svg")).toBeInstanceOf(SVGSVGElement));
   return sizeChart(el) as HTMLElement;
 };
 const subpaths = (d: string | null | undefined) => (d ?? "").match(/M/g)?.length ?? 0;
@@ -52,7 +52,7 @@ describe("mempool history page", () => {
   it("takes the interval from the address, asks for it and marks it current", async () => {
     replies["/app/mempool/history/1w"] = answer(history({ interval: "1w", step: 600 }));
     const el = mount(() => <MempoolPage />, "/mempool?interval=1w");
-    await vi.waitFor(() => expect(requests).toContain("/app/mempool/history/1w"));
+    await waitFor(() => expect(requests).toContain("/app/mempool/history/1w"));
     expect(el.querySelector("[aria-current=page]")?.textContent).toBe("1 w: the last week");
     expect(el.querySelector("a[href='/mempool?interval=2h']")).not.toBeNull();
     expect(el.querySelector("a[href='/mempool?interval=all']")).not.toBeNull();
@@ -60,7 +60,7 @@ describe("mempool history page", () => {
 
   it("asks for the last 24 hours when the address names no interval, on its own network", async () => {
     mount(() => <MempoolPage />, "/signet/mempool?interval=nonsense");
-    await vi.waitFor(() => expect(requests).toContain("/app/mempool/history/24h"));
+    await waitFor(() => expect(requests).toContain("/app/mempool/history/24h"));
   });
 
   it("bridges a few missing minutes, and breaks the line where recording paused longer", async () => {
@@ -136,7 +136,7 @@ describe("mempool history page", () => {
       history({ first: null, points: [], sampled: 0, complete: false }),
     );
     const el = mount(() => <MempoolPage />, "/mempool?interval=2h");
-    await vi.waitFor(() => expect(text(el)).toContain("Nothing recorded yet"));
+    await waitFor(() => expect(text(el)).toContain("Nothing recorded yet"));
     expect(el.querySelector("[role=slider]")).toBeNull();
   });
 
@@ -145,7 +145,7 @@ describe("mempool history page", () => {
       history({ first: T0 - 86_400, points: [], sampled: 0, complete: false }),
     );
     const el = mount(() => <MempoolPage />, "/mempool?interval=2h");
-    await vi.waitFor(() => expect(text(el)).toContain("Nothing recorded in this period"));
+    await waitFor(() => expect(text(el)).toContain("Nothing recorded in this period"));
     expect(text(el)).toContain("Its records begin 11 Nov 2026, 14:00 UTC.");
     expect(el.querySelector(".state a[href='/mempool?interval=all']")?.textContent).toBe(
       "See all of them",
@@ -159,7 +159,7 @@ describe("mempool history page", () => {
         { status: 503, headers: { "retry-after": "1" } },
       );
     const el = mount(() => <MempoolPage />, "/mempool");
-    await vi.waitFor(() => expect(text(el)).toContain("This server keeps no mempool history"));
+    await waitFor(() => expect(text(el)).toContain("This server keeps no mempool history"));
     expect(requests.filter((r) => r.includes("/history/"))).toHaveLength(1);
   });
 
@@ -301,7 +301,7 @@ describe("mempool history page", () => {
     vi.setSystemTime(T0 * 1000 + 30_000);
     replies["/app/mempool/history/2h"] = answer(history());
     mount(() => <MempoolPage />, "/mempool?interval=2h");
-    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(requests).toHaveLength(1));
     await vi.advanceTimersByTimeAsync(32_000);
     expect(requests).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(2000);
@@ -324,7 +324,7 @@ describe("mempool history page", () => {
       });
     });
     mount(() => <MempoolPage />, "/mempool?interval=2h");
-    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    await waitFor(() => expect(requests).toHaveLength(1));
     await vi.advanceTimersByTimeAsync(130_000);
     expect(requests).toHaveLength(1);
     expect(signal?.aborted).toBe(false);

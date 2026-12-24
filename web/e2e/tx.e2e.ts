@@ -7,7 +7,8 @@ test("a confirmed transaction names every output type and links where the money 
   await page.goto(`/regtest/tx/${chain.txs.script_types}`);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Transaction");
   await expect(page.getByText("Confirmed", { exact: true }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: "block 106" })).toHaveAttribute(
+  // The summary's, not the strip's tile for the same block above the page.
+  await expect(page.getByLabel("Summary").getByRole("link", { name: "block 106" })).toHaveAttribute(
     "href",
     `/regtest/block/${chain.blocks[106]}`,
   );
@@ -50,7 +51,9 @@ test("a coinbase shows as new coins and pays no fee", async ({ page, request }) 
   await expect(page.getByRole("button", { name: "Details of input 0" })).toBeVisible();
   await expect(page.getByText("A coinbase,")).toBeVisible();
   // Long past the hundred blocks a reward waits for.
-  await expect(page.getByText(/^Spendable: [\d\u202F]+ confirmations$/)).toBeVisible();
+  await expect(
+    page.getByLabel("Summary").getByText(/^Spendable: [\d\u202F]+ confirmations$/),
+  ).toBeVisible();
 });
 
 test("the genesis coinbase is never called spendable or unspent", async ({ page, request }) => {
@@ -59,7 +62,7 @@ test("the genesis coinbase is never called spendable or unspent", async ({ page,
     await request.get(`/regtest/api/block/${await genesis.text()}/txid/0`)
   ).text();
   await page.goto(`/regtest/tx/${txid}`);
-  await expect(page.getByText("Never spendable")).toBeVisible();
+  await expect(page.getByLabel("Summary").getByText("Never spendable")).toBeVisible();
   await expect(page.getByRole("list", { name: "Outputs" })).toContainText("Unspendable");
   await expect(page.getByRole("list", { name: "Outputs" })).not.toContainText("Unspent");
 });
@@ -222,37 +225,49 @@ test("a confirmed transaction opens with its status, amount, fee and block", asy
   await expect(page.getByRole("list", { name: "Status" })).toHaveCount(0);
 });
 
-test("a card's details open beside the flow on a desktop, moving nothing on the page", async ({
+test("a card's details open under the flow on a desktop, above the details, in view", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Brought into view at once, so what is measured below is where it rests, not mid-glide.
+  await page.emulateMedia({ reducedMotion: "reduce" });
   const spends = page.waitForResponse((r) => r.url().endsWith("/outspends"));
   await page.goto(`/regtest/tx/${chain.txs.script_types}`);
   await spends;
   const outputs = page.getByRole("list", { name: "Outputs" });
   await expect(outputs).toBeVisible();
-  const footer = page.getByRole("contentinfo");
-  const later = outputs.getByRole("listitem").nth(3);
-  const where = async () => ({
-    footer: (await footer.boundingBox())?.y,
-    card: (await later.boundingBox())?.y,
-    height: await page.evaluate(() => document.documentElement.scrollHeight),
-  });
-  const before = await where();
   await page.getByRole("button", { name: "Details of output 0" }).click();
   const inspector = page.getByRole("region", { name: "Output 0" });
   await expect(inspector).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Output 0" })).toBeFocused();
-  // In the side panel, right of the flow, where the details were.
-  const flow = await page.getByRole("region", { name: "Inputs and outputs" }).boundingBox();
-  const box = await inspector.boundingBox();
-  if (!flow || !box) throw new Error("missing flow or inspector");
-  expect(box.x).toBeGreaterThanOrEqual(flow.x + flow.width);
-  expect(box.y).toBeLessThan(flow.y + flow.height);
-  await expect(page.getByRole("region", { name: "Details" })).toBeHidden();
-  expect(await where()).toEqual(before);
+  const heading = page.getByRole("heading", { name: "Output 0" });
+  await expect(heading).toBeFocused();
+  // At the top of the view, so its facts are in sight too, not only its heading.
+  await expect(heading).toBeInViewport();
+  await expect(inspector.locator("dt").first()).toBeInViewport();
+  // In the page's order as it is drawn: back from its heading is the flow above, not the details.
+  // On the page, not the screen: the focus moving scrolls what it lands on into view.
+  const onPage = () =>
+    page.evaluate(() => (document.activeElement?.getBoundingClientRect().y ?? 0) + scrollY);
+  const top = await onPage();
+  await page.keyboard.press("Shift+Tab");
+  expect(await onPage()).toBeLessThan(top);
+  await heading.focus();
+  // Under the flow, across the page, and the details still there under it: measured together.
+  const details = page.getByRole("region", { name: "Details" });
+  await expect(details).toBeVisible();
+  const [flow, box, facts] = await page.evaluate(() =>
+    ["#tx-flow-title", "#tx-inspector", "#tx-details-title"].map((sel) => {
+      const el = document.querySelector(sel);
+      const r = (sel === "#tx-inspector" ? el : el?.closest("section"))?.getBoundingClientRect();
+      return r ? { y: r.y, height: r.height, width: r.width } : undefined;
+    }),
+  );
+  if (!flow || !box || !facts) throw new Error("missing flow, inspector or details");
+  expect(box.y).toBeGreaterThanOrEqual(flow.y + flow.height);
+  expect(box.y + box.height).toBeLessThanOrEqual(facts.y);
+  expect(box.width).toBeGreaterThan(flow.width * 0.9);
   await inspector.getByRole("button", { name: "Close" }).click();
-  await expect(page.getByRole("region", { name: "Details" })).toBeVisible();
+  await expect(inspector).toHaveCount(0);
 });
 
 test("copy and expand are a thumb's target each, apart from the address they sit beside", async ({

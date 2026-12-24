@@ -23,10 +23,12 @@ use logging::events::{
 use node::electrum::Event as ElectrumEvent;
 use node::esplora::{Error as EsploraError, ScriptHash, ScriptRef};
 use node::rpc::Error as RpcError;
+use node::rpc::model::BlockchainInfo;
 use serde_json::{Map, json};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::NetworkContext;
+use crate::config::Network;
 
 /// Time between two RPC checks of one network.
 pub const CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -96,6 +98,22 @@ pub async fn watch(ctx: Arc<NetworkContext>) {
     }
 }
 
+/// What the node says it is when that is not `network`, in at most 16 characters: its chain, or
+/// for a signet signing blocks with another challenge than the network's, `signet:` and the first
+/// eight digits of the node's challenge. `None` when the node is the network's. Every node the
+/// server takes data from for a network is asked this, the observatory's other nodes included.
+pub(crate) fn other_chain(network: Network, info: &BlockchainInfo) -> Option<String> {
+    if info.chain != network.rpc_chain() {
+        return Some(info.chain.chars().take(16).collect());
+    }
+    let want = network.signet_challenge()?;
+    let got = info.signet_challenge.as_deref().unwrap_or_default();
+    (!got.eq_ignore_ascii_case(want)).then(|| {
+        let digits: String = got.chars().take(8).collect();
+        format!("{}:{digits}", info.chain)
+    })
+}
+
 /// What [`check`] carries from one check to the next.
 #[derive(Debug, Default)]
 struct Checks {
@@ -103,6 +121,8 @@ struct Checks {
     failures: u32,
     /// `store_chain_unverified` was written.
     unverified: bool,
+    /// The key was invalidated for the current hold.
+    revoked: bool,
 }
 
 /// One RPC check of [`watch`].
@@ -110,13 +130,17 @@ async fn check(ctx: &NetworkContext, checks: &mut Checks) {
     let network = ctx.config.network.name();
     let store = ctx.blocks.as_ref().map(|t| &t.store);
     let was = ctx.node.get().0;
-    let now = match ctx.rpc.blockchain_info().await {
-        Ok(info) if info.chain != ctx.config.network.rpc_chain() => {
+    let info = ctx.rpc.blockchain_info().await;
+    let other = info
+        .as_ref()
+        .ok()
+        .and_then(|i| other_chain(ctx.config.network, i));
+    let now = match info {
+        Ok(_) if other.is_some() => {
             if was != Rpc::WrongNetwork {
-                let node_chain: String = info.chain.chars().take(16).collect();
                 logging::emit(&RpcWrongNetwork {
                     network,
-                    node_chain: &node_chain,
+                    node_chain: other.as_deref().unwrap_or_default(),
                 });
             }
             if let Some(s) = store {
@@ -162,6 +186,21 @@ async fn check(ctx: &NetworkContext, checks: &mut Checks) {
             Rpc::Unreachable(error)
         }
     };
+    if now == Rpc::WrongNetwork
+        || store.is_some_and(|s| matches!(s.gate(), Gate::Held | Gate::Refused))
+    {
+        // A restart can precede the sampler's next wakeup.
+        if !checks.revoked
+            && let Some(files) = &ctx.sampling_files
+        {
+            checks.revoked = files.revoke().await.is_ok();
+            if !checks.revoked {
+                ctx.nodes.failed(network, "sampling_revoke");
+            }
+        }
+    } else {
+        checks.revoked = false;
+    }
     ctx.node.set(now);
 }
 
@@ -496,12 +535,73 @@ mod tests {
         task
     }
 
+    #[test]
+    fn a_signet_with_another_challenge_is_another_network() {
+        let info = |chain: &str, challenge: Option<&str>| -> BlockchainInfo {
+            let mut v = json!({
+                "chain": chain, "blocks": 500, "headers": 500,
+                "bestblockhash": "00".repeat(32), "bits": "207fffff", "target": "00",
+                "difficulty": 1.0, "time": 1, "mediantime": 1, "verificationprogress": 1.0,
+                "initialblockdownload": false, "chainwork": "00", "size_on_disk": 1,
+                "pruned": false,
+            });
+            if let Some(c) = challenge {
+                v["signet_challenge"] = json!(c);
+            }
+            serde_json::from_value(v).unwrap()
+        };
+        let ours = Network::Shrincsnet.signet_challenge().unwrap();
+        let default = "512103ad5e0edad18cb1f0fc0d28a3d4f1f3e445640337489abb10404f2d1e086be430\
+                       210359ef5021964fe22d6f8e05b2463c9540ce96883fe3b278760f048f5189f2e6c452ae";
+        // SHRINCSnet's node: a signet signing with SHRINCSnet's challenge, in either case.
+        let shrincsnet = Network::Shrincsnet;
+        assert_eq!(other_chain(shrincsnet, &info("signet", Some(ours))), None);
+        let upper = ours.to_uppercase();
+        assert_eq!(other_chain(shrincsnet, &info("signet", Some(&upper))), None);
+        // The default signet's node, or a signet that names no challenge, is not SHRINCSnet's.
+        assert_eq!(
+            other_chain(shrincsnet, &info("signet", Some(default))).as_deref(),
+            Some("signet:512103ad")
+        );
+        assert_eq!(
+            other_chain(shrincsnet, &info("signet", None)).as_deref(),
+            Some("signet:")
+        );
+        assert_eq!(
+            other_chain(shrincsnet, &info("main", None)).as_deref(),
+            Some("main")
+        );
+        // The default signet takes any signet, as before, and other chains name no challenge.
+        for challenge in [Some(ours), Some(default), None] {
+            assert_eq!(
+                other_chain(Network::Signet, &info("signet", challenge)),
+                None
+            );
+        }
+        assert_eq!(other_chain(Network::Mainnet, &info("main", None)), None);
+        assert_eq!(
+            other_chain(
+                Network::Regtest,
+                &info("a-chain-name-longer-than-sixteen", None)
+            )
+            .as_deref(),
+            Some("a-chain-name-lon")
+        );
+    }
+
     #[tokio::test]
     async fn writers_wait_for_the_first_check_and_stop_while_the_node_is_elsewhere() {
         let n = Arc::new(Node::default());
         n.down.store(true, Ordering::SeqCst);
-        let dir = temp("moves");
-        let ctx = context(node(Arc::clone(&n), "regtest").await, &dir);
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = root.0.join("store");
+        let mut ctx = context(node(Arc::clone(&n), "regtest").await, &dir);
+        let keys = root.0.join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        let key = keys.join("regtest.sampling-key");
+        std::fs::write(&key, [0u8; 40]).unwrap();
+        Arc::get_mut(&mut ctx).unwrap().sampling_files =
+            Some(crate::nodes::SamplingFiles::new(&keys, &dir, "regtest"));
         let s = store(&ctx);
         let mut checks = Checks::default();
 
@@ -524,6 +624,7 @@ mod tests {
         *n.chain.lock().unwrap() = "main";
         check(&ctx, &mut checks).await;
         assert_eq!(s.gate(), Gate::Held);
+        assert!(!key.exists());
         let held = pending(&s).await;
         check(&ctx, &mut checks).await;
         assert!(!held.is_finished());
@@ -531,7 +632,29 @@ mod tests {
         check(&ctx, &mut checks).await;
         assert!(matches!(held.await.unwrap(), Err(StoreError::Held)));
         s.write(|_| Ok(())).await.unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn revocation_retries_while_both_volumes_are_unavailable() {
+        let root = crate::test_dir::TempDir::new().unwrap();
+        let dir = root.0.join("store");
+        let keys = root.0.join("detached");
+        let data = root.0.join("bindings");
+        let mut ctx = context(node(Arc::new(Node::default()), "main").await, &dir);
+        Arc::get_mut(&mut ctx).unwrap().sampling_files =
+            Some(crate::nodes::SamplingFiles::new(&keys, &data, "regtest"));
+        let mut checks = Checks::default();
+        for _ in 0..3 {
+            check(&ctx, &mut checks).await;
+            assert!(!checks.revoked);
+            assert_eq!(store(&ctx).gate(), Gate::Held);
+        }
+        std::fs::create_dir(&data).unwrap();
+        let binding = data.join("regtest.sampling-binding");
+        std::fs::write(&binding, [0u8; 32]).unwrap();
+        check(&ctx, &mut checks).await;
+        assert!(checks.revoked);
+        assert!(!binding.exists());
     }
 
     #[tokio::test]

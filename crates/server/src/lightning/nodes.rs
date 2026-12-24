@@ -230,7 +230,8 @@ fn status(s: Option<&String>) -> Result<Status, ApiError> {
 
 // Shared pieces.
 
-fn color(n: &Node) -> Option<String> {
+/// The colour a node announced, as `#rrggbb`: three bytes, so always in that form.
+pub(crate) fn color(n: &Node) -> Option<String> {
     n.announcement.as_ref().map(|a| {
         let [r, g, b] = a.color;
         format!("#{r:02x}{g:02x}{b:02x}")
@@ -324,7 +325,7 @@ fn close_json(c: &Channel) -> Value {
 }
 
 fn summary(n: &Node) -> Value {
-    json!({ "id": hex(&n.id), "alias": n.alias(), "capacity": n.capacity, "channels": n.open() })
+    json!({ "id": hex(&n.id), "alias": n.alias(), "color": color(n), "capacity": n.capacity, "channels": n.open() })
 }
 
 /// The reference writes the key's first 20 hex digits for a node that announced no alias.
@@ -684,6 +685,7 @@ fn peer_json(peer: &[u8; 33], n: Option<&Node>) -> Value {
     json!({
         "id": hex(peer),
         "alias": n.and_then(Node::alias),
+        "color": n.and_then(color),
         "capacity": n.map(|n| n.capacity),
         "channels": n.map(Node::open),
     })
@@ -1181,8 +1183,10 @@ async fn app_block(
     let b = store_ln::in_block(store, hash, BLOCK_ROWS)
         .await
         .map_err(|e| store_error(&e))?;
-    let end =
-        |id: &[u8; 33]| json!({ "id": hex(id), "alias": index.node(id).and_then(Node::alias) });
+    let end = |id: &[u8; 33]| {
+        let n = index.node(id);
+        json!({ "id": hex(id), "alias": n.and_then(Node::alias), "color": n.and_then(color) })
+    };
     let row = |c: &Channel| {
         json!({
             "id": scid_text(c.open.scid),
@@ -1261,6 +1265,7 @@ fn ranked_json(n: &Node) -> Value {
     json!({
         "id": hex(&n.id),
         "alias": n.alias(),
+        "color": color(n),
         "capacity": n.capacity,
         "channels": n.open(),
         "first_seen": n.past.map(|p| p.first_seen),

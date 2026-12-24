@@ -249,26 +249,12 @@
     font-size: var(--text-sm);
     min-width: 0;
   }
-  .pv-under,
-  .pv-rail {
+  .pv-under {
     scroll-margin-top: calc(var(--header-h, 0px) + var(--space-4));
   }
   .pv-under .more,
-  .pv-send .more,
-  .pv-rail .more {
+  .pv-send .more {
     margin-top: calc(var(--space-2) * -1);
-  }
-
-  /* The transaction page, wide: a panel of its own in the side column, before "Details" with
-     something to report and after it with nothing, as narrow as the column. */
-  .pv-rail {
-    display: grid;
-    align-content: start;
-    gap: var(--space-3);
-    font-size: var(--text-sm);
-  }
-  .pv-rail .section__head {
-    margin-bottom: 0;
   }
 
   /* Broadcast and the decoder: a neutral notice above the action. */

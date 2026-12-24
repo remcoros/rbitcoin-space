@@ -26,6 +26,13 @@ const ratio = (a: Rgb, b: Rgb) => {
 const mix = (a: Rgb, share: number, b: Rgb): Rgb =>
   a.map((v, i) => v * share + (b[i] ?? 0) * (1 - share)) as Rgb;
 
+/** A number token (a tile's tint) in the block that opens with `opening`. */
+function tint(opening: string, name: string): string | undefined {
+  const start = tokens.indexOf(opening);
+  const body = tokens.slice(start, tokens.indexOf("}", start));
+  return new RegExp(`--${name}: ([\\d.]+);`).exec(body)?.[1];
+}
+
 const light = block(":root {");
 const dark = new Map([...light, ...block(':root[data-theme="dark"] {')]);
 const SURFACES = ["color-bg", "color-surface", "color-surface-raised", "color-surface-sunken"];
@@ -47,11 +54,14 @@ const MARKS = [
   ...range("series", 3),
   "ln-caution",
   "ln-age",
+  "ln-coop",
+  "ln-tor",
   ...range("pool", 12),
   "pool-other",
   "network-signet",
   "network-testnet4",
   "network-testnet5",
+  "network-shrincsnet",
   "network-regtest",
 ];
 
@@ -74,14 +84,12 @@ describe("contrast from the tokens", () => {
   it("keeps the two copies of the dark theme identical", () => {
     const os = block('@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"]) {');
     expect(os).toStrictEqual(block(':root[data-theme="dark"] {'));
-    // The tile tint is a number, not a colour, so block() leaves it out.
-    const tint = (opening: string) => {
-      const start = tokens.indexOf(opening);
-      return /--tile-tint: ([\d.]+)/.exec(tokens.slice(start, tokens.indexOf("}", start)))?.[1];
-    };
-    expect(tint('@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"]) {')).toBe(
-      tint(':root[data-theme="dark"] {'),
-    );
+    // The tile tints are numbers, not colours, so block() leaves them out.
+    const tints = (opening: string) =>
+      ["tile-tint", "tile-tint-projected"].map((name) => tint(opening, name));
+    expect(
+      tints('@media (prefers-color-scheme: dark) {\n  :root:not([data-theme="light"]) {'),
+    ).toStrictEqual(tints(':root[data-theme="dark"] {'));
   });
 
   describe.each([
@@ -94,32 +102,42 @@ describe("contrast from the tokens", () => {
       expect(short(theme, TEXT.slice(0, 6), ["color-accent-soft"], 4.5)).toStrictEqual([]);
       expect(short(theme, ["color-on-accent"], ["color-accent"], 4.5)).toStrictEqual([]);
       expect(short(theme, MARKS, SURFACES, 3)).toStrictEqual([]);
+      // A selected fee key row (the mempool history's) puts its swatch on the accent's soft tint.
+      expect(short(theme, range("fee", 12), ["color-accent-soft"], 3)).toStrictEqual([]);
       // A QR code's card stays light in both themes (components/qr/draw.ts holds a node's ink to this).
       expect(short(theme, ["qr-ink"], ["qr-paper"], 4.5)).toStrictEqual([]);
     });
 
     it(`keeps a block tile's figures readable over its tinted layers, ${name}`, () => {
       const scope = name === "light" ? ":root {" : ':root[data-theme="dark"] {';
-      const start = tokens.indexOf(scope);
-      const body = tokens.slice(start, tokens.indexOf("}", start));
-      const tint = Number(/--tile-tint: ([\d.]+)/.exec(body)?.[1]);
-      expect(tint).toBeGreaterThan(0);
+      const mined = Number(tint(scope, "tile-tint"));
+      const projected = Number(tint(scope, "tile-tint-projected"));
+      expect(mined).toBeGreaterThan(0);
+      // Fainter, so a projected tile still reads as provisional beside a mined one.
+      expect(projected).toBeGreaterThan(0);
+      expect(projected).toBeLessThan(mined);
       const hex = (n: string) => rgb(theme.get(n) ?? "");
-      // Mined tiles are the surface, projected ones the strip's sunken band; the neutral gauge is
-      // the line tone, under the figures until the layers arrive.
-      const faint: string[] = [];
-      for (const text of ["color-text", "color-text-muted"]) {
-        const under = [
-          ...["color-surface", "color-surface-sunken"].flatMap((s) =>
-            range("fee", 12).map((f) => [`${f} on ${s}`, mix(hex(f), tint, hex(s))] as const),
-          ),
-          ["color-line", hex("color-line")] as const,
-        ];
-        for (const [what, bg] of under) {
-          const r = ratio(hex(text), bg);
-          if (r < 4.5) faint.push(`${text} over ${what} ${r.toFixed(2)}`);
-        }
-      }
+      // Only the text colour: over the layers a tile sets muted text to it
+      // (components/strip/BlockStrip.css). Mined
+      // tiles are the surface, or the sunken band while one crosses the line; projected ones
+      // the strip's sunken band. The neutral gauge is the line tone, under the figures until the
+      // layers arrive.
+      const under = [
+        ...(
+          [
+            [mined, "color-surface"],
+            [mined, "color-surface-sunken"],
+            [projected, "color-surface-sunken"],
+          ] as const
+        ).flatMap(([t, s]) =>
+          range("fee", 12).map((f) => [`${f} at ${t} on ${s}`, mix(hex(f), t, hex(s))] as const),
+        ),
+        ["color-line", hex("color-line")] as const,
+      ];
+      const faint = under
+        .map(([what, bg]) => [what, ratio(hex("color-text"), bg)] as const)
+        .filter(([, r]) => r < 4.5)
+        .map(([what, r]) => `color-text over ${what} ${r.toFixed(2)}`);
       expect(faint).toStrictEqual([]);
     });
 
@@ -148,7 +166,7 @@ describe("contrast from the tokens", () => {
 
     it(`keeps a test network's band readable, ${name}`, () => {
       const surface = rgb(theme.get("color-surface") ?? "");
-      for (const net of ["signet", "testnet4", "testnet5", "regtest"]) {
+      for (const net of ["signet", "testnet4", "testnet5", "shrincsnet", "regtest"]) {
         const colour = rgb(theme.get(`network-${net}`) ?? "");
         const band = mix(colour, 0.12, surface);
         expect(ratio(rgb(theme.get("color-text") ?? ""), band), `text on ${net}`).toBeGreaterThan(

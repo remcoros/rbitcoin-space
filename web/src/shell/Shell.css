@@ -54,6 +54,13 @@
     min-height: 100dvh;
     padding-bottom: var(--space-8);
   }
+  /* A page that fills the screen on its own (the TV view): it takes what the band leaves. */
+  .site-main--bare {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding-bottom: 0;
+  }
   .site-main:focus {
     outline: none;
   }

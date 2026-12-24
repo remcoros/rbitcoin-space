@@ -148,6 +148,7 @@ function Body(props: { channel: ChannelDetail; network: Network }) {
   );
   // Read once per answer: the steps run on to it, and the chart is not drawn again on the clock.
   const answered = createMemo(() => {
+    // oxlint-disable-next-line typescript/no-meaningless-void-operator -- read only to track it
     void fees.latest;
     return Math.floor(Date.now() / 1000);
   });

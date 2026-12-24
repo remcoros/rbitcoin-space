@@ -17,6 +17,7 @@ describe("network paths", () => {
     expect(networkFromPath("/signet/")).toBe("signet");
     expect(networkFromPath("/testnet4/block/1")).toBe("testnet4");
     expect(networkFromPath("/testnet5/address/tb1q")).toBe("testnet5");
+    expect(networkFromPath("/shrincsnet/address/tb1z")).toBe("shrincsnet");
     expect(networkFromPath("/regtest/tx/ab")).toBe("regtest");
     // Not prefixes: mainnet has none, and look-alikes stay mainnet.
     expect(networkFromPath("/mainnet/tx/ab")).toBe("mainnet");
@@ -62,10 +63,11 @@ describe("network paths", () => {
     expect(apiBase("mainnet")).toBe("/api");
     expect(apiBase("testnet4")).toBe("/testnet4/api");
     expect(apiBase("testnet5")).toBe("/testnet5/api");
+    expect(apiBase("shrincsnet")).toBe("/shrincsnet/api");
   });
 
-  it("offers Lightning everywhere but Testnet 5, which LDK does not know", () => {
-    expect(NETWORKS.filter((n) => !hasLightning(n))).toStrictEqual(["testnet5"]);
+  it("offers Lightning everywhere but Testnet 5, which LDK does not know, and Shrincsnet", () => {
+    expect(NETWORKS.filter((n) => !hasLightning(n))).toStrictEqual(["testnet5", "shrincsnet"]);
   });
 
   it("encodes chain data into a single path segment", () => {

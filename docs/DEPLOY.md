@@ -51,6 +51,24 @@ Esplora and Electrum have no authentication: never let anything but the server r
 
 The required node knows `--network testnet5` (BIP 95). It has no DNS seeds yet, so add `--connect=<host>:18353` to the node's `command`, naming a Testnet 5 node you trust. There is no Lightning on it ([`CONFIG.md`](CONFIG.md#lightning)).
 
+#### Shrincsnet
+
+[Shrincsnet](https://shrincsnet.com/) is a signet for testing Hashstone, a post-quantum proposal. It needs a node built from rbitcoin's `master` at 2026-12-23 or later (a nightly image; no release has it yet), started as a signet with that network's settings, which its site publishes. On 2026-12-23 they were:
+
+```
+--network signet
+--signet-challenge 512103ccf12d97810579693a7dc0b44666bd89cb6b04a7f08a01cf10bceb2388d94c9a51ae
+--signet-block-time 150
+--test-activation-height hashstone@1
+--connect shrincsnet.com:38333
+```
+
+The compose file's `NETWORK` does not cover it: run the node beside it ([The node in another compose project](#the-node-in-another-compose-project)) with these and the flags in the table above, and name it in the `SHRINCSNET_*` variables. The server checks the challenge above against the node's ([`CONFIG.md`](CONFIG.md#networks)), and counts its difficulty period as 8,064 blocks of 150 seconds. Activation heights are the node's business: when Shrincsnet activates another proposal, the node needs its flag (and often a newer build), the server nothing.
+
+**When Shrincsnet restarts** on a new chain, as it did on 2026-12-23, it takes a new challenge, so the server needs a release that knows it: until then `/readyz` says `wrong_network` for it. Start the node on an empty data directory, and with the server stopped delete `shrincsnet.sqlite` (with its `-wal` and `-shm`) from the server's data volume. The new chain has the old one's first block, so the server cannot tell that the file is from the old chain.
+
+There is no Lightning on it and its nodes are not counted ([`CONFIG.md`](CONFIG.md#lightning)).
+
 ### The host
 
 Linux with Docker Engine and the Compose plugin, on amd64 or arm64. The node needs what rbitcoin needs for the chain; the server needs little ([measured](#one-day-on-mainnet) with mainnet, signet and testnet4, the mempool engine on each and Lightning on mainnet, without visitors):
@@ -82,7 +100,7 @@ Esplora is a unix socket, on no network at all; it also carries rbitcoin's bulk 
 1. Get the compose file at the release you run (the newest on the [releases page](https://github.com/smolcars/rbitcoin-space/releases)):
 
    ```sh
-   VERSION=0.6.0
+   VERSION=0.7.0
    git clone --depth 1 --branch "v$VERSION" https://github.com/smolcars/rbitcoin-space.git
    cd rbitcoin-space/deploy
    ```
@@ -149,7 +167,7 @@ The server listens on `127.0.0.1:8080` (`HTTP_PUBLISH` changes it): nothing outs
    docker run -d --name rbitcoin-space --restart unless-stopped --log-driver local \
      --read-only --cap-drop ALL --security-opt no-new-privileges --ulimit nofile=65536 \
      --env-file server.env -e DATA_DIR=/data -v rbitcoin-space-data:/data \
-     -p 127.0.0.1:8080:8080 ghcr.io/smolcars/rbitcoin-space:0.6.0
+     -p 127.0.0.1:8080:8080 ghcr.io/smolcars/rbitcoin-space:0.7.0
    ```
 
 3. Check:
@@ -179,7 +197,7 @@ Add the server to the project that already runs rbitcoin, instead of running a s
    ```yaml
    services:
      server:
-       image: ghcr.io/smolcars/rbitcoin-space:0.6.0
+       image: ghcr.io/smolcars/rbitcoin-space:0.7.0
        read_only: true
        cap_drop: [ALL]
        security_opt: [no-new-privileges:true]
@@ -249,7 +267,7 @@ The same compose file runs a private regtest chain, a safe place to try every st
 1. Get the compose file and write a regtest `.env` and cookie:
 
    ```sh
-   VERSION=0.6.0
+   VERSION=0.7.0
    git clone --depth 1 --branch "v$VERSION" https://github.com/smolcars/rbitcoin-space.git
    cd rbitcoin-space/deploy
    pass=$(openssl rand -hex 32)
@@ -342,7 +360,7 @@ Tested with Caddy 2.11.9, with a certificate from a file in place of an automati
    | Upgrade WebSockets on `/app/ws` and `/api/v1/ws`, under every prefix | Live blocks, mempool and followed transactions | `proxy_http_version 1.1;` and the `Upgrade` and `Connection` headers |
    | Keep an idle WebSocket open for at least 60 s | The server pings a quiet socket every 30 s (`WS_IDLE_TIMEOUT_SECS`) | `proxy_read_timeout` is 60 s by default |
    | Overwrite the client-address header, or append to `X-Forwarded-For` | Otherwise a client chooses its own address | `proxy_set_header X-Real-IP $remote_addr;` |
-   | Compress `application/json` | The server does not compress what it computes; uncompressed, a list of blocks is about four times larger | `gzip on; gzip_types application/json;` |
+   | Compress `application/json` | Most computed responses leave the server uncompressed. A list of blocks is about four times larger that way. The [Bitcoin node reports](API.md#bitcoin-nodes) can arrive already compressed. | `gzip on; gzip_types application/json;` |
    | Accept request bodies of 1 MB | A broadcast transaction may be 800,000 hex characters ([`API.md`](API.md#broadcast)) | `client_max_body_size` is 1 MB by default |
 
 2. Tell the server the client's address: [client addresses](#client-addresses), with the header your proxy writes.
@@ -509,9 +527,9 @@ A Tor container beside the server publishes the site as a v3 onion service. Tor 
 
 **Every onion visitor shares one allowance.** They all arrive from `172.30.111.3`, so the per-client limits count them as one client ([`CONFIG.md`](CONFIG.md#per-client-defaults)). Measured on regtest through a real Tor circuit: 10 browsers clicking through four pages at once, none refused; 12 cold loads at the same instant, a few connections reset (`connections_refused`, past `CLIENT_MAX_CONNECTIONS`); at most 16 open tabs get live updates (`WS_CLIENT_MAX_SOCKETS`). A flood over Tor costs the other onion visitors, never the clearnet ones. **Never list `172.30.111.3` in `TRUSTED_PROXIES`:** Tor passes a visitor's own `X-Forwarded-For` through, so every onion visitor could choose their address.
 
-`/api` and `/app` answers go out uncompressed, since no proxy sits in front; pages and `/assets` are precompressed.
+Without a proxy, `/api` and `/app` answers go out uncompressed except for [Bitcoin node reports](API.md#bitcoin-nodes) that use `deflate`. Pages and `/assets` are precompressed.
 
-**To bump Tor:** set `TOR_VERSION` in `deploy/tor/Dockerfile` to the version Alpine's pinned release ships (move the Alpine digest too if it needs a newer release) and merge. The release workflow publishes `ghcr.io/smolcars/rbitcoin-space-tor:<version>` once ([`CI.md`](CI.md#releases)); then set that tag and its digest in `compose.onion.yml` and run step 1's command. The address and the key stay the same.
+**To bump Tor:** set `TOR_VERSION` in `deploy/tor/Dockerfile` to the version Alpine's pinned release ships (move the Alpine digest too if it needs a newer release) and merge. The release workflow publishes `ghcr.io/smolcars/rbitcoin-space-tor:<version>` once ([`CI.md`](CI.md#releases)); then set that tag and its digest in `compose.onion.yml`, and in `compose.crawl.yml`, which runs the same image as the [observer's Tor client](#count-tor-nodes-too), and run step 1's command. The address and the key stay the same.
 
 ## Under mempool.space's frontend
 
@@ -635,13 +653,13 @@ The second prints `101` and then waits until `--max-time`, because the socket st
 
 | Route | Answers | Use it for |
 |---|---|---|
-| `/healthz` | `200` `{"status":"ok","version":"0.6.0","revision":…}` while the process serves HTTP. `revision` is the commit the binary was built from, or `unknown`. Never asks the node | Liveness; it is the image's health check, so `docker compose ps` shows `healthy`. After an upgrade, `revision` must be the new release's commit |
+| `/healthz` | `200` `{"status":"ok","version":"0.7.0","revision":…}` while the process serves HTTP. `revision` is the commit the binary was built from, or `unknown`. Never asks the node | Liveness; it is the image's health check, so `docker compose ps` shows `healthy`. After an upgrade, `revision` must be the new release's commit |
 | `/readyz` | `200` with `"status":"ready"` when every enabled network's node answers RPC with our credentials and its Electrum connection is up, `503` otherwise. Per network: `ready`, `rpc` (`ok`, `auth_failed`, `wrong_network`, `unreachable` with `rpc_error`, or `pending` before the first check), `rpc_checked_secs_ago`, `electrum`, `tip_height`, and `tip_age_secs`, the newest block's age by its timestamp. Four more do not count towards `ready`: `lightning` (`off`, `starting`, `syncing`, `synced` once its pages answer, `failed`, `stopped`); `address_index` (`on`, `off`, `unknown` until the node answers); `store` (`ok`; `waiting` until the node is found on this network's chain; `failing` while SQLite refuses writes; `wrong_chain`; `open_failed`; `off` without `DATA_DIR`); and `store_written_secs_ago` | Readiness, for a load balancer or monitor. A syncing node shows as a growing `tip_age_secs`. Alert on `address_index` `off` and `store` other than `ok` too |
 
 - `/readyz` costs the node nothing per request: it reads the Electrum client's state and the last RPC check, made at startup and every 30 s. The address index is asked when Electrum connects and after every reconnect: one lookup, about 20 ms of the node's time. Neither route is logged when it passes.
 - Lightning, the address index and the store are left out of `ready` on purpose: blocks, transactions and the mempool work without them. Without the index, address pages answer `503`; with the store failing, pages still answer but history (block rows, audits, the mempool chart, replacements) is not recorded. `/app/lightning/status` says when the Lightning pages have data.
 - Both routes answer anyone the proxy lets through, with the version, the commit and the labels above, never a reason: why the RPC failed, SQLite's message, paths and the node's addresses stay in the log ([`SECURITY.md`](SECURITY.md) rule 17). Hide them in the proxy if even that is too much.
-- `revision` comes from the image's build argument `SOURCE_REVISION` (the release workflow passes the commit, the same as the image's `org.opencontainers.image.revision` label), else `git` when building from a checkout, else `unknown`. Uncommitted changes are not marked. Compare: `docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' ghcr.io/smolcars/rbitcoin-space:0.6.0` and `curl -s http://127.0.0.1:8080/healthz`.
+- `revision` comes from the image's build argument `SOURCE_REVISION` (the release workflow passes the commit, the same as the image's `org.opencontainers.image.revision` label), else `git` when building from a checkout, else `unknown`. Uncommitted changes are not marked. Compare: `docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' ghcr.io/smolcars/rbitcoin-space:0.7.0` and `curl -s http://127.0.0.1:8080/healthz`.
 - The compose file adds no health check of its own and restarts on exit, not on health: the usual reason for not being ready is the node, and restarting the server would not help.
 
 ### The data directory
@@ -654,11 +672,14 @@ One SQLite file per network, `<network>.sqlite`, with `-wal` and `-shm` beside i
 | Block audits: what we expected against what was mined | No: observed as each block arrived |
 | Mempool history, a sample a minute, rolled into hours and days | No |
 | The replacement record: what replaced what, and when it was first seen | No |
+| Peer counts and optional [daily checkpoints](STORE.md#peer-sampling-checkpoints) | No |
 | With Lightning on: channels opened and closed, and in `lightning/<network>/` the peer's node key and graph | The graph by a fresh sync of a few minutes; the closed channels no |
 
 Deleting it costs the backfill's time and loses the audits, the mempool chart's past and the replacement history for good. The node is untouched.
 
 **Size on mainnet:** 547 MB [measured](#one-day-on-mainnet) after the backfill and a day recorded. Estimated by table: block rows about 220 bytes a block, 215 MB for the whole chain; audits about 150 MB a year; mempool history under 3 MB; replacements about 2 MB; the write-ahead log up to 64 MB. The measured file is larger than those add up to; it was not split by table.
+
+**Optional daily peer counts across restarts.** For [restart recovery](CONFIG.md#bitcoin-nodes), create a dedicated `sampling-keys` directory beside the Compose file, owned by uid `65532`, mode `0700`. Add `./sampling-keys:/sampling-keys` to the server's volumes and set `{NET}_NODES_HISTORY_KEY_DIR=/sampling-keys` for each network using it. Keep this mount across upgrades and exclude it from backups. Use one server per store and key directory. A lost key costs the in-progress count. Closed days stay in SQLite.
 
 **Back up while it runs,** with SQLite's own backup from a throwaway container (the image has no shell or `sqlite3`). Copying the `.sqlite` file alone can give a corrupt copy, since recent writes live in `-wal`:
 
@@ -704,7 +725,7 @@ docker compose up -d
 
 - List only the networks you run; leave out the Lightning line without Lightning.
 - `cp -p` keeps the graph's modification time, which records when it was last caught up. The node key (`node_key`) stays behind: the new instance makes its own.
-- A file from another network's node is refused (`store_open_failed`), and so is one from a newer release; an older release's is migrated forward ([upgrading](#upgrading)).
+- A file from another network's node is refused (`store_open_failed`), and so is one from a newer release; an older release's is migrated forward ([upgrading](#upgrading)). The one pair the check cannot tell apart is signet and Shrincsnet, whose first block is the same: never copy one's file under the other's name.
 - It worked when the first `block_backfill_progress` has `totals_done` and `rates_done` both `true`. The deployment seeded its three networks and the graph this way on 2026-11-14.
 
 ### The first start
@@ -795,7 +816,7 @@ Not measured: connection tracking (`nf_conntrack_max`; a socket through the prox
 **Tags.** Each release is published once as `ghcr.io/smolcars/rbitcoin-space:X.Y.Z`, never moved, and as `latest`, which moves. Pin `X.Y.Z` in `SERVER_IMAGE`: `latest` would upgrade the store whenever compose pulls. Every image is for linux/amd64 and linux/arm64 and carries a signed record of the commit and workflow that built it:
 
 ```sh
-gh attestation verify oci://ghcr.io/smolcars/rbitcoin-space:0.6.0 --repo smolcars/rbitcoin-space
+gh attestation verify oci://ghcr.io/smolcars/rbitcoin-space:0.7.0 --repo smolcars/rbitcoin-space
 ```
 
 **Migrations are one-way, so back up first.** A new release may add tables to the store; it applies each once at start and logs `store_migration_applied`. An older release refuses a store a newer one migrated.
@@ -803,7 +824,7 @@ gh attestation verify oci://ghcr.io/smolcars/rbitcoin-space:0.6.0 --repo smolcar
 To upgrade, read the release's notes, then, from `deploy/` (coming from 0.5.0, follow [its steps in order](#upgrading-from-050) instead):
 
 ```sh
-VERSION=0.6.0
+VERSION=0.7.0
 git fetch --depth 1 origin tag "v$VERSION" && git checkout "v$VERSION"
 mkdir -p backup                             # then the backup command in "The data directory"
 sed -i.bak "s|^SERVER_IMAGE=.*|SERVER_IMAGE=ghcr.io/smolcars/rbitcoin-space:$VERSION|" .env && rm .env.bak
@@ -842,8 +863,8 @@ Discovery checks sizes by hash, sees every script as small and keeps nothing; th
 
 1. Back up every network's store ([the data directory](#the-data-directory)).
 2. Stop the explorer: `docker compose stop server`.
-3. Upgrade the node to `nightly-20261122` or later and start it alone. With the compose file, check out 0.6.0 or later (`VERSION=0.6.0; git fetch --depth 1 origin tag "v$VERSION" && git checkout "v$VERSION"`), keep `RBITCOIN_IMAGE` unset in `.env` (or set it to such a build), check that `docker compose config --images` lists `ghcr.io/rbitcoin-org/rbitcoin:nightly-20261122@sha256:1a7208ea757c7b2b605f5cfda7a0b483f75fba9bd54de9639e955859c5d34d7a` or a later build, then run `docker compose up -d node`. A node [on another host](#the-node-on-another-host) or [in another compose project](#the-node-in-another-compose-project) is upgraded where it runs. Its first start moves its store from schema 28 (or 27) to 30, or to 31 on rbitcoin `0.10.0`, one way: an older node will not open it afterwards. Wait until it is synced and `docker compose logs node` shows its Esplora listening.
-4. With every network's node upgraded, set `SERVER_IMAGE` in `.env` to `ghcr.io/smolcars/rbitcoin-space:0.6.0` (or a later release, never 0.5.0; or a [`master` image](#images-of-master) from the same commit on), check that `docker compose config --images server` prints it, and start it alone: `docker compose up -d server`. Check `curl -s http://127.0.0.1:8080/healthz`: a release's `version` is above `0.5.0`; a `master` image says the version in its commit's `Cargo.toml`, `0.5.0` before the 0.6.0 version bump, so check its `revision` instead, which is the commit its image was built from and must be one whose compose file pins `nightly-20261122` or later.
+3. Upgrade the node to `nightly-20261122` or later and start it alone. With the compose file, check out 0.6.0 or later (`VERSION=0.7.0; git fetch --depth 1 origin tag "v$VERSION" && git checkout "v$VERSION"`), keep `RBITCOIN_IMAGE` unset in `.env` (or set it to such a build), check that `docker compose config --images` lists `ghcr.io/rbitcoin-org/rbitcoin:nightly-20261122@sha256:1a7208ea757c7b2b605f5cfda7a0b483f75fba9bd54de9639e955859c5d34d7a` or a later build, then run `docker compose up -d node`. A node [on another host](#the-node-on-another-host) or [in another compose project](#the-node-in-another-compose-project) is upgraded where it runs. Its first start moves its store from schema 28 (or 27) to 30, or to 31 on rbitcoin `0.10.0`, one way: an older node will not open it afterwards. Wait until it is synced and `docker compose logs node` shows its Esplora listening.
+4. With every network's node upgraded, set `SERVER_IMAGE` in `.env` to `ghcr.io/smolcars/rbitcoin-space:0.7.0` (or a later release, never 0.5.0; or a [`master` image](#images-of-master) from the same commit on), check that `docker compose config --images server` prints it, and start it alone: `docker compose up -d server`. Check `curl -s http://127.0.0.1:8080/healthz`: a release's `version` is above `0.5.0`; a `master` image says the version in its commit's `Cargo.toml`, `0.5.0` before the 0.6.0 version bump, so check its `revision` instead, which is the commit its image was built from and must be one whose compose file pins `nightly-20261122` or later.
 
 **Going back to 0.5.0** needs a node that reads reversed scripthashes on every network, and a node store already at schema 30 or 31 cannot be opened by one: that means re-syncing each node from an empty directory on the older build, which takes hours to days. Keep the explorer stopped until every network has a node that matches it, and take the newer build out of `.env` first (`RBITCOIN_IMAGE`, if step 3 set it there), or compose puts the newer node back. Then [roll back](#upgrading) with the backup from step 1, with one change: end with `docker compose up -d --no-deps server` instead of `docker compose up -d`, so the command starts the explorer alone and cannot replace a node you have just synced. If either explorer ran against a node it disagrees with, restore that backup too, with the explorer stopped.
 
@@ -886,6 +907,37 @@ All in [`CONFIG.md`](CONFIG.md): change `.env` and run `docker compose up -d`.
 Off unless `MAINNET_LIGHTNING_ENABLED=true` ([`CONFIG.md`](CONFIG.md#lightning)). On, the server **connects out to public Lightning nodes** (TCP 9735 by default, at addresses in [`LIGHTNING.md`](LIGHTNING.md#peers)) and keeps three connections open. Nothing is published or listened on, so the compose file needs no change. Behind an outbound firewall, allow TCP to the peers, or list peers you can reach in `MAINNET_LIGHTNING_PEERS`. The peer does not speak Tor: under a Tor-only egress policy, leave it off or point it at a clearnet node of your own.
 
 It keeps a 32-byte node key (created on first start, readable by the server's user only; it identifies the peer and holds no funds), its graph and saved answers (35 MB with 36,200 channels) in `/data/lightning/mainnet/`. Deleting that directory costs a fresh sync (273 s and 56 MB of gossip); deleting the SQLite file loses the record of closed channels ([`STORE.md`](STORE.md#ln_channels)). Plan for 250 to 330 MB more memory.
+
+#### Network observer
+
+Off unless `MAINNET_CRAWL_ENABLED=true` ([`CONFIG.md`](CONFIG.md#network-observer)). On, the server **connects out to strangers**: to each public address the network's nodes advertise, in rounds whose size and pace are fixed ([`OBSERVER.md`](OBSERVER.md#in-the-server)). Some hosting providers and networks treat that as scanning, so turn it on only where the traffic is acceptable. Nothing is published or listened on, and the compose file needs no change. What an outbound firewall blocks is counted as unreachable.
+
+#### Count Tor nodes too
+
+A round visits the network's Tor services only through a Tor client you run. Without one they are counted as known and not visited.
+
+1. In `.env`, beside the observer's switch: `CRAWL_TOR_PROXY=tor:9050`.
+
+2. Start the client with [`deploy/compose.crawl.yml`](../deploy/compose.crawl.yml):
+
+   ```sh
+   docker compose -f compose.yml -f compose.crawl.yml up -d
+   ```
+
+   With the tunnel, the proxy or the onion service, put this file's `-f` after theirs, here and in every later command. It runs the image of the [onion service](#as-a-tor-onion-service) as a client, in a container of its own: a round's load stays off the Tor that serves the site, and this one holds no key. Its SOCKS port is published nowhere, takes no password, and carries connections to Tor services only (`OnionTrafficOnly`). The compose network can reach it, and so can any process on the Docker host.
+
+3. Check after the next round. The first starts a minute after the server does; with a round already stored, the next starts six hours after that one did.
+
+   ```sh
+   curl -s http://127.0.0.1:8080/app/nodes/public | jq '.latest.families.onion | {measured, reached, local: .failed.local}'   # true, more than 0, 0
+   docker compose -f compose.yml -f compose.crawl.yml logs server | grep network_tor_unavailable   # nothing
+   ```
+
+   Behind the tunnel or a proxy in a container the server's port is not published: ask the site's own address, `https://explorer.example.com/app/nodes/public`.
+
+The client is C Tor, with one setting of its own for this load. That setting, what a mainnet round costs the client, and how many services the server visits at once are [measured](OBSERVER.md#through-tor). Tor logs a warning for each advertised key that is no valid service's, without the name; they are peers' inventions and not a fault.
+
+A Tor client you already run works as well, C Tor or Arti: point `CRAWL_TOR_PROXY` at its SOCKS port, which must be reachable from the server and take requests without a password. One client is what makes a mainnet round take over an hour. To shorten it, run several and name them all in `CRAWL_TOR_PROXY`, with commas between them: each carries its own 48 visits at once, and [four](OBSERVER.md#through-tor) bring the round down to what IPv4 alone takes. The compose file runs one. A round is a heavy load for one client, so do not share the one your node or your onion service depends on. **Never publish a SOCKS port beyond the host:** anyone who reaches it can use your Tor client as theirs.
 
 #### Add a network
 
@@ -944,6 +996,7 @@ From [`SECURITY.md`](SECURITY.md), for the operator:
 - [ ] `.env`, `server.env` and `rpc.cookie` are readable by their owners only, and the password is long and random.
 - [ ] Behind a tunnel: `cloudflared/credentials.json` is mode `400`, owned by 65532, and nowhere else but your backups; `cert.pem` is not on the server.
 - [ ] As an onion service: `172.30.111.3` is not in `TRUSTED_PROXIES`, and the key backup is owner-only and offline.
+- [ ] With Tor clients for the observer: no SOCKS port of theirs is published anywhere, and `CRAWL_TOR_PROXY` names those clients, each once, and nothing else.
 - [ ] The limits are at their defaults or raised for a stated reason; none is switched off (none can be).
 - [ ] `BROADCAST_ENABLED=false` if you do not want the site to relay transactions.
 - [ ] The image is pinned to a version, and you watch the releases for security fixes.
@@ -958,7 +1011,7 @@ Read [the log](#watching-it) and `/readyz`.
 |---|---|---|
 | The server stops at once | `config_invalid` with the variable's name (never its value) | Fix that variable. A network needs all six of its variables or none ([`CONFIG.md`](CONFIG.md#networks)) |
 | Pages load but nothing from the chain; `/readyz` `503` with `rpc` `unreachable` | `rpc_unreachable`, `electrum_unreachable` and `mempool_poll_failed` with `unavailable`, repeating | The node is down or its address is wrong: `docker compose ps`, `docker compose logs node`, then the `*_HOST`, `*_PORT` and `*_ADDR` settings |
-| `/readyz` `503` with `rpc` `wrong_network` and `store` `waiting`; pages show another chain's blocks | `rpc_wrong_network` with `network`, the one configured, and `node_chain`, the node's | The `{NET}_*` variables point at another network's node, often a `MAINNET_*` line left beside a test network's. Fix them and `docker compose up -d`. Nothing was written to the store meanwhile ([`STORE.md`](STORE.md#chain)); a node repointed while the server ran may have had up to 30 s of its data written |
+| `/readyz` `503` with `rpc` `wrong_network` and `store` `waiting`; pages show another chain's blocks | `rpc_wrong_network` with `network`, the one configured, and `node_chain`, the node's | The `{NET}_*` variables point at another network's node, often a `MAINNET_*` line left beside a test network's; for `SHRINCSNET_*`, a signet with another challenge (`node_chain` `signet:` and the challenge's first digits). Fix them and `docker compose up -d`. Nothing was written to the store meanwhile ([`STORE.md`](STORE.md#chain)); a node repointed while the server ran may have had up to 30 s of its data written |
 | `/readyz` `503` with `rpc` `auth_failed` | `rpc_auth_failed`, then `mempool_poll_failed` with `auth` | The password in `.env` and the one in `rpc.cookie` differ. Make them equal and `docker compose up -d --force-recreate` |
 | Address pages show an error; `/readyz` `address_index` `off` | `address_index_off`, and `http_request` with `status` `503` and `endpoint` `script_stats` or `script_txs` | Turn on the node's `--sh-index` and restart the node; the server asks again on reconnect and logs `address_index_on` |
 | Visitors get `429` on pages they barely used | `proxy_header_ignored`; `requests_refused` every minute with `untrusted_forwarded` or `proxy_keyed` close to `total` | [Client addresses](#client-addresses) are not set up. `untrusted_forwarded`: `TRUSTED_PROXIES` is not the proxy's address; `proxy_keyed`: the proxy does not send `TRUSTED_PROXY_HEADER` |
@@ -988,19 +1041,19 @@ Without the argument it reports `revision` `unknown`, since `.git` is not in the
 |---|---|---|
 | `web` | `oven/bun` | `bun install --frozen-lockfile` and `bun run build`, on the build platform only: the output is the same on every architecture |
 | `server` | `rust` (Debian 13) | `cargo build --release --locked -p rbitcoin-space`, with the registry and `target/` as BuildKit cache mounts. Every source is touched first: cargo trusts cached output newer than its sources, and a context's times can be older (`git archive` gives each file its commit's time), which once left a new migration out of an image silently. The Rust tag repeats the version in `rust-toolchain.toml`, which is not copied in; the `image` job fails when they differ ([`CI.md`](CI.md#jobs)) |
-| final | `gcr.io/distroless/cc-debian13:nonroot` | The binary at `/usr/local/bin/rbitcoin-space`, the frontend at `/srv/web`. No shell, no package manager |
+| final | `gcr.io/distroless/cc-debian13:nonroot` | The binary at `/usr/local/bin/rbitcoin-space`, the DB-IP notice at `/usr/share/doc/rbitcoin-space/DB-IP.md` and the frontend at `/srv/web`. No shell, no package manager |
 
 - Defaults inside: `LISTEN_ADDR=0.0.0.0:8080` and `WEB_DIR=/srv/web`; `WEB_DIR=` runs it as API only. No `DATA_DIR`: without it the server keeps no store.
-- It runs as uid and gid 65532 with no capabilities and writes only to `/data`, so it runs with a read-only root filesystem. **It needs no writable `/tmp`:** SQLite keeps temporary data in memory ([`STORE.md`](STORE.md#temporary-data)), so do not add a tmpfs. Releases before 2026-11-14 needed one at mainnet's size.
+- It runs as uid and gid 65532 with no capabilities and by default writes only to `/data`, so it runs with a read-only root filesystem. **It needs no writable `/tmp`:** SQLite keeps temporary data in memory ([`STORE.md`](STORE.md#temporary-data)), so do not add a tmpfs. Releases before 2026-11-14 needed one at mainnet's size.
 - Its health check is the binary: `rbitcoin-space healthcheck` asks `/healthz` at `LISTEN_ADDR` and exits 0 on a 200. Do not use port 0 in a container: there is nothing to check.
-- [`.dockerignore`](../.dockerignore) is an allow-list: `Cargo.toml`, `Cargo.lock`, `crates/`, `dev/load/` (a workspace member), `web/` (without `node_modules/` and `dist/`), and `design/`'s `tokens.css`, `logo.svg` and `fonts/`. `.env`, `target/` and the rest stay out.
+- [`.dockerignore`](../.dockerignore) is an allow-list: `Cargo.toml`, `Cargo.lock`, `crates/`, [`data/geoip/`](../data/geoip/README.md) (the embedded databases and their notice), `dev/load/` (a workspace member), `web/` (without `node_modules/` and `dist/`), and `design/`'s `tokens.css`, `logo.svg` and `fonts/`. `.env`, `target/` and the rest stay out.
 - Measured: 57.9 MB unpacked for arm64 (2026-11-13); 16.6 MB compressed for amd64 and 17.0 MB for arm64 (2026-11-12). A cold build takes about 2 minutes on GitHub's runners, 18 s on an Apple Silicon Mac with the base images pulled. The [release workflow](CI.md#releases) builds and publishes both architectures.
 
 Check those claims on any image:
 
 ```sh
-docker image inspect -f '{{.Config.User}}' ghcr.io/smolcars/rbitcoin-space:0.6.0      # 65532:65532
-c=$(docker create ghcr.io/smolcars/rbitcoin-space:0.6.0)
+docker image inspect -f '{{.Config.User}}' ghcr.io/smolcars/rbitcoin-space:0.7.0      # 65532:65532
+c=$(docker create ghcr.io/smolcars/rbitcoin-space:0.7.0)
 docker export "$c" | tar -t | grep -E '^(usr/)?(local/)?s?bin/.'                         # usr/local/bin/rbitcoin-space, alone
 docker rm "$c"
 ```

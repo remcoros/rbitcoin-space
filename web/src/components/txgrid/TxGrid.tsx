@@ -1,14 +1,22 @@
 // A block's transactions as packed squares, drawn with WebGL2 (docs/FRONTEND.md "Transaction
 // grid"). Loaded lazily: import it with `lazy()` so pages without a grid never fetch it.
 import { useNavigate } from "@solidjs/router";
-import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import { FEE_BANDS, formatSats, formatSize, MISSING, truncateMiddle } from "../../lib/format";
 import { onNetwork, paths } from "../../lib/network";
 import { useNetwork } from "../../lib/page";
 import { Amount } from "../Amount";
 import { FeeRate } from "../FeeRate";
 import { parseBezier, parseColor, type Paint, Renderer, type View } from "./gl";
-import { type GridTx, gridSize, hitTest, type Layout, layout, rateOf } from "./layout";
+import { type GridTx, gridSize, hitTest, type Layout, layout, rank, rateOf } from "./layout";
 import { type Motion, Scene } from "./scene";
 import "./TxGrid.css";
 
@@ -67,6 +75,8 @@ export default function TxGrid(props: TxGridProps) {
   let scene = new Scene(performance.now());
   let current: Layout | undefined;
   let shown: readonly GridTx[] = [];
+  /** `shown` in rank order: `ranked`'s for those transactions. */
+  let shownOrder: Int32Array = new Int32Array(0);
   let raf = 0;
   let arrived = 0;
   let drawn = false;
@@ -81,11 +91,28 @@ export default function TxGrid(props: TxGridProps) {
     ease: new Float32Array([...SETTLE, ...IN_OUT]),
     ring: new Float32Array(3),
   };
+  // A layout reads the dim level as it stands; the relight effect below follows its changes.
+  let dimNow = DIM;
   const [dim, setDim] = createSignal(DIM);
   /** Whether small lit squares are marked: see `RARE`. */
   let marks = false;
   const [geometry, setGeometry] = createSignal(0);
-  const [rankOf, setRankOf] = createSignal(new Map<number | string, number>());
+  // Each square's rank, the layout's order, from the transactions alone: what reads it agrees with
+  // them in the same flush, where a copy written by the layout's effect showed a frame behind. The
+  // layout takes this order, so the transactions are sorted once.
+  const ranked = createMemo(() => {
+    const txs = props.txs;
+    const start = performance.now();
+    const order = rank(txs);
+    performance.measure("txgrid rank", { start });
+    const of = new Map<number | string, number>();
+    for (const [r, i] of order.entries()) {
+      const tx = txs[i];
+      if (tx) of.set(tx.id, r);
+    }
+    return { txs, order, of };
+  });
+  const rankOf = () => ranked().of;
   const [active, setActive] = createSignal<number | string>();
   const [touch, setTouch] = createSignal(false);
   // A lost context shows the browser's broken-canvas picture: hidden, so what is behind shows.
@@ -118,7 +145,8 @@ export default function TxGrid(props: TxGridProps) {
       colors.set(parseColor(s.getPropertyValue(name)) ?? [0.5, 0.5, 0.5], i * 3);
     }
     const d = Number.parseFloat(s.getPropertyValue("--txgrid-dim"));
-    setDim(Number.isFinite(d) ? d : DIM);
+    dimNow = Number.isFinite(d) ? d : DIM;
+    setDim(dimNow);
     const m = motion();
     paint = {
       colors,
@@ -178,11 +206,13 @@ export default function TxGrid(props: TxGridProps) {
   /** Lays the transactions out again and moves the squares there. */
   const relayout = (arrival: "pour" | "change" | "snap") => {
     if (width === 0 || height === 0 || !renderer) return;
+    // As they stand at this layout, which runs from the effect below and from a resize: a new pick
+    // relights the squares where they stand (the effect after), with no new layout.
+    const { lit, capacity } = untrack(() => ({ lit: props.lit, capacity: props.capacity }));
     const start = performance.now();
-    current = layout(shown, width / height, props.capacity);
+    current = layout(shown, width / height, capacity, shownOrder);
     performance.measure("txgrid layout", { start });
-    const lit = props.lit;
-    const d = dim();
+    const d = dimNow;
     scene.update(
       current,
       shown,
@@ -192,23 +222,18 @@ export default function TxGrid(props: TxGridProps) {
       lit ? (tx) => (lit(tx) ? 1 : d) : undefined,
     );
     marks = lit !== undefined && scene.lit <= scene.live * RARE;
-    const ranks = new Map<number | string, number>();
-    for (let r = 0; r < scene.live; r++) ranks.set(scene.ids[r] ?? r, r);
-    setRankOf(ranks);
     renderer.upload(scene.data);
     setGeometry((g) => g + 1);
     schedule();
   };
 
-  createEffect(
-    () => props.txs,
-    (txs) => {
-      const first = shown.length === 0;
-      shown = txs;
-      if (first) arrived = performance.now();
-      relayout(first || !drawn ? "pour" : "change");
-    },
-  );
+  createEffect(ranked, (r) => {
+    const first = shown.length === 0;
+    shown = r.txs;
+    shownOrder = r.order;
+    if (first) arrived = performance.now();
+    relayout(first || !drawn ? "pour" : "change");
+  });
 
   // A new pick, or a theme's dim level: the squares fade where they stand, with no new layout.
   createEffect(
@@ -332,9 +357,10 @@ export default function TxGrid(props: TxGridProps) {
     return r === -1 ? undefined : shown[current.order[r] ?? -1];
   };
   const byId = (id: number | string | undefined): GridTx | undefined => {
-    if (id === undefined || !current) return undefined;
-    const r = rankOf().get(id);
-    return r === undefined ? undefined : shown[current.order[r] ?? -1];
+    if (id === undefined) return undefined;
+    const { txs, order, of } = ranked();
+    const r = of.get(id);
+    return r === undefined ? undefined : txs[order[r] ?? -1];
   };
 
   let lookup = 0;
@@ -346,12 +372,14 @@ export default function TxGrid(props: TxGridProps) {
       return txid;
     });
   };
-  createEffect(active, (id) => {
-    clearTimeout(lookup);
-    const tx = byId(id);
-    // A short rest first, so sweeping across the grid does not ask for every square passed.
-    if (tx) lookup = window.setTimeout(() => void resolve(tx).catch(() => undefined), 90);
-  });
+  createEffect(
+    () => byId(active()),
+    (tx) => {
+      clearTimeout(lookup);
+      // A short rest first, so sweeping across the grid does not ask for every square passed.
+      if (tx) lookup = window.setTimeout(() => void resolve(tx).catch(() => undefined), 90);
+    },
+  );
   onCleanup(() => clearTimeout(lookup));
 
   const open = (tx: GridTx) => {

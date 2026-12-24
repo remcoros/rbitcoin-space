@@ -15,7 +15,7 @@ The server reads its configuration from the environment once, at startup. Invali
 
 ## Networks
 
-A network is enabled when all six of its variables are set, and disabled when none are. Setting only some is an error. `{NET}` is one of `MAINNET`, `SIGNET`, `TESTNET4`, `TESTNET5`, `REGTEST`. Mainnet is served at `/`, the others under `/signet`, `/testnet4`, `/testnet5` and `/regtest`; a disabled network's paths are a 404. Testnet 5 needs a peer for its node ([`DEPLOY.md`](DEPLOY.md#testnet-5)).
+A network is enabled when all six of its variables are set, and disabled when none are. Setting only some is an error. `{NET}` is one of `MAINNET`, `SIGNET`, `TESTNET4`, `TESTNET5`, `SHRINCSNET`, `REGTEST`. Mainnet is served at `/`, the others under `/signet`, `/testnet4`, `/testnet5`, `/shrincsnet` and `/regtest`; a disabled network's paths are a 404. Testnet 5 needs a peer for its node ([`DEPLOY.md`](DEPLOY.md#testnet-5)). Shrincsnet is one particular signet, the test network for post-quantum proposals: its node is started with that network's settings ([`DEPLOY.md`](DEPLOY.md#shrincsnet)), and the server takes a node for it only when the node signs blocks with Shrincsnet's challenge (a signet with any other is `rpc` `wrong_network`). `SIGNET` takes a signet with any challenge.
 
 | Variable | Format |
 |---|---|
@@ -34,9 +34,47 @@ A network is enabled when all six of its variables are set, and disabled when no
 
 **Turn it off when you share a node.** With it on, every running server polls its node continuously: on mainnet 120 to 200 MB a minute of RPC answers, measured over a day with 39,000 to 63,000 transactions in the mempool (about 45 tracker cycles a minute, 2.6 to 4.3 MB each, [`DEPLOY.md`](DEPLOY.md#one-day-on-mainnet)), plus an initial sync of about 250 MB and 10 s. Several developers each running a server against the same node multiply that. Leave it on only on the server that serves the mempool, or while you work on it.
 
+### Bitcoin nodes
+
+Set `{NET}_NODES_ENABLED=true` to publish the [peer directory and statistics](API.md#bitcoin-nodes) for this network. The default is `false`. It requires `DATA_DIR` and works with the mempool engine off. Only enable it if you are comfortable sharing the composition of your connections. A rare combination of software, direction and age can make a peer recognizable even without an address.
+
+To add the Network view at `/nodes?view=network`, set `{NET}_NODES_HISTORY_ENABLED=true` alongside `{NET}_NODES_ENABLED=true`. History defaults to off. It uses the same configured node and adds one read of `getblockchaininfo` per minute. By default the server deduplicates outbound endpoints in memory. Only counts go to disk. A restart clears the active window. The [daily totals](STORE.md#peer-sampling-checkpoints) survive, including the number of minutes sampled on partial days. See [what the count measures](API.md#bitcoin-nodes).
+
+To resume after a restart, also set `{NET}_NODES_HISTORY_KEY_DIR` to a persistent, dedicated directory. Use an absolute path outside both `DATA_DIR` and `WEB_DIR`, writable only by the server (mode `0700`). The directory must already exist. Networks on one server can share it. Each has a separate daily key. Keep these keys out of backups and restrict access to the [checkpoint](STORE.md#peer-sampling-checkpoints). Someone with both the key and the database can test guesses about which endpoints the node connected to.
+
+With recovery enabled, the server checks the built frontend at startup. Every directory in `WEB_DIR` must be readable and every symbolic link must resolve inside that tree. Keep the frontend read-only while the server runs and restart after replacing it. For an API-only server, set `WEB_DIR=`.
+
+The server resumes only with the same key, [binding file](STORE.md#peer-sampling-checkpoints), network, UTC day and configured RPC host and port. Credential changes are fine. If you replace the node behind the same listener, stop the server and remove that network's `<network>.sampling-key` file before restarting. A missing key starts a fresh count. A key access error pauses sampling. To return to memory-only sampling, unset the directory variable, remove the key and binding file with the server stopped and restart. See [deployment](DEPLOY.md#the-data-directory).
+
+### Address book observatory
+
+Set `{NET}_OBSERVATORY_ENABLED=true` to record [address book counts](STORE.md#address_book_counts) for this network. It defaults to off and requires `DATA_DIR`. It runs independently of the mempool and both peer observation switches. Collection alone keeps the counts private. With `{NET}_NODES_ENABLED=true` on the same network, the server also publishes [address book reports](API.md#address-book-reports) and [geography reports](API.md#geography-reports). Daily history is optional.
+
+The same switch includes offline country and autonomous system counts. The server embeds both [DB-IP Lite files](../data/geoip/README.md) at build time and sends no addresses to a lookup service. They estimate the network and location of an IP address. A network operator need not be a hosting provider.
+
+At startup and each UTC quarter hour, the worker reads `getblockchaininfo`, `getnodeaddresses` and `getpeerinfo` from the configured node. It checks that the node reports the expected chain and that relay is not inhibited (`initialblockdownload=false`) before reading the book. It never contacts the listed endpoints. Each worker uses one separate RPC slot, at most 4 MiB per reply and a ten-second deadline for the three reads and local aggregation. Once it submits the counts, it waits for the store to acknowledge the write. Failures retry after 30 seconds, doubling up to 15 minutes. The worker skips held stores. A primary failure leaves the explorer running and the previous observations intact.
+
+The [coverage view](API.md#address-book-reports) works with the primary alone. To include other rbitcoin nodes you operate on this same chain, set `{NET}_OBSERVERS` to a JSON array of up to seven additional RPC listeners. This requires the observatory. Each object has exactly four fields, `host`, `port` (a number), `user` and `password`. For example, in a shell environment file:
+
+```sh
+SIGNET_OBSERVERS='[{"host":"observer.example","port":38332,"user":"observer","password":"replace-me"}]'
+```
+
+Use a trusted private connection for each listener. RPC uses HTTP Basic without TLS. Keep this setting private and use distinct nodes. Duplicate host and port pairs are rejected, but two names can refer to the same machine. Every additional listener gets its own RPC slot, the same checks and reply limits, and eight seconds for the three reads in parallel with the primary. A failed secondary is left out of that snapshot and tried again next time. Its [log event](LOGGING.md) names its position in the array, starting at one. The primary is required for every snapshot.
+
+### Network observer
+
+Set `{NET}_CRAWL_ENABLED=true` to count the nodes of this network that anyone can connect to ([`OBSERVER.md`](OBSERVER.md)). It defaults to off, requires `DATA_DIR`, and is for every network but regtest and Shrincsnet, which is a network of a few nodes with no seeds (setting it there stops the server at startup). It is independent of the mempool and the switches above, and asks the node nothing except on testnet5, which has no DNS seeds: there each round starts from the node's address book (one `getnodeaddresses`), so it counts the network that node has heard of. It runs only while the store accepts writes: once the server has confirmed that the configured node is on this network's chain ([`STORE.md`](STORE.md#chain)).
+
+Unlike everything else here, it connects out to strangers: to each public address the network's nodes advertise, on port 1024 or above, once a round, about 300,000 on mainnet. Turn it on only where that traffic is acceptable: some networks and hosting providers treat it as scanning. Its bounds are fixed in the code and listed in [`OBSERVER.md`](OBSERVER.md#in-the-server): at most 100 new connections a second, 512 open at once to IPv4 and 256 to IPv6, and one round every six hours. A round that keeps nothing is tried again sooner: after 5 minutes, then 10, doubling up to an hour. IPv6 is dialled only from a host that has an IPv6 route.
+
+Tor services are visited only when `CRAWL_TOR_PROXY` names the SOCKS port of a Tor client you run, as `host:port` (`tor:9050` beside the server in compose, [`DEPLOY.md`](DEPLOY.md#count-tor-nodes-too)). It may name up to eight clients, with commas between them, and a round's Tor visits are then spread over them. Name each client once: each name has a limit of its own. It is one setting for every network with the observer on, unset by default, and anything but hosts and ports, the same name twice or more than eight stops the server at start. Unset, Tor services are counted as known and not tried. Set, a round visits them through those clients, within the bounds in [`OBSERVER.md`](OBSERVER.md#in-the-server); when none of them answers as a round starts, or two names turn out to be one client, Tor is left out of that round, logged as [`network_tor_unavailable`](LOGGING.md), and the rest of the round runs as usual. Each port must take requests without a password, which is Tor's default. Point it only at Tor clients: the server asks them for services by name and trusts them to be Tor ([`SECURITY.md`](SECURITY.md) rule 25).
+
+Each finished round is one row of counts in [`network_rounds`](STORE.md#network_rounds). No address is stored or logged. The counts are served at [`/app/nodes/public`](API.md#public-network).
+
 ### Lightning
 
-The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered.
+The gossip-only Lightning peer ([`LIGHTNING.md`](LIGHTNING.md#in-the-server)), per network. Off unless switched on; it needs `DATA_DIR`, where it keeps its node key, graph file and saved answers in `<DATA_DIR>/lightning/<network>/` (32 bytes, about 33 MB and 3.3 MB on mainnet) beside the history it stores in the network's SQLite file. Setting `{NET}_LIGHTNING_ENABLED=true` without `DATA_DIR` stops the server at startup, and so does `TESTNET5_LIGHTNING_ENABLED=true`: LDK has no Testnet 5, so there is no Lightning there and its Lightning pages are not offered. `SHRINCSNET_LIGHTNING_ENABLED=true` stops it too: Lightning tells networks apart by their first block, and Shrincsnet's is signet's, so a peer there would hear signet's gossip.
 
 | Variable | Default | What it does |
 |---|---|---|

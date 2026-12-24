@@ -1,5 +1,6 @@
 // Every browser test imports `test` and `expect` from here, never from @playwright/test.
 import {
+  type APIRequestContext,
   type Browser,
   type BrowserContext,
   type Page,
@@ -27,6 +28,16 @@ const MINER = "raw(00204ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8
  * machine. A wait on it ends as soon as the page catches up, so a passing run never pays it.
  */
 export const PROJECTION_LAG_MS = 6_000;
+
+/** Waits until the list the pages read begins with `block`: the server reuses it for a second. */
+export async function waitForBlockList(request: APIRequestContext, block: string) {
+  await expect
+    .poll(async () => {
+      const list = (await (await request.get("/regtest/api/blocks")).json()) as { id: string }[];
+      return list[0]?.id;
+    })
+    .toBe(block);
+}
 
 // How the page names a CSP violation caused by Playwright itself rather than the site.
 const PLAYWRIGHT_STYLE = "Playwright's own style, refused by the CSP:";

@@ -1508,12 +1508,20 @@ async fn blocks_announced_before_they_are_served_are_never_lost_in_a_quiet_mempo
     }
 
     // Not served for longer than the tracker waits: the cycles that follow list again, probe
-    // or not, until the tip shows, instead of waiting for the 10 s heartbeat.
+    // or not, until the tip shows, instead of waiting for the 10 s heartbeat. None of them
+    // fails: each completes on the tip Esplora serves.
     let served = found(&mock);
     mock.mine(&[]);
     mock.with(|n| n.lag = Some(served));
+    let mut late = tracker.events();
     tracker.block_found(found(&mock));
     tokio::time::sleep(Duration::from_secs(5)).await;
+    let mut cycles = 0;
+    while let Ok(e) = late.try_recv() {
+        assert!(!matches!(e, Event::PollFailed { .. }), "{e:?}");
+        cycles += u32::from(matches!(e, Event::Cycle(_)));
+    }
+    assert!(cycles > 1, "{cycles}");
     let listings = mock.n.listings.load(Ordering::SeqCst);
     mock.with(|n| n.lag = None);
     let at = tokio::time::Instant::now();

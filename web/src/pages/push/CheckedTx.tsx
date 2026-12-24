@@ -316,6 +316,7 @@ export function CheckedTx(props: {
           onSelect={select}
           marks={privacyMarks()}
           known={known()}
+          pasted
         />
         <Show when={selected()} keyed>
           {(s) => (
@@ -324,6 +325,7 @@ export function CheckedTx(props: {
               selected={s}
               outspends={outspends}
               known={known()}
+              pasted
               onClose={() => setSelected(null)}
               ref={(el) => {
                 inspectorHeading = el;

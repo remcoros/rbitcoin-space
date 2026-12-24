@@ -413,9 +413,13 @@ function Labels(props: { scene: Scene; answer: VtxoAnswer; waiting: boolean }) {
       <Show when={!props.scene.compact && props.scene.checkpoints.length <= 4}>
         <For each={props.scene.checkpoints}>
           {(c) => {
-            const flip = c.x > props.scene.width - 100;
+            const flip = () => c.x > props.scene.width - 100;
             return (
-              <text x={flip ? c.x - 10 : c.x + 10} y={c.y + 4} text-anchor={flip ? "end" : "start"}>
+              <text
+                x={flip() ? c.x - 10 : c.x + 10}
+                y={c.y + 4}
+                text-anchor={flip() ? "end" : "start"}
+              >
                 checkpoint
               </text>
             );

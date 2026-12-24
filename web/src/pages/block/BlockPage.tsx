@@ -23,7 +23,10 @@ import { Goggles } from "../../components/Goggles";
 import { Hash, HashFull } from "../../components/Hash";
 import { Link } from "../../components/Link";
 import { Note } from "../../components/Note";
+import { PoolName } from "../../components/PoolName";
 import { SectionHeader } from "../../components/SectionHeader";
+import { createMarkSlot, type OfferMark, type StripMark } from "../../components/strip/mark";
+import { PageStrip } from "../../components/strip/PageStrip";
 import { describeBands, Strata, strataLayers, strataTop } from "../../components/Strata";
 import { ErrorState } from "../../components/States";
 import { TimeAgo, TimeUtc } from "../../components/Time";
@@ -108,18 +111,48 @@ export default function BlockPage() {
     return i?.kind === "height" ? i.height : undefined;
   };
   const heightError = () => (id()?.kind === "height" ? failed(byHeight) : undefined);
+  // The block on the strip above the page, once the page knows it is on the best chain.
+  const [mark, offerMark] = createMarkSlot();
 
   return (
-    <Switch fallback={<BlockView hash={hash()} height={height()} />}>
+    <>
+      <Show when={id()}>
+        <PageStrip mark={mark} />
+      </Show>
+      <BlockBody
+        id={id()}
+        raw={params.id}
+        hash={hash()}
+        height={height()}
+        heightError={heightError()}
+        retry={() => byHeightCtl.refetch()}
+        onMark={offerMark}
+      />
+    </>
+  );
+}
+
+/** What the page shows under the strip: the block, or why it cannot. */
+function BlockBody(props: {
+  id: ReturnType<typeof parseBlockId>;
+  raw: string;
+  hash: string | undefined;
+  height: number | undefined;
+  heightError: unknown;
+  retry: () => void;
+  onMark: OfferMark;
+}) {
+  const id = () => props.id;
+  const height = () => props.height;
+  const heightError = () => props.heightError;
+  return (
+    <Switch fallback={<BlockView hash={props.hash} height={props.height} onMark={props.onMark} />}>
       <Match when={!id()}>
-        <BadId value={params.id} />
+        <BadId value={props.raw} />
       </Match>
       <Match when={heightError()}>
         {(e) => (
-          <Show
-            when={isNotFound(e())}
-            fallback={<PageError error={e()} retry={() => byHeightCtl.refetch()} />}
-          >
+          <Show when={isNotFound(e())} fallback={<PageError error={e()} retry={props.retry} />}>
             <NoBlockAtHeight height={height() ?? 0} />
           </Show>
         )}
@@ -235,7 +268,12 @@ function Fact(props: {
 /** The thinnest layer in the core sample, as a share of its frame (about 2 px of 400). */
 const CORE_LAYER_MIN = 0.005;
 
-function BlockView(props: { hash?: string | undefined; height?: number | undefined }) {
+function BlockView(props: {
+  hash?: string | undefined;
+  height?: number | undefined;
+  /** Says where the block is on the page's block strip, or nothing. */
+  onMark: OfferMark;
+}) {
   const network = useNetwork();
   const at = (suffix: string) => () => props.hash && `/block/${props.hash}${suffix}`;
   const [block, blockCtl] = createApi<Block>(at(""), { cached: true });
@@ -398,6 +436,25 @@ function BlockView(props: { hash?: string | undefined; height?: number | undefin
     if (!st.in_best_chain) return 0;
     return t === undefined ? null : Math.max(1, t - blk.height + 1);
   };
+  // Marked on the strip while it is on the best chain: the strip shows only that chain, and a stale
+  // block's height there is another block's.
+  const mark = createMemo((): StripMark | undefined => {
+    const blk = b();
+    if (!blk || s()?.in_best_chain !== true) return undefined;
+    const mined = blk.height;
+    return {
+      subject: blk.id,
+      at: { height: mined, hash: blk.id },
+      title: "This block",
+      current: true,
+      // Counted from the strip's own tip, so it moves on with the strip as blocks arrive.
+      detail: (tip: number) => {
+        const c = Math.max(1, tip - mined + 1);
+        return `${groupDigits(c)} confirmation${c === 1 ? "" : "s"}`;
+      },
+    };
+  });
+  onSettled(() => props.onMark(mark));
   const pageError = () => failed(block) ?? failed(status);
   const retry = () => {
     if (failed(block) !== undefined) blockCtl.refetch();
@@ -536,7 +593,7 @@ function BlockView(props: { hash?: string | undefined; height?: number | undefin
                                 href={paths.pool(m().slug)}
                                 title={m().name}
                               >
-                                {m().name}
+                                <PoolName name={m().name} />
                               </Link>
                               <Show when={sum()?.sv2 === true}>
                                 <Note

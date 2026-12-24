@@ -2,7 +2,7 @@ import { createRouter, memoryHistory } from "@solidjs/router";
 import { render } from "@solidjs/web";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatHashrate } from "../../components/chart/scale";
-import { mount } from "../../components/test-utils";
+import { mount, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import { fakeBlock } from "../../lib/fakes";
 import { clearSummaries } from "../../lib/summary";
@@ -78,7 +78,7 @@ const text = (el: HTMLElement) => el.textContent ?? "";
 describe("mining page", () => {
   it("ranks the pools, with Unknown shown honestly, and says where partial data starts", async () => {
     const el = mount(() => <MiningPage />, "/mining");
-    await vi.waitFor(() => expect(text(el)).toContain("Foundry USA"));
+    await waitFor(() => expect(text(el)).toContain("Foundry USA"));
     const pools = el.querySelector("[aria-labelledby=mining-pools-title]");
     expect(pools?.textContent).toContain("40 blocks in the last week");
     expect(pools?.textContent).toContain("75.0%");
@@ -87,7 +87,7 @@ describe("mining page", () => {
     expect(pools?.textContent).toContain("Data from 10 Sep 2026 onward");
     // A week's estimate: its share of the week's blocks times the week's hashrate.
     expect(pools?.textContent).toContain("713 EH/s");
-    await vi.waitFor(() => expect(text(el)).toContain("Paid to miners"));
+    await waitFor(() => expect(text(el)).toContain("Paid to miners"));
     // A summary reads in magnitude, the exact amount in its title.
     expect(text(el)).toContain("126.00 BTC");
     expect(el.querySelector('[title^="126.00\u202F000\u202F000 BTC"]')).not.toBeNull();
@@ -117,7 +117,7 @@ describe("mining page", () => {
       );
     const el = mount(() => <MiningPage />, "/mining");
     const tiles = () => [...el.querySelectorAll<HTMLElement>(".mining-tile")];
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(tiles().map((t) => t.querySelector(".mining-tile__pool")?.textContent)).toStrictEqual([
         "Foundry USA",
         "Unknown",
@@ -134,7 +134,7 @@ describe("mining page", () => {
   it("takes the period from the address and marks it current", async () => {
     replies["/v1/mining/pools/1m"] = () => Response.json(RANKING);
     const el = mount(() => <MiningPage />, "/mining?period=1m");
-    await vi.waitFor(() => expect(requests).toContain("/v1/mining/pools/1m"));
+    await waitFor(() => expect(requests).toContain("/v1/mining/pools/1m"));
     expect(requests).toContain("/v1/mining/hashrate/1m");
     expect(requests).toContain("/v1/mining/blocks/fees/1m");
     // The weekly shares are a tab of their own: fetched only when it opens.
@@ -157,13 +157,13 @@ describe("mining page", () => {
     const el = mount(() => <MiningPage />, "/mining");
     const caption = () =>
       el.querySelector("[aria-labelledby=mining-pools-title] .section__head")?.textContent ?? "";
-    await vi.waitFor(() => expect(caption()).toContain("40 blocks in the last week"));
+    await waitFor(() => expect(caption()).toContain("40 blocks in the last week"));
     el.querySelector<HTMLAnchorElement>("a[href='/mining?period=24h']")?.click();
     // While the day loads, the week's figures stay, and so do the words that describe them.
-    await vi.waitFor(() => expect(requests).toContain("/v1/mining/pools/24h"));
+    await waitFor(() => expect(requests).toContain("/v1/mining/pools/24h"));
     expect(caption()).toContain("40 blocks in the last week");
     answer();
-    await vi.waitFor(() => expect(caption()).toContain("7 blocks in the last 24 hours"));
+    await waitFor(() => expect(caption()).toContain("7 blocks in the last 24 hours"));
   });
 
   it("gives the hashrate over the toggle's time: a day for 24 h, else the last 7 days", async () => {
@@ -178,14 +178,14 @@ describe("mining page", () => {
     const fig = () =>
       [...el.querySelectorAll(".mining-fig")].find((f) => f.textContent?.startsWith("Hashrate"))
         ?.textContent ?? "";
-    await vi.waitFor(() => expect(fig()).toContain(formatHashrate(9.5e20, 4)));
+    await waitFor(() => expect(fig()).toContain(formatHashrate(9.5e20, 4)));
     expect(fig()).toContain("Over the last 7 days");
     el.querySelector<HTMLAnchorElement>("a[href='/mining?period=24h']")?.click();
-    await vi.waitFor(() => expect(fig()).toContain(formatHashrate(9e20, 4)));
+    await waitFor(() => expect(fig()).toContain(formatHashrate(9e20, 4)));
     expect(fig()).toContain("Over the last 24 hours");
     // A month is no "now": the week's figure again.
     el.querySelector<HTMLAnchorElement>("a[href='/mining?period=1m']")?.click();
-    await vi.waitFor(() => expect(fig()).toContain(formatHashrate(9.5e20, 4)));
+    await waitFor(() => expect(fig()).toContain(formatHashrate(9.5e20, 4)));
     expect(fig()).toContain("Over the last 7 days");
     expect(fig()).not.toContain(formatHashrate(3e21, 4));
   });
@@ -193,7 +193,7 @@ describe("mining page", () => {
   it("says when nothing is stored for the period, and offers all time", async () => {
     replies["/v1/mining/pools/1w"] = () => Response.json({ ...RANKING, pools: [], blockCount: 0 });
     const el = mount(() => <MiningPage />, "/mining");
-    await vi.waitFor(() => expect(text(el)).toContain("No blocks stored for the last week"));
+    await waitFor(() => expect(text(el)).toContain("No blocks stored for the last week"));
     expect(el.querySelector("a[href='/mining?period=all']")).not.toBeNull();
     expect(requests.some((p) => p.includes("reward-stats"))).toBe(false);
   });
@@ -204,19 +204,19 @@ describe("mining page", () => {
     const paid = () =>
       [...el.querySelectorAll(".mining-fig")].find((f) => f.textContent?.startsWith("Paid"));
     const retry = () => paid()?.querySelector("button");
-    await vi.waitFor(() => expect(retry()?.textContent).toBe("Could not load. Try again"));
+    await waitFor(() => expect(retry()?.textContent).toBe("Could not load. Try again"));
     expect(text(el)).not.toContain("126.00 BTC");
     replies["/v1/mining/reward-stats/40"] = () => Response.json(REWARDS);
     retry()?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("126.00 BTC"));
+    await waitFor(() => expect(text(el)).toContain("126.00 BTC"));
   });
 
   it("drops the reward totals when the pools fail, since they count the pools' blocks", async () => {
     replies["/v1/mining/pools/24h"] = () => Response.json({ error: "boom" }, { status: 500 });
     const el = mount(() => <MiningPage />, "/mining");
-    await vi.waitFor(() => expect(text(el)).toContain("126.00 BTC"));
+    await waitFor(() => expect(text(el)).toContain("126.00 BTC"));
     el.querySelector<HTMLAnchorElement>("a[href='/mining?period=24h']")?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Could not load the pools"));
+    await waitFor(() => expect(text(el)).toContain("Could not load the pools"));
     expect(text(el)).not.toContain("126.00 BTC");
   });
 
@@ -228,7 +228,7 @@ describe("mining page", () => {
       [...(figures()?.querySelectorAll("button") ?? [])].find(
         (b) => b.textContent === "Could not load. Try again",
       );
-    await vi.waitFor(() => expect(retry()).toBeDefined());
+    await waitFor(() => expect(retry()).toBeDefined());
     replies["/v1/difficulty-adjustment"] = () =>
       Response.json({
         progressPercent: 50,
@@ -240,7 +240,7 @@ describe("mining page", () => {
         expectedBlocks: 1000,
       });
     retry()?.click();
-    await vi.waitFor(() => expect(figures()?.textContent).toContain("Up 2.50%"));
+    await waitFor(() => expect(figures()?.textContent).toContain("Up 2.50%"));
   });
 
   it("says plainly when the server keeps no mining history", async () => {
@@ -250,26 +250,26 @@ describe("mining page", () => {
         { status: 503, headers: { "retry-after": "1" } },
       );
     const el = mount(() => <MiningPage />, "/mining");
-    await vi.waitFor(() => expect(text(el)).toContain("This server keeps no mining history"));
+    await waitFor(() => expect(text(el)).toContain("This server keeps no mining history"));
     expect(requests.filter((p) => p === "/v1/mining/pools/1w")).toHaveLength(1);
   });
 
   it("offers a retry when the server fails", async () => {
     replies["/v1/mining/pools/1w"] = () => Response.json({ error: "boom" }, { status: 500 });
     const el = mount(() => <MiningPage />, "/mining");
-    await vi.waitFor(() => expect(text(el)).toContain("Could not load the pools"));
+    await waitFor(() => expect(text(el)).toContain("Could not load the pools"));
     replies["/v1/mining/pools/1w"] = () => Response.json(RANKING);
     const pools = el.querySelector("[aria-labelledby=mining-pools-title]");
     const retry = [...(pools?.querySelectorAll("button") ?? [])].find(
       (b) => b.textContent === "Try again",
     );
     retry?.click();
-    await vi.waitFor(() => expect(text(el)).toContain("Foundry USA"));
+    await waitFor(() => expect(text(el)).toContain("Foundry USA"));
   });
 
   it("explains regtest: no pools, no meaningful hashrate, no retargets", async () => {
     const el = mount(() => <MiningPage />, "/regtest/mining");
-    await vi.waitFor(() => expect(text(el)).toContain("Foundry USA"));
+    await waitFor(() => expect(text(el)).toContain("Foundry USA"));
     expect(text(el)).toContain("There are no pools and the hashrate is not meaningful here");
     expect(text(el)).toContain("Not meaningful on regtest");
     expect(text(el)).toContain("Regtest never adjusts its difficulty");
@@ -278,7 +278,7 @@ describe("mining page", () => {
 
   it("explains signet's signers", async () => {
     const el = mount(() => <MiningPage />, "/signet/mining");
-    await vi.waitFor(() => expect(text(el)).toContain("authorized signers"));
+    await waitFor(() => expect(text(el)).toContain("authorized signers"));
   });
 });
 
@@ -322,7 +322,7 @@ describe("pool page", () => {
     replies["/v1/mining/pool/evil/hashrate"] = () => Response.json([]);
     replies["/v1/mining/pool/evil/blocks"] = () => Response.json([]);
     const el = openPool("/mining/pool/evil");
-    await vi.waitFor(() => expect(el.querySelector("h1")?.textContent).toBe("<b>Evil</b> Pool"));
+    await waitFor(() => expect(el.querySelector("h1")?.textContent).toBe("<b>Evil</b> Pool"));
     expect(el.querySelector("h1 b")).toBeNull();
     expect(el.querySelector("a[href^='javascript']")).toBeNull();
     expect(text(el)).toContain("No blocks from this pool are stored");
@@ -334,7 +334,7 @@ describe("pool page", () => {
     replies["/v1/mining/pool/evil"] = () =>
       Response.json({ ...STATS, pool: { ...STATS.pool, link: "https://www.example.com/pool" } });
     const el = openPool("/mining/pool/evil");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(el.querySelector("a[href='https://www.example.com/pool']")?.textContent).toBe(
         "example.com",
       ),
@@ -360,10 +360,10 @@ describe("pool page", () => {
     const more = () =>
       [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Show 25"));
     const rows = () => el.querySelectorAll("tbody tr").length;
-    await vi.waitFor(() => expect(rows()).toBe(25));
+    await waitFor(() => expect(rows()).toBe(25));
     for (const want of [50, 75, 100, 125, 150]) {
       more()?.click();
-      await vi.waitFor(() => expect(rows()).toBe(want));
+      await waitFor(() => expect(rows()).toBe(want));
     }
     expect(text(el)).not.toContain("Could not load older blocks");
     expect(more()).toBeUndefined();
@@ -386,16 +386,16 @@ describe("pool page", () => {
       );
     replies["/v1/mining/pool/evil/blocks/901"] = () => Response.json({ not: "a list" });
     const el = openPool("/mining/pool/evil");
-    await vi.waitFor(() => expect(el.querySelectorAll("tbody tr")).toHaveLength(25));
+    await waitFor(() => expect(el.querySelectorAll("tbody tr")).toHaveLength(25));
     for (let i = 0; i < 4; i++) {
       [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Show 25"))?.click();
     }
-    await vi.waitFor(() => expect(text(el)).toContain("Could not load older blocks"));
+    await waitFor(() => expect(text(el)).toContain("Could not load older blocks"));
     expect(text(el)).toContain("The server sent a reply that could not be read.");
   });
 
   it("says when no pool has the name", async () => {
     const el = openPool("/mining/pool/nobody");
-    await vi.waitFor(() => expect(text(el)).toContain("No pool on the list has this name"));
+    await waitFor(() => expect(text(el)).toContain("No pool on the list has this name"));
   });
 });

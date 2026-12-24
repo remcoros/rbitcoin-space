@@ -34,6 +34,7 @@ import {
   type NodeCloses,
   type NodeDetail,
   type NodeHistory as HistoryAnswer,
+  nodeColour,
   ordinal,
   readView,
   weekAgo,
@@ -41,9 +42,8 @@ import {
 import { askRecord, RecordSection } from "./CloseRecord";
 import { type ClosedOf, ClosedList, OpenList } from "./NodeChannels";
 import { FeeFigures, NodeFees, NodeHistory, RecentChanges } from "./NodeCharts";
-import { ask, Gate, LightningNav, rememberList, SatsFig, Stat, Tag } from "./parts";
+import { ask, Gate, LightningNav, NodeMark, rememberList, SatsFig, Stat, Tag } from "./parts";
 import { dragScroll } from "../../components/dragScroll";
-import { owned } from "../../components/owned";
 
 export default function NodePage() {
   const params = useParams<{ key: string }>();
@@ -230,12 +230,7 @@ function Body(props: { node: NodeDetail; network: Network }) {
       <div class="ln-node-views">
         {/* noscroll: a view change keeps the tabs where they are on screen. */}
         <nav class="ln-picker ln-node-tabs" aria-label="Node views">
-          <ul
-            ref={owned((el) => {
-              scrollCue(el);
-              dragScroll(el);
-            })}
-          >
+          <ul ref={[scrollCue(), dragScroll()]}>
             <For each={NODE_VIEWS}>
               {(v) => (
                 <li>
@@ -296,6 +291,7 @@ function Header(props: { node: NodeDetail }) {
     <header class="ln-node-head">
       <div class="ln-node-head__title">
         <h1>
+          <NodeMark colour={props.node.color} />
           <Show when={title()} fallback={<span class="ln-alias--none">Unnamed node</span>}>
             {(t) => <bdi class="ln-alias">{t().text}</bdi>}
           </Show>
@@ -447,10 +443,7 @@ function Identity(props: { node: NodeDetail }) {
     return first === undefined || first.more ? null : `${props.node.id}@${first.text}`;
   };
   // Only a colour in the form it is announced in is drawn: anything else is shown as nothing.
-  const colour = () =>
-    typeof props.node.color === "string" && /^#[0-9a-f]{6}$/i.test(props.node.color)
-      ? props.node.color.toLowerCase()
-      : null;
+  const colour = () => nodeColour(props.node.color);
   return (
     <section aria-labelledby="ln-node-identity-title">
       <SectionHeader title="Identity" id="ln-node-identity-title">

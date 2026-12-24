@@ -154,6 +154,15 @@ export function IncomingChart(props: { network: Network; height: number }) {
     >
       {(s) => (
         <Pending>
+          {/* The area's fade, which CSS cannot paint on an SVG fill: HomePage.css points at it. */}
+          <svg class="home-flow__defs" aria-hidden="true">
+            <defs>
+              <linearGradient id="home-flow-fade" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" class="home-flow__stop home-flow__stop--top" />
+                <stop offset="1" class="home-flow__stop" />
+              </linearGradient>
+            </defs>
+          </svg>
           <Chart
             label="Transactions arriving in the mempool, vB a second, the last 2 hours"
             x={s().x}
@@ -165,7 +174,8 @@ export function IncomingChart(props: { network: Network; height: number }) {
               {
                 name: "Arriving",
                 values: s().values,
-                draw: "line",
+                // The axis starts at zero, so the area under the line may be filled.
+                draw: "area",
                 format: rateText,
                 rawUnit: "vB/s",
               },

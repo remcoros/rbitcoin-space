@@ -71,6 +71,11 @@ Inside a migration: no `BEGIN` or `COMMIT` (it already runs in a transaction; th
 | [`blocks`](#blocks) | `0001_blocks.sql`, `0002_pools.sql` (the `pool` column), `0012_split_lowest_band.sql` (the [split](#fee-bands)) | One row per block on the best chain | Yes, by backfill |
 | `pool_list` | `0002_pools.sql` | One row: the version of the pool list and rules the `pool` column was last fully computed with | Yes: a missing or other version redoes the column |
 | [`audits`](#audits) | `0003_audits.sql` | One row per block we watched arrive: how it compared with the block we expected | **No:** observed live |
+| `peer_counts` | `0023_peer_counts.sql` | When [enabled](CONFIG.md#bitcoin-nodes), one row per five-minute UTC interval with the latest observation time and inbound and outbound counts. Each successful sample expires rows before the most recent 288 intervals. This table holds counts only. | No, observed live |
+| `address_book_counts` | `0025_address_book_counts.sql`, `0026_observer_coverage.sql`, `0027_endpoint_versions.sql`, `0028_geography.sql` | [Optional](CONFIG.md#address-book-observatory) quarter-hour totals for 30 days. [Meaning and limits](#address_book_counts) | No, observed live |
+| [`network_rounds`](#network_rounds) | `0031_network_rounds.sql`, `0032_round_geography.sql` | [Optional](CONFIG.md#network-observer): one row of counts for each finished round of the network observer, the newest 1,000. No addresses, ports or user agents | No, observed live |
+| `peer_sampling_window`, `peer_sampling_endpoints` | `0029_peer_sampling.sql` | [Optional checkpoint for the current UTC day](#peer-sampling-checkpoints) | No, observed live |
+| `peer_days` | `0024_peer_days.sql`, `0030_peer_day_minutes.sql` | [Optional](CONFIG.md#bitcoin-nodes) daily outbound IPv4 and IPv6 totals and sampled minutes. Each observation saves the current window with the five-minute count. The [API](API.md#network-observations) separates complete and partial days for the previous 91 UTC dates, excluding today. No addresses or session identifiers. | No, observed live |
 | [`mempool_history`](#mempool_history) | `0004_mempool_history.sql`, `0012_split_lowest_band.sql` (the [split](#fee-bands)) | The mempool sampled once a minute, rolled into hours and days as it ages | No: observed live, lost with the file |
 | [`replacements`](#replacements) | `0005_replacements.sql`, `0008_replacement_blocks.sql`, `0021_replacement_outputs.sql` | The replacement record: what replaced what, as the mempool tracker saw it | No: observed live, lost with the file |
 | [`ln_channels`](#ln_channels) | `0006_lightning.sql`, `0007_lightning_lookups.sql` (`open_txid` and the lookup indexes), `0017_lightning_closes.sql` (a node's closes), `0019_lightning_penalties.sql` (the penalties list), `0020_lightning_blocks.sql` (a block's opens and closes) | Every public channel the Lightning peer verified, with its close | **No:** gossip forgets a channel once it closes |
@@ -82,6 +87,44 @@ Inside a migration: no `BEGIN` or `COMMIT` (it already runs in a transaction; th
 | `totals_pending` | `0010_block_totals.sql` | One row while rows from before the totals are still being totalled ([Filling](#filling-the-totals)) | Yes |
 | [`fee_samples`, `fee_blocks`](#fee_samples-and-fee_blocks) | `0011_fee_score.sql` | What the fee recommendations served every 30 s, and every block's clearing rate: the score the server keeps of itself | No: observed live, lost with the file |
 | [`ledger_*`](#ledger) | `0013_ledger.sql` | Running totals, newest transactions and a balance chart for a bounded set of very large addresses, kept from each block | Yes: each script is seeded again from the node |
+
+### Peer sampling checkpoints
+
+Daily totals survive restarts even when checkpointing is off. Earlier versions saved only complete days, so migration 0030 assigns each existing row 1,440 minutes. On a reset the server keeps the window with the most sampled minutes for that date, replacing a partial row on ties. A complete row is final.
+
+If a write fails at rollover, the sampler can retry one previous aggregate on the next successful write. It retains the one with more sampled minutes across multiple failed rollovers, preferring the later one on ties. Restarting or a change in the store generation discards this in-memory retry. Previously committed totals remain on disk.
+
+With [restart recovery](CONFIG.md#bitcoin-nodes) enabled, the same transaction that writes the five-minute peer count also saves the first sample time, a bit per UTC minute and IPv4 and IPv6 totals. It upserts only new or changed endpoints. Each row holds a 32-byte HMAC-SHA256 tag, IP family and last recognized client family. No IP address, port, raw user agent or key enters SQLite. Tags are private and never appear in logs or responses. The 65,536 endpoint limit also applies on restore.
+
+The daily secret comes from the operating system and lives in a separate mode `0600` file. It authenticates a binding to network, UTC day and configured RPC listener. The endpoint tag covers this binding and the binary IP and port. A matching checkpoint restores the set and client totals from one database snapshot. A mismatch starts a new window. A failed write leaves the previous checkpoint intact and the sampler keeps pending changes for the next attempt.
+
+The sampler replaces the key at UTC rollover, even while waiting for the node. After downtime it does this when the sampler starts again. Creating a key also saves a copy of the 32-byte binding in `DATA_DIR/<network>.sampling-binding`. Only a newly generated key can install that copy. Restoration requires the same binding in the file and the checkpoint, both matching the key. A missing or mismatched file starts a new window.
+
+When the chain check holds or refuses writes, it removes the binding file and also tries to remove the key. Removing the binding prevents an old key volume from reviving a revoked checkpoint, even after an intervening restart with a different volume. If removal of the binding fails, the server retries during the hold and logs [sampling failures](LOGGING.md). In that case remove the old key and binding before restarting. The next successful write replaces the old rows, or clears them if recovery was turned off. With the sampler stopped old files can remain. SQLite backups can retain tags. See [key storage](DEPLOY.md#the-data-directory).
+
+### address_book_counts
+
+Each row records the last successful observation in a UTC quarter hour. `ipv4` and `ipv6` count distinct IP and port pairs returned by this node's address book, including private addresses. `connected` counts the subset also present in the subsequent peer list as negotiated outbound sessions. A connection may change between the two reads. Address book entries can be stale or unverified. These counts cannot establish public reachability, unique machines or worldwide network size.
+
+Migration 0026 adds nullable [coverage totals](API.md#address-book-reports). Older rows have no coverage data. The worker combines successful observer snapshots in memory, discards endpoint sets before submitting the write and replaces all totals for a bucket together. A failed secondary contributes neither its address book nor its connections. A failed primary leaves a gap unless the same interval already has a successful sample.
+
+Migration 0027 adds `versions`, a bounded JSON object containing the [software and protocol counts](API.md#address-book-reports) for the same reached endpoints. It is NULL on earlier rows. A snapshot replaces both maps together with the coverage totals. Raw user agents, endpoint identifiers and per-observer associations never enter the store.
+
+Migration 0028 adds `geography`, a nullable JSON object up to 64 KiB. The sampler classifies the union of known endpoints and the union of reached endpoints separately with the [bundled DB-IP Lite edition](../data/geoip/README.md). It saves the edition, country counts and the 32 largest autonomous systems per union by endpoint count, breaking ties by ascending AS number. Each system has its number, count and an optional organization name of at most 128 bytes. Smaller systems contribute to a single remainder. Unclassified countries and networks have independent counts, including private addresses. Older rows and samples taken without readable databases have no geography. There is no backfill because the store has no endpoint addresses.
+
+The worker ignores onion, I2P and CJDNS entries. More than 16,384 address book entries or 1,024 peer sessions, malformed IP endpoints or a chain change invalidate that observer’s sample. Only aggregate counts with their group labels, the observation time and its bucket reach SQLite. The writer keeps the latest 2,880 quarter-hour intervals, including the current one, and leaves gaps for missing observations.
+
+### network_rounds
+
+One row for each finished round of the [network observer](OBSERVER.md#in-the-server), keyed by the Unix second it began. `seconds` is how long it ran. `complete` is 0 when its time ran out, and its counts are then a floor. `truncated` is 1 when it heard of more endpoints than a round keeps. `reached` counts the endpoints that completed the handshake over all address families, and `v2` those of them spoken to over the encrypted transport.
+
+`families` is a JSON object of at most 4 KiB with one entry each for `ipv4`, `ipv6` and `onion`: whether the round could dial the family (`measured`), and its `known`, `tried`, `reached` and `unfinished` counts and its failures by cause, as [`OBSERVER.md`](OBSERVER.md#what-is-counted) defines them. An unmeasured family has endpoints known and none tried, which is not zero reachable nodes.
+
+`versions` is a JSON object of at most 64 KiB with two rankings of the reached endpoints: `software`, the 24 most common client and version labels, and `protocol`, the 8 most common protocol versions, each with one more entry that sums the rest. A user agent is a stranger's text and never enters the store: it is read into one of a few client names and a version made of digits and dots, or counted as `Other`.
+
+`geography` is a JSON object of at most 64 KiB, or `NULL` for a round kept before it was recorded: `edition`, the edition of the bundled DB-IP databases, and `reached`, which for the reached IPv4 and IPv6 endpoints holds the count in each country, the 32 networks with the most endpoints (each its AS number, the name the database gives it and its count, largest first), the sum of the other networks, and the counts no country or network was found for. `reached` has the shape of `reached` in the [address book's geography](#address_book_counts). Tor endpoints have no place to look up and are not in it.
+
+A round that reached nothing is not kept: it measured this host's connection, not the network. Only the newest 1,000 rounds are kept, about eight months at four a day. Addresses, ports and per-endpoint results never enter the table: a round's sightings are dropped in memory once they are counted.
 
 ### Fee bands
 

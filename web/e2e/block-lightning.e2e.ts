@@ -122,8 +122,10 @@ test("the panel opens and closes from the keyboard, its links next in order", as
   await summary(page).focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("details.blk-ln")).toHaveAttribute("open");
+  const firstChannel = page.locator("details.blk-ln .ln-id").first();
+  await expect(firstChannel).toBeVisible();
   await page.keyboard.press("Tab");
-  await expect(page.locator("details.blk-ln .ln-id").first()).toBeFocused();
+  await expect(firstChannel).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Space");
   await expect(page.locator("details.blk-ln")).not.toHaveAttribute("open");

@@ -33,7 +33,7 @@ function payback(address: string): Transaction {
 
 describe("the list under the flow", () => {
   it("sets a hostile address as text, shortened, whole in its title", () => {
-    const el = mount(() => <TxPrivacy place="under" report={checkPrivacy(payback(HOSTILE))} />);
+    const el = mount(() => <TxPrivacy report={checkPrivacy(payback(HOSTILE))} />);
     expect(el.querySelector("img")).toBeNull();
     expect(el.querySelector("[onerror]")).toBeNull();
     const shown = el.querySelector(".pv-item .pv-addr");
@@ -46,7 +46,7 @@ describe("the list under the flow", () => {
   it("is one muted line for a clean transaction, with what it checks", () => {
     const t = payback("bcrt1qme");
     const clean: Transaction = { ...t, vout: [out("bcrt1qyou", 90_000, `0014${"22".repeat(20)}`)] };
-    const el = mount(() => <TxPrivacy place="under" report={checkPrivacy(clean)} />);
+    const el = mount(() => <TxPrivacy report={checkPrivacy(clean)} />);
     expect(el.querySelector(".pv-none")?.textContent).toBe(
       "Nothing in this transaction's shape stands out.",
     );
@@ -61,7 +61,7 @@ describe("the list under the flow", () => {
       vin: [{ txid: "a".repeat(64), vout: 0, is_coinbase: false, prevout: null }],
       vout: [out("bcrt1qyou", 90_000, `0014${"22".repeat(20)}`)],
     };
-    const el = mount(() => <TxPrivacy place="under" report={checkPrivacy(part)} />);
+    const el = mount(() => <TxPrivacy report={checkPrivacy(part)} />);
     expect(el.textContent).not.toContain("stands out");
     expect(el.querySelector(".pv-none")?.textContent).toBe(
       "Nothing was found in the part that could be checked.",
@@ -189,7 +189,7 @@ describe("an address in a sentence", () => {
 
   it("may break after its ellipsis only, and keeps the mark after it with its tail", () => {
     const el = mount(() => (
-      <TxPrivacy place="under" report={checkPrivacy(both("bcrt1qaaaaaaaaaaaaaaaaaazzzz"))} />
+      <TxPrivacy report={checkPrivacy(both("bcrt1qaaaaaaaaaaaaaaaaaazzzz"))} />
     ));
     expect(parts(el)).toStrictEqual({
       parts: ["bcrt1qaa…", "aaaazzzz:"],
@@ -199,14 +199,12 @@ describe("an address in a sentence", () => {
   });
 
   it("an ellipsis of its own in its first characters does not move the break", () => {
-    const el = mount(() => (
-      <TxPrivacy place="under" report={checkPrivacy(both("bc…1qaaaaaaaaaaaaaaaazzzz"))} />
-    ));
+    const el = mount(() => <TxPrivacy report={checkPrivacy(both("bc…1qaaaaaaaaaaaaaaaazzzz"))} />);
     expect(parts(el).parts).toStrictEqual(["bc…1qaaa…", "aaaazzzz:"]);
   });
 
   it("a short one is whole, its mark kept with it", () => {
-    const el = mount(() => <TxPrivacy place="under" report={checkPrivacy(both("bcrt1qme"))} />);
+    const el = mount(() => <TxPrivacy report={checkPrivacy(both("bcrt1qme"))} />);
     expect(parts(el)).toStrictEqual({ parts: ["bcrt1qme:"], breaks: 0, breakAfterHead: false });
   });
 });

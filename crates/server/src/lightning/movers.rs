@@ -16,7 +16,7 @@ use engine::lightning::{self as store_ln, DAY, Index};
 use engine::store::Store;
 use serde_json::{Value, json};
 
-use super::nodes::{Answer, SYNCING, graph, number, query, send};
+use super::nodes::{Answer, SYNCING, color, graph, number, query, send};
 use super::{Lightning, hex, json_response};
 use crate::NetworkContext;
 use crate::error::ApiError;
@@ -27,16 +27,23 @@ const EVERY: Duration = Duration::from_secs(store_ln::EVERY);
 const RETRY: Duration = Duration::from_secs(5);
 /// The periods `?period=` names, and their length.
 const PERIODS: [(&str, u64); 3] = [("24h", DAY), ("1w", 7 * DAY), ("1m", 30 * DAY)];
+/// Each period's span of opens and closes: an hour, six hours, a day.
+const FLOWS: [(&str, u64, u64); 3] = [
+    ("24h", DAY, 3_600),
+    ("1w", 7 * DAY, 6 * 3_600),
+    ("1m", 30 * DAY, DAY),
+];
 /// Days of closes kept, the most `?days=` takes, and its default.
 const DAYS: u64 = 90;
 const DEFAULT_DAYS: u64 = 30;
 
-/// The last computation: each period's movers answer, encoded, the closes of [`DAYS`] days, and
-/// the network's close record since its history starts.
+/// The last computation: each period's movers and flows answers, encoded, the closes of [`DAYS`]
+/// days, and the network's close record since its history starts.
 #[derive(Debug)]
 pub(crate) struct Overview {
     pub(crate) time: u64,
     movers: [Bytes; 3],
+    flows: [Bytes; 3],
     closes: Vec<Day>,
     /// When the close record starts: the history's start, or the oldest close if older.
     pub(crate) record_from: Option<u64>,
@@ -80,19 +87,33 @@ async fn compute(store: &Store, l: &Arc<Lightning>, index: Arc<Index>) -> bool {
             let v = movers_json(&index, &overview::movers(&rows, since), name, since, now);
             Bytes::from(serde_json::to_vec(&v).unwrap_or_default())
         });
+        let flows = FLOWS.map(|(name, span, step)| {
+            // One span more than the period holds, so the spans cover its whole width.
+            let spans = overview::flows(&rows, now, step, span / step + 1);
+            let v = flows_json(&spans, name, step, now);
+            Bytes::from(serde_json::to_vec(&v).unwrap_or_default())
+        });
         let closes = overview::closes(&rows, now, DAYS);
         let record_from = start.into_iter().chain(record::first_close(&rows)).min();
         let network = record::network(&rows, record_from.unwrap_or(now), now);
-        (movers, closes, record_from, network, started.elapsed())
+        (
+            movers,
+            flows,
+            closes,
+            record_from,
+            network,
+            started.elapsed(),
+        )
     })
     .await;
-    let Ok((movers, closes, record_from, network, took)) = work else {
+    let Ok((movers, flows, closes, record_from, network, took)) = work else {
         l.overview_failures.fetch_add(1, Ordering::Relaxed);
         return false;
     };
     *l.overview.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Overview {
         time: now,
         movers,
+        flows,
         closes,
         record_from,
         network,
@@ -110,6 +131,7 @@ fn mover_json(index: &Index, m: &Mover) -> Value {
     let mut v = json!({
         "id": hex(&m.id),
         "alias": node.and_then(|n| n.alias()),
+        "color": node.and_then(color),
         "capacity_change": m.capacity,
         "channels_change": m.channels,
         "capacity": node.map_or(0, |n| n.capacity),
@@ -150,6 +172,7 @@ pub fn routes() -> Router<Arc<NetworkContext>> {
     Router::new()
         .route("/app/lightning/movers", get(app_movers))
         .route("/app/lightning/closes", get(app_closes))
+        .route("/app/lightning/flows", get(app_flows))
 }
 
 /// `GET /app/lightning/movers?period=24h|1w|1m`: from memory.
@@ -167,6 +190,41 @@ async fn app_movers(State(ctx): State<Arc<NetworkContext>>, RawQuery(raw): RawQu
         "lightning_movers",
         "public, max-age=10",
     ))
+}
+
+/// A period's channels funded and closed in each span, by kind, oldest first.
+fn flows_json(spans: &[Day], period: &str, step: u64, now: u64) -> Value {
+    let span = |d: &Day| {
+        let [cooperative, force, penalty, other] = d.closes;
+        json!({
+            "time": d.time,
+            "opened": d.opened,
+            "cooperative": cooperative,
+            "force": force,
+            "penalty": penalty,
+            "other": other,
+        })
+    };
+    json!({
+        "period": period,
+        "time": now,
+        "step": step,
+        "spans": spans.iter().map(span).collect::<Vec<_>>(),
+    })
+}
+
+/// `GET /app/lightning/flows?period=24h|1w|1m`: the channels funded and closed in each hour, six
+/// hours or day of the period. From memory.
+async fn app_flows(State(ctx): State<Arc<NetworkContext>>, RawQuery(raw): RawQuery) -> Answer {
+    const BAD: ApiError = ApiError::bad_request("period is 24h, 1w or 1m");
+    let q = query(raw.as_deref(), &["period"], true)?;
+    let i = match q.get("period") {
+        None => 0,
+        Some(p) => FLOWS.iter().position(|(n, _, _)| n == p).ok_or(BAD)?,
+    };
+    let o = latest(&ctx)?;
+    let body = o.flows.get(i).cloned().ok_or(ApiError::INTERNAL)?;
+    Ok(json_response(body, "lightning_flows", "public, max-age=10"))
 }
 
 fn day_json(time: Option<u64>, d: &Day) -> Value {

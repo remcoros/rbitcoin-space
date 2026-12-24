@@ -6,9 +6,9 @@ import { Hash } from "../../components/Hash";
 import { SectionHeader } from "../../components/SectionHeader";
 import { Empty, ErrorState } from "../../components/States";
 import type { RecentTx } from "../../lib/esplora";
-import { feeRate, formatSize } from "../../lib/format";
+import { feeColor, feeRate, formatSize } from "../../lib/format";
 import { paths } from "../../lib/network";
-import type { Feed } from "./feeds";
+import type { Feed } from "../../lib/feeds";
 import { enqueueTxs } from "./mempool";
 
 /**
@@ -19,12 +19,17 @@ const ROWS = 6;
 /** New rows enter one at a time, at most this often, so each can be read on a busy day. */
 export const PACE_MS = 700;
 
+const stripe = (r: number | null) => (r === null ? undefined : feeColor(r));
+
 const COLUMNS: Column<RecentTx | null>[] = [
   {
     header: "Transaction",
     cell: (t) =>
       t ? (
-        <Hash value={t.txid} href={paths.tx(t.txid)} copy={false} fit />
+        // The row's fee colour, a mark beside the id: the rate is printed in the next column.
+        <span class="home-stripe" style={{ "--band": stripe(feeRate(t.fee, t.vsize)) }}>
+          <Hash value={t.txid} href={paths.tx(t.txid)} copy={false} fit />
+        </span>
       ) : (
         <span class="home-bone" />
       ),
@@ -59,26 +64,30 @@ const COLUMNS: Column<RecentTx | null>[] = [
  */
 export function RecentTxs(props: { feed: Feed<RecentTx[]> }) {
   const [list, setList] = createSignal<RecentTx[]>();
+  // What the list shows, mirrored for the effect that writes it: its own writes are no trigger.
+  let shown: RecentTx[] | undefined;
+  const show = (l: RecentTx[]) => {
+    shown = l;
+    setList(l);
+  };
   let queue: RecentTx[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const step = () => {
     const [next, ...rest] = queue;
     queue = rest;
     timer = next ? setTimeout(step, PACE_MS) : undefined;
-    if (next)
-      setList((l) => [next, ...(l ?? []).filter((t) => t.txid !== next.txid)].slice(0, ROWS));
+    if (next) show([next, ...(shown ?? []).filter((t) => t.txid !== next.txid)].slice(0, ROWS));
   };
   createEffect(
     () => props.feed.data(),
     (incoming) => {
       if (!incoming) return;
-      const shown = list();
       // The first list, or one nobody is watching arrive, is shown as it is.
       if (!shown || document.hidden) {
         clearTimeout(timer);
         timer = undefined;
         queue = [];
-        setList(incoming.slice(0, ROWS));
+        show(incoming.slice(0, ROWS));
         return;
       }
       queue = enqueueTxs(shown, queue, incoming, ROWS);

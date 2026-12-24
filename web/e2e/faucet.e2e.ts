@@ -112,6 +112,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       ),
     ) as unknown;
     await page.routeWebSocket("**/testnet5/app/ws", () => undefined);
+    await page.route("/testnet5/api/blocks", (route) => route.fulfill({ json: [] }));
     await page.route("/testnet5/api/blocks/tip/height", (route) =>
       route.fulfill({ body: "160740" }),
     );

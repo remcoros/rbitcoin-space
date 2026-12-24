@@ -4,7 +4,7 @@
  * Import this file unchanged: it holds only @font-face and custom properties, no selectors for elements.
  *
  * Theme: light by default, dark from the OS, and either forced with <html data-theme="light|dark">.
- * Network: <html data-network="mainnet|signet|testnet4|testnet5|regtest"> sets --color-network.
+ * Network: <html data-network="mainnet|signet|testnet4|testnet5|shrincsnet|regtest"> sets --color-network.
  */
 
 @font-face {
@@ -56,19 +56,20 @@
   --color-glass: rgb(255 255 255 / 0.7);
   --color-glass-lit: rgb(248 225 237 / 0.75);
 
-  /* Fee bands, cheapest to dearest: one ramp, the same in both themes. Thresholds in docs/DESIGN.md. */
-  --fee-1: #868a8d;
-  --fee-2: #798791;
-  --fee-3: #6b8494;
-  --fee-4: #698aa0;
-  --fee-5: #688fac;
-  --fee-6: #5885b7;
-  --fee-7: #5c89c3;
-  --fee-8: #5d86ce;
-  --fee-9: #6182d7;
-  --fee-10: #687ce0;
-  --fee-11: #7176e7;
-  --fee-12: #7b6fed;
+  /* Fee bands, cheapest to dearest: slate, teal, azure, violet. Each theme has its own values, the
+     light a step deeper; thresholds and the reasoning in docs/DESIGN.md "Fee scale". */
+  --fee-1: #55626c;
+  --fee-2: #46727f;
+  --fee-3: #34808a;
+  --fee-4: #1c787a;
+  --fee-5: #17898f;
+  --fee-6: #168faa;
+  --fee-7: #3289c8;
+  --fee-8: #4479d8;
+  --fee-9: #5768da;
+  --fee-10: #6e5bd8;
+  --fee-11: #8550d3;
+  --fee-12: #9c47ca;
 
   /* Chart series that are not fees: never a fee or status color. */
   --series-1: #1f6f9c;
@@ -93,9 +94,14 @@
   --ln-age-3: color-mix(in srgb, var(--ln-age) 52%, var(--color-surface));
   --ln-age-4: color-mix(in srgb, var(--ln-age) 34%, var(--color-surface));
   --ln-age-5: color-mix(in srgb, var(--ln-age) 20%, var(--color-surface));
+  /* A cooperative close: a calm teal, greyer and bluer than the age's, so a plain close reads as
+     ordinary next to the orange of a force close. */
+  --ln-coop: #41797f;
+  /* Nodes reached over Tor: a violet of its own, apart from the series blue of clearnet. */
+  --ln-tor: #7750b1;
 
-  /* Mining pools, the six biggest, then the rest: the one small set of categories on the site,
-     only in the pool-share charts, always with names beside them. */
+  /* Mining pools by name (src/lib/pools.ts), then the rest: the one small set of categories on the
+     site, always with names beside them. */
   --pool-1: #2f6f9c;
   --pool-2: #9a6412;
   --pool-3: #7d4e8f;
@@ -120,6 +126,7 @@
   --network-signet: #0b7285;
   --network-testnet4: #8a5a00;
   --network-testnet5: #4f6d10;
+  --network-shrincsnet: #1f4fb8;
   --network-regtest: #56616a;
   --color-network: var(--network-mainnet);
 
@@ -178,7 +185,10 @@
   --tile-face-top: #dce2e6;
   --tile-face-side: #d2d9de;
   --tile-side-shade: 0.82; /* the fee layers on a tile's right face, in shadow */
-  --tile-tint: 0.19; /* the fee layers on a tile's front, under its figures: the most that keeps them at 4.5:1 */
+  /* The fee layers on a tile's front, under its figures, which are all in --color-text there: well
+     inside what keeps them at 4.5:1 (src/styles/contrast.test.ts). A projected tile's are fainter. */
+  --tile-tint: 0.6;
+  --tile-tint-projected: 0.36;
 
   /* ---- Motion ---- */
   --dur-instant: 90ms; /* press, toggle */
@@ -225,7 +235,20 @@
     --tile-face-top: #262b30;
     --tile-face-side: #131619;
     --tile-side-shade: 0.62;
-    --tile-tint: 0.25;
+    --tile-tint: 0.5;
+    --tile-tint-projected: 0.3;
+    --fee-1: #687681;
+    --fee-2: #4e7f8d;
+    --fee-3: #3a8f9a;
+    --fee-4: #28a0a2;
+    --fee-5: #25aeb6;
+    --fee-6: #2eb2d2;
+    --fee-7: #3aa1e6;
+    --fee-8: #4c8af0;
+    --fee-9: #6176f2;
+    --fee-10: #7b66f0;
+    --fee-11: #9459ea;
+    --fee-12: #ad4fe0;
     --series-1: #6cb0dc;
     --series-2: #d9a24c;
     --series-3: #9aa4ab;
@@ -237,6 +260,8 @@
     --ln-ppm-5: #a9a5ff;
     --ln-ppm-6: #d8aeff;
     --ln-age: #26b3a1;
+    --ln-coop: #6db2b6;
+    --ln-tor: #b191ea;
     --pool-1: #6cb0dc;
     --pool-2: #d9a24c;
     --pool-3: #c193d6;
@@ -254,6 +279,7 @@
     --network-signet: #4fc3d9;
     --network-testnet4: #f0b43c;
     --network-testnet5: #a8d05a;
+    --network-shrincsnet: #7ea8ff;
     --network-regtest: #9aa4ab;
     --shadow-panel: none;
     --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 28px rgb(0 0 0 / 0.45);
@@ -285,7 +311,20 @@
   --tile-face-top: #262b30;
   --tile-face-side: #131619;
   --tile-side-shade: 0.62;
-  --tile-tint: 0.25;
+  --tile-tint: 0.5;
+  --tile-tint-projected: 0.3;
+  --fee-1: #687681;
+  --fee-2: #4e7f8d;
+  --fee-3: #3a8f9a;
+  --fee-4: #28a0a2;
+  --fee-5: #25aeb6;
+  --fee-6: #2eb2d2;
+  --fee-7: #3aa1e6;
+  --fee-8: #4c8af0;
+  --fee-9: #6176f2;
+  --fee-10: #7b66f0;
+  --fee-11: #9459ea;
+  --fee-12: #ad4fe0;
   --series-1: #6cb0dc;
   --series-2: #d9a24c;
   --series-3: #9aa4ab;
@@ -297,6 +336,8 @@
   --ln-ppm-5: #a9a5ff;
   --ln-ppm-6: #d8aeff;
   --ln-age: #26b3a1;
+  --ln-coop: #6db2b6;
+  --ln-tor: #b191ea;
   --pool-1: #6cb0dc;
   --pool-2: #d9a24c;
   --pool-3: #c193d6;
@@ -314,6 +355,7 @@
   --network-signet: #4fc3d9;
   --network-testnet4: #f0b43c;
   --network-testnet5: #a8d05a;
+  --network-shrincsnet: #7ea8ff;
   --network-regtest: #9aa4ab;
   --shadow-panel: none;
   --shadow-pop: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 28px rgb(0 0 0 / 0.45);
@@ -322,6 +364,7 @@
 :root[data-network="signet"] { --color-network: var(--network-signet); }
 :root[data-network="testnet4"] { --color-network: var(--network-testnet4); }
 :root[data-network="testnet5"] { --color-network: var(--network-testnet5); }
+:root[data-network="shrincsnet"] { --color-network: var(--network-shrincsnet); }
 :root[data-network="regtest"] { --color-network: var(--network-regtest); }
 
 /* Reduced motion: nothing moves or scales; short opacity fades remain. */

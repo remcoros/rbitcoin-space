@@ -33,10 +33,32 @@ test("a transaction confirms while its page watches", async ({ page, rpc, mine }
     `00000000`;
   const txid = await rpc<string>("sendrawtransaction", [raw]);
 
+  // The chime's notes, counted as the page starts them on the browser's real audio.
+  await page.addInitScript(() => {
+    const tones: number[] = [];
+    Object.assign(window, { tones });
+    window.AudioContext = class extends window.AudioContext {
+      override createOscillator(): OscillatorNode {
+        const osc = super.createOscillator();
+        const start = osc.start.bind(osc);
+        osc.start = (when?: number) => {
+          tones.push(osc.frequency.value);
+          start(when);
+        };
+        return osc;
+      }
+    };
+  });
+  const tones = () => page.evaluate(() => (window as unknown as { tones: number[] }).tones.length);
+
   await page.goto(`/regtest/tx/${txid}`);
   await expect(page.getByRole("link", { name: "Next block", exact: true }).first()).toBeVisible({
     timeout: PROJECTION_LAG_MS,
   });
+  const bell = page.getByRole("button", { name: "Chime when it confirms" });
+  await expect(bell).toHaveAttribute("aria-pressed", "true");
+  // A press anywhere on the page is what lets the browser play it later.
+  await page.getByRole("heading", { level: 1 }).click();
   const [hash] = await mine(1);
   await expect(page.getByText("Confirmed", { exact: true }).first()).toBeVisible({
     timeout: PROJECTION_LAG_MS,
@@ -45,4 +67,7 @@ test("a transaction confirms while its page watches", async ({ page, rpc, mine }
   await expect(block).toHaveAttribute("href", `/regtest/block/${hash}`);
   await expect(page.getByText(/^Confirmed in block \d+\.$/)).toBeAttached();
   await expect(page.getByText("No: it is confirmed")).toBeVisible();
+  // Two notes, each with its octave, once; and nothing left to turn off.
+  await expect.poll(tones).toBe(4);
+  await expect(bell).toHaveCount(0);
 });

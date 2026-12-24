@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "../../components/test-utils";
+import { mount, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import FeeScorePage from "./FeeScorePage";
 import { MAINNET_1W, MAINNET_24H, nothingRecorded, SIGNET_1W } from "./testdata";
@@ -48,7 +48,7 @@ describe("fee track record page", () => {
   it("asks for the week when the address names no window, and marks it current", async () => {
     replies["/app/fees/score?window=1w"] = () => Response.json(MAINNET_1W);
     const el = mount(() => <FeeScorePage />, "/fees/score");
-    await vi.waitFor(() => expect(rows(el)).toHaveLength(4));
+    await waitFor(() => expect(rows(el)).toHaveLength(4));
     expect(requests).toStrictEqual(["/app/fees/score?window=1w"]);
     expect(text(el.querySelector("[aria-current=page]"))).toBe("1 w: the last week");
     expect(el.querySelector("a[href='/fees/score?window=24h']")).not.toBeNull();
@@ -58,7 +58,7 @@ describe("fee track record page", () => {
   it("shows each level against its target, the day-long level plainly below it", async () => {
     replies["/app/fees/score?window=1w"] = () => Response.json(MAINNET_1W);
     const el = mount(() => <FeeScorePage />, "/fees/score?window=1w");
-    await vi.waitFor(() => expect(rows(el)).toHaveLength(4));
+    await waitFor(() => expect(rows(el)).toHaveLength(4));
     const [noRush, low, medium, high] = rows(el);
     expect(text(noRush?.querySelector("h3"))).toBe("No rush");
     expect(noRush?.classList.contains("fee-level--below")).toBe(true);
@@ -84,7 +84,7 @@ describe("fee track record page", () => {
   it("gives no share for a level with too few blocks", async () => {
     replies["/regtest/app/fees/score?window=24h"] = () => Response.json(MAINNET_24H);
     const el = mount(() => <FeeScorePage />, "/regtest/fees/score?window=24h");
-    await vi.waitFor(() => expect(rows(el)).toHaveLength(4));
+    await waitFor(() => expect(rows(el)).toHaveLength(4));
     const noRush = rows(el)[0];
     expect(noRush?.classList.contains("fee-level--too-few")).toBe(true);
     expect(text(noRush?.querySelector(".fee-level__met"))).toBe("–");
@@ -105,7 +105,7 @@ describe("fee track record page", () => {
   it("on a test network marks a share under the target as no fair test, figures kept", async () => {
     replies["/signet/app/fees/score?window=1w"] = () => Response.json(SIGNET_1W);
     const el = mount(() => <FeeScorePage />, "/signet/fees/score");
-    await vi.waitFor(() => expect(rows(el)).toHaveLength(4));
+    await waitFor(() => expect(rows(el)).toHaveLength(4));
     for (const r of rows(el)) {
       expect(r.classList.contains("fee-level--untested")).toBe(true);
       expect(text(r.querySelector(".fee-level__verdict"))).toBe("Not a fair test here");
@@ -116,7 +116,7 @@ describe("fee track record page", () => {
     // Mainnet's miss stays red and says so.
     replies["/app/fees/score?window=1w"] = () => Response.json(SIGNET_1W);
     const main = mount(() => <FeeScorePage />, "/fees/score");
-    await vi.waitFor(() => expect(rows(main)).toHaveLength(4));
+    await waitFor(() => expect(rows(main)).toHaveLength(4));
     expect(rows(main).every((r) => r.classList.contains("fee-level--below"))).toBe(true);
     expect(text(main)).not.toContain("On a test network");
   });
@@ -124,7 +124,7 @@ describe("fee track record page", () => {
   it("says when nothing was recorded in the window, and offers everything", async () => {
     replies["/app/fees/score?window=24h"] = () => Response.json(nothingRecorded("24h"));
     const el = mount(() => <FeeScorePage />, "/fees/score?window=24h");
-    await vi.waitFor(() => expect(text(el)).toContain("Nothing recorded in this period"));
+    await waitFor(() => expect(text(el)).toContain("Nothing recorded in this period"));
     expect(el.querySelector(".state a[href='/fees/score?window=all']")).not.toBeNull();
     expect(rows(el)).toHaveLength(0);
   });
@@ -132,7 +132,7 @@ describe("fee track record page", () => {
   it("says plainly when the server keeps no score, without retrying", async () => {
     replies["/app/fees/score?window=1w"] = refused("the mempool engine is off on this server");
     const el = mount(() => <FeeScorePage />, "/fees/score");
-    await vi.waitFor(() => expect(text(el)).toContain("This server keeps no fee track record"));
+    await waitFor(() => expect(text(el)).toContain("This server keeps no fee track record"));
     expect(requests).toHaveLength(1);
   });
 
@@ -149,13 +149,13 @@ describe("fee track record page", () => {
     replies["/app/fees/score?window=1w"] = () => Response.json(MAINNET_1W);
     [...el.querySelectorAll("button")].find((b) => text(b) === "Try again")?.click();
     await vi.advanceTimersByTimeAsync(100);
-    await vi.waitFor(() => expect(rows(el)).toHaveLength(4));
+    await waitFor(() => expect(rows(el)).toHaveLength(4));
   });
 
   it("puts each recorded figure under its own column", async () => {
     replies["/app/fees/score?window=1w"] = () => Response.json(MAINNET_1W);
     const el = mount(() => <FeeScorePage />, "/fees/score");
-    await vi.waitFor(() => expect(rows(el)).toHaveLength(4));
+    await waitFor(() => expect(rows(el)).toHaveLength(4));
     const [cost, evidence] = [...el.querySelectorAll("table")];
     expect(tableRow(cost, "No rush")).toStrictEqual({
       Level: "No rush",
@@ -182,13 +182,13 @@ describe("fee track record page", () => {
   it("refuses an answer for another window than the one asked", async () => {
     replies["/app/fees/score?window=24h"] = () => Response.json(MAINNET_1W);
     const el = mount(() => <FeeScorePage />, "/fees/score?window=24h");
-    await vi.waitFor(() => expect(text(el)).toContain("Could not load the fee track record"));
+    await waitFor(() => expect(text(el)).toContain("Could not load the fee track record"));
     expect(rows(el)).toHaveLength(0);
   });
 
   it("refuses an answer it cannot read rather than show it", async () => {
     replies["/app/fees/score?window=1w"] = () => Response.json({ window: "1w" });
     const el = mount(() => <FeeScorePage />, "/fees/score");
-    await vi.waitFor(() => expect(text(el)).toContain("Could not load the fee track record"));
+    await waitFor(() => expect(text(el)).toContain("Could not load the fee track record"));
   });
 });

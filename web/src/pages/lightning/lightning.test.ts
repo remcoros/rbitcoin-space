@@ -12,6 +12,7 @@ import {
   movedText,
   btcAxis,
   cleanAlias,
+  nodeColour,
   coverageSentence,
   cut,
   feeRows,
@@ -60,6 +61,36 @@ import {
   series,
   T0,
 } from "./testdata";
+
+describe("nodeColour", () => {
+  it("takes only a #rrggbb colour, lowercased", () => {
+    expect(nodeColour("#a1B2c3")).toBe("#a1b2c3");
+    expect(nodeColour("#000000")).toBe("#000000");
+  });
+
+  it("refuses anything else a node could announce or a server could send", () => {
+    for (const bad of [
+      "red",
+      "#fff",
+      "#12345g",
+      "#1234567",
+      "a1b2c3",
+      " #a1b2c3",
+      "#a1b2c3\n",
+      "url(https://example.com/x.png)",
+      "#a1b2c3; background-image: url(x)",
+      "#a1b2c3;--x:1",
+      "var(--color-accent)",
+      "",
+      null,
+      undefined,
+      0xa1b2c3,
+      ["#a1b2c3"],
+    ]) {
+      expect(nodeColour(bad)).toBeNull();
+    }
+  });
+});
 
 describe("cleanAlias", () => {
   it("keeps an ordinary name as it is", () => {

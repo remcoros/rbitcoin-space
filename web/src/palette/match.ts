@@ -119,6 +119,11 @@ export function pages(offer: Offer): Page[] {
       words: ["fee score", "fee accuracy", "recommendations", "reliability", "estimates"],
     },
     { name: "Mining", path: paths.mining(), words: ["pools", "hashrate", "difficulty"] },
+    {
+      name: "TV view",
+      path: paths.tv(),
+      words: ["television", "wall screen", "full screen", "kiosk", "display", "big screen"],
+    },
     { name: "Lightning", path: paths.lightning(), words: ["ln", "nodes", "channels"] },
     {
       name: "Lightning rankings",

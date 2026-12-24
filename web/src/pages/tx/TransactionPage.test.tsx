@@ -1,12 +1,21 @@
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { render } from "@solidjs/web";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import { clearSummaries } from "../../lib/summary";
 import type { Outspend, Transaction, TxStatus } from "../../lib/esplora";
 import { fakeBlock, FakeSocket } from "../../lib/fakes";
 import { handoverState, type Lookalike } from "../../lib/lookalike";
+import { chime } from "../../lib/chime";
 import TransactionPage, { POLL_MS } from "./TransactionPage";
+
+// The sound itself is lib/chime.ts's to test; here, only when the page asks for it.
+vi.mock(import("../../lib/chime"), async (real) => ({
+  ...(await real()),
+  chime: vi.fn<() => void>(),
+}));
 
 const TXID = "d1d7cf2b9189a07521354c5d5012c3147d9825596b6ec6cc3100904f0785fcfe";
 const SPENDER = "3207f7d34cbb4c3210986ed8f357e5ebeb8189716f571d5c08731e5e46e7fab4";
@@ -83,6 +92,8 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 /** The page at `path`, its history entry carrying `state` as a link's navigation would. */
@@ -105,17 +116,59 @@ function page(path: string, state?: unknown): HTMLElement {
   return el;
 }
 
+// A MessageChannel turn lets Undici's Response stream finish without Node's 1 ms setTimeout clamp.
+const turn = () =>
+  new Promise<void>((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.addEventListener(
+      "message",
+      () => {
+        ch.port1.close();
+        ch.port2.close();
+        resolve();
+      },
+      { once: true },
+    );
+    ch.port1.start();
+    ch.port2.postMessage(null);
+  });
 const settle = async () => {
   for (let i = 0; i < 10; i++) {
-    await new Promise((resolve) => {
-      setTimeout(resolve, 0);
-    });
+    await turn();
+    flush();
   }
 };
 const text = (el: Element) => el.textContent?.replaceAll(/\s+/g, " ") ?? "";
 const api = (path: string) => `/api${path}`;
+/** The newest ten blocks, as `/blocks` answers for the strip above the page. */
+const tenBlocks = (tip: number) =>
+  Array.from({ length: 10 }, (_, i) =>
+    tip - i === confirmed.block_height ? { ...fakeBlock(tip - i), id: BLOCK } : fakeBlock(tip - i),
+  );
+/** A `projected` message on `tip`: eight full blocks, the next first, as the strip reads them. */
+const projectedMsg = (tip: number) => ({
+  topic: "projected",
+  type: "projected",
+  seq: tip,
+  tip: { height: tip, hash: fakeBlock(tip).id },
+  stale: false,
+  blocks: Array.from({ length: 8 }, (_, i) => ({
+    txs: 3000,
+    weight: 3_990_000,
+    vsize: 997_500,
+    fees: 600_000,
+    min_rate: 500,
+    median_rate: 1000 * (8 - i),
+    max_rate: 50_000,
+    bands: Array.from({ length: 12 }, (_band, b) => (b === 6 ? 997_500 : 0)),
+  })),
+});
+/** The strip's tile that carries the page's mark. */
+const markedTile = (el: Element) =>
+  el.querySelector<HTMLElement>(".block-strip .strip-tile--marked");
 const serve = (tx: Transaction, spends: Outspend[] = [], tip = "975518") => {
   replies = {
+    [api("/blocks")]: { status: 200, body: tenBlocks(Number(tip)) },
     [api(`/tx/${tx.txid}`)]: { status: 200, body: tx },
     [api(`/tx/${tx.txid}/status`)]: { status: 200, body: tx.status },
     [api(`/tx/${tx.txid}/outspends`)]: { status: 200, body: spends },
@@ -172,10 +225,11 @@ describe("TransactionPage", () => {
     const block = el.querySelector<HTMLAnchorElement>(".tx-answer__cell--where a");
     expect(block?.getAttribute("href")).toBe(`/block/${BLOCK}`);
     expect(text(el)).toContain("3 of 6 confirmations");
-    // Mined three blocks ago: across the "now" line, two blocks found since beside it.
-    expect(el.querySelectorAll(".tx-strip__slot--mined")).toHaveLength(3);
-    // Its own block is drawn farthest right (the lane runs right to left).
-    expect(el.querySelector(".tx-strip__slot--mined:first-child")?.classList).toContain("is-here");
+    // Its block is marked on the strip above the page, two blocks found since beside the line.
+    expect(markedTile(el)?.dataset["height"]).toBe("975516");
+    expect(text(markedTile(el)?.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This transaction3 of 6 confirmations",
+    );
     // 141 sats over ceil(561 / 4) = 141 vB, said once, in the fee rate's figure.
     const fee = text(el.querySelector(".tx-answer__cell--fee") as Element);
     expect(fee).toContain("1.00 sat/vB");
@@ -325,7 +379,9 @@ describe("TransactionPage", () => {
     serve(payment({ confirmed: false }), [{ spent: false }]);
     page(`/tx/${TXID}`);
     await settle();
-    expect(fetchMock.mock.calls.some(([url]) => url.includes("/summary"))).toBe(false);
+    // Not for its own block alone: the strip above asks for its tiles' in one batch.
+    const own = new RegExp(`/summary\\?hashes=${BLOCK}(&|$)`);
+    expect(fetchMock.mock.calls.some(([url]) => own.test(url))).toBe(false);
     expect(document.querySelector(".tx-verdict")).toBeNull();
   });
 
@@ -391,9 +447,10 @@ describe("TransactionPage", () => {
     expect(text(el)).toContain("Yes, until it confirms");
     const ws = FakeSocket.last();
     ws.hello({ network: "mainnet" });
-    expect(subscribed(ws)).toStrictEqual(["blocks", `tx:${TXID}`]);
+    expect(subscribed(ws)).toStrictEqual(["blocks", "projected", `tx:${TXID}`]);
     expect(text(el)).toContain("Connecting");
 
+    ws.receive(projectedMsg(975_518));
     ws.receive(mempoolMsg(2));
     await settle();
     expect(text(el.querySelector(".tx-live") as Element)).toBe("Live");
@@ -404,9 +461,17 @@ describe("TransactionPage", () => {
     const more = text(el.querySelector(".more") as Element);
     expect(more).toContain("1 022 transactions (412.31 kvB) would be mined before it.");
     expect(more).toContain("Roughly 30 minutes");
-    // Third of eight from the "now" line: the sixth slot from the left.
-    const marker = el.querySelector<HTMLElement>(".tx-strip__marker");
-    expect(marker?.style.getPropertyValue("--i")).toBe("5");
+    // Third from the "now" line, its tag saying what is ahead; all of that is in the blocks
+    // before it, so it sits at the top of its own.
+    expect(markedTile(el)?.dataset["key"]).toBe("975521");
+    expect(text(markedTile(el)?.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This transaction1 022 txs ahead",
+    );
+    const level = () =>
+      markedTile(el)
+        ?.querySelector<HTMLElement>(".strip-tile__level")
+        ?.style.getPropertyValue("--level");
+    expect(level()).toBe("0.9975");
     // A position that only moves is not announced.
     expect(live(el)).toBe("");
     ws.receive(mempoolMsg(1));
@@ -417,26 +482,90 @@ describe("TransactionPage", () => {
     expect(live(el)).toBe("Now projected for the next block.");
     expect(where.querySelector("a")?.getAttribute("href")).toBe("/block/next");
     expect(text(where)).toContain("Next block");
-    expect(marker?.style.getPropertyValue("--i")).toBe("7");
+    // In the next block, below the 412 311 vB that pays more than it.
+    expect(markedTile(el)?.dataset["key"]).toBe("975519");
+    expect(Number(level())).toBeCloseTo(0.9975 - 0.412_311, 6);
 
     replies[api(`/tx/${TXID}/status`)] = { status: 200, body: confirmed };
     ws.receive(msg({ state: "confirmed", height: 975_516, hash: BLOCK }));
     await settle();
     expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");
-    // The square crosses the line and lands in its block, once.
-    expect(el.querySelector(".tx-strip__marker")).toBeNull();
-    const landed = el.querySelector(".tx-strip__slot.is-landed");
-    expect(landed).not.toBeNull();
+    // The mark moves across the line to its block.
+    expect(markedTile(el)?.dataset["height"]).toBe("975516");
     expect(text(el.querySelector(".tx-answer__cell--where") as Element)).toContain("block 975 516");
     expect(live(el)).toBe("Confirmed in block 975 516.");
-    // The tip from the blocks topic counts the confirmations, and the strip follows.
+    // Its tag counts from the strip's own tip, 975 518.
+    expect(text(markedTile(el)?.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This transaction3 of 6 confirmations",
+    );
+    // The tip from the blocks topic counts the summary's confirmations.
     ws.receive({ topic: "blocks", type: "block", block: fakeBlock(975_517) });
     await settle();
     expect(text(el)).toContain("2 of 6 confirmations");
-    expect(el.querySelectorAll(".tx-strip__slot--mined")).toHaveLength(2);
-    // It landed once: a later block adds a cell, and the one that landed is the same element.
-    expect(el.querySelectorAll(".tx-strip__slot.is-landed")).toHaveLength(1);
-    expect(el.querySelector(".tx-strip__slot.is-landed")).toBe(landed);
+  });
+
+  it("chimes each time it confirms while open, and says so in a background tab's title", async () => {
+    vi.mocked(chime).mockClear();
+    serve(payment({ confirmed: false }));
+    const el = page(`/tx/${TXID}`);
+    await settle();
+    const ws = FakeSocket.last();
+    ws.hello({ network: "mainnet" });
+    ws.receive(mempoolMsg(0));
+    await settle();
+    const bell = () =>
+      [...el.querySelectorAll("button")].find((b) => text(b) === "Chime when it confirms");
+    expect(bell()?.getAttribute("aria-pressed")).toBe("true");
+    // Turned off and on again: remembered for every transaction page, here as the default.
+    bell()?.click();
+    flush();
+    expect(bell()?.getAttribute("aria-pressed")).toBe("false");
+    expect(localStorage.getItem("chime")).toBe("off");
+    bell()?.click();
+    flush();
+    expect(bell()?.getAttribute("aria-pressed")).toBe("true");
+    expect(localStorage.getItem("chime")).toBeNull();
+    expect(chime).not.toHaveBeenCalled();
+
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    replies[api(`/tx/${TXID}/status`)] = { status: 200, body: confirmed };
+    ws.receive(msg({ state: "confirmed", height: 975_516, hash: BLOCK }));
+    await settle();
+    expect(chime).toHaveBeenCalledOnce();
+    expect(document.title).toMatch(/^✓ Confirmed: Transaction /);
+    // Nothing left to wait for: the bell goes with the wait.
+    expect(bell()).toBeUndefined();
+    // Sent back by a reorganisation before the tab is looked at: the title takes it back, and the
+    // next confirmation chimes again.
+    replies[api(`/tx/${TXID}/status`)] = { status: 200, body: { confirmed: false } };
+    ws.receive(mempoolMsg(0));
+    await settle();
+    expect(document.title).toMatch(/^Transaction /);
+    expect(bell()).toBeDefined();
+    replies[api(`/tx/${TXID}/status`)] = { status: 200, body: confirmed };
+    ws.receive(msg({ state: "confirmed", height: 975_516, hash: BLOCK }));
+    await settle();
+    expect(chime).toHaveBeenCalledTimes(2);
+    expect(document.title).toMatch(/^✓ Confirmed: Transaction /);
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    flush();
+    expect(document.title).toMatch(/^Transaction /);
+    ws.receive({ topic: "blocks", type: "block", block: fakeBlock(975_517) });
+    await settle();
+    expect(chime).toHaveBeenCalledTimes(2);
+  });
+
+  it("plays no chime and offers none for a transaction already confirmed when opened", async () => {
+    vi.mocked(chime).mockClear();
+    serve(payment(confirmed));
+    const el = page(`/tx/${TXID}`);
+    await settle();
+    FakeSocket.last().hello({ network: "mainnet" });
+    await settle();
+    expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");
+    expect(el.querySelector(".tx-chime")).toBeNull();
+    expect(chime).not.toHaveBeenCalled();
   });
 
   it("falls back to checking over HTTP when the live channel drops, and says so", async () => {
@@ -474,7 +603,8 @@ describe("TransactionPage", () => {
     first.hello({ network: "mainnet" });
     first.receive(mempoolMsg(0));
     await vi.advanceTimersByTimeAsync(50);
-    expect(el.querySelector(".tx-strip__marker")).not.toBeNull();
+    const projected = () => el.querySelector(".tx-answer__cell--where a");
+    expect(projected()?.getAttribute("href")).toBe("/block/next");
     first.drop(1006);
     await vi.advanceTimersByTimeAsync(1100); // the reconnect's backoff
     const second = FakeSocket.last();
@@ -482,7 +612,7 @@ describe("TransactionPage", () => {
     second.hello({ network: "mainnet" }); // a restarted server, still on its first mempool cycle
     await vi.advanceTimersByTimeAsync(50);
     // What the topic said before the drop no longer vouches for a position.
-    expect(el.querySelector(".tx-strip__marker")).toBeNull();
+    expect(projected()).toBeNull();
     const asked = () =>
       fetchMock.mock.calls.filter(([u]) => u === api(`/tx/${TXID}/status`)).length;
     const before = asked();
@@ -502,7 +632,7 @@ describe("TransactionPage", () => {
     FakeSocket.last().receive({ topic: `tx:${TXID}`, type: "off" });
     await settle();
     expect(text(el)).toContain("This server does not follow the Mainnet mempool.");
-    expect(el.querySelector(".tx-strip__marker")).toBeNull();
+    expect(markedTile(el)).toBeNull();
     expect(text(el.querySelector(".tx-answer__cell--where") as Element)).toContain(
       "Not followed here",
     );
@@ -512,8 +642,9 @@ describe("TransactionPage", () => {
     vi.advanceTimersByTime(POLL_MS);
     await settle();
     expect(asked()).toBe(before + 1);
-    // Nor does it ask the routes that need the mempool engine.
-    expect(fetchMock.mock.calls.some(([u]) => u.startsWith("/app/"))).toBe(false);
+    // Nor does it ask the routes that need the mempool engine (the strip's tiles ask for their
+    // blocks' summaries, which do not).
+    expect(fetchMock.mock.calls.some(([u]) => u.startsWith("/app/tx/"))).toBe(false);
   });
 
   it("says when the node is not answering, and when the server is following too many", async () => {
@@ -831,6 +962,7 @@ describe("TransactionPage", () => {
   });
 
   it("names what replaced it and follows the chain to the newest version", async () => {
+    vi.useFakeTimers();
     serve(payment({ confirmed: false }));
     const el = page(`/tx/${TXID}`);
     await settle();
@@ -872,9 +1004,7 @@ describe("TransactionPage", () => {
     expect(live(el)).toBe("Its replacement was replaced too.");
     expect(text(el)).toContain("It was replaced 2 times.");
     // Only the newest version is followed, to say where it is.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 300);
-    });
+    await vi.advanceTimersByTimeAsync(300);
     expect(ws.sent).toContainEqual({ op: "subscribe", topics: [`tx:${NEWER}`] });
     ws.receive({
       topic: `tx:${NEWER}`,
@@ -924,6 +1054,8 @@ describe("TransactionPage", () => {
     expect(text(el)).toContain("This version was replaced");
     expect(el.querySelector(`.tx-notice a[href="/tx/${SPENDER}"]`)).not.toBeNull();
     expect(text(el)).not.toContain("Transaction not found");
+    // It can no longer confirm: nothing to chime for.
+    expect(el.querySelector(".tx-chime")).toBeNull();
   });
 
   it("says only what is known when nothing remembers the transaction", async () => {
@@ -1010,11 +1142,12 @@ describe("TransactionPage", () => {
     expect(text(el)).toContain("No: it is no longer in the mempool");
     // The page keeps what it knew; it does not fall back to "not found".
     expect(el.querySelectorAll(".tx-flow__item")).not.toHaveLength(0);
-    // And it stops asking.
-    const calls = fetchMock.mock.calls.filter(([u]) => u.startsWith("/api/")).length;
+    // And it stops asking (the strip above keeps its own blocks fresh).
+    const own = () => fetchMock.mock.calls.filter(([u]) => u.startsWith("/api/tx/"));
+    const calls = own().length;
     vi.advanceTimersByTime(POLL_MS * 3);
     await settle();
-    expect(fetchMock.mock.calls.filter(([u]) => u.startsWith("/api/"))).toHaveLength(calls);
+    expect(own()).toHaveLength(calls);
   });
 
   it("shows a transaction the node did not know, once it is broadcast, without the live channel", async () => {
@@ -1042,14 +1175,18 @@ describe("TransactionPage", () => {
     serve(payment(confirmed), [], "975600");
     page(`/tx/${TXID}`);
     await settle();
-    expect(FakeSocket.all).toHaveLength(0);
+    // Only the block strip above the page is live.
+    const strip = FakeSocket.last();
+    strip.hello({ network: "mainnet" });
+    expect(subscribed(strip)).toStrictEqual(["blocks", "projected"]);
+    for (const d of disposers.splice(0)) d();
 
     serve(payment({ confirmed: false }));
     page(`/tx/${TXID}`);
     await settle();
     const ws = FakeSocket.last();
     ws.hello({ network: "mainnet" });
-    expect(subscribed(ws)).toStrictEqual(["blocks", `tx:${TXID}`]);
+    expect(subscribed(ws)).toStrictEqual(["blocks", "projected", `tx:${TXID}`]);
     for (const d of disposers.splice(0)) d();
     expect(ws.closedWith).toBe(1000);
   });
@@ -1109,7 +1246,7 @@ describe("TransactionPage", () => {
       { spent: true, txid: SPENDER, vin: 0, status: confirmed },
       { spent: false },
     ]);
-    el.querySelector<HTMLButtonElement>(".state--error .btn")?.click();
+    el.querySelector<HTMLButtonElement>(".tx-page .state--error .btn")?.click();
     await settle();
     expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");
     expect(el.querySelector("a.tx-flow__spent")?.getAttribute("href")).toBe(`/tx/${SPENDER}`);
@@ -1127,7 +1264,7 @@ describe("TransactionPage", () => {
     const el = page(`/tx/${TXID}`);
     await vi.advanceTimersByTimeAsync(500);
     expect(text(el)).toContain("Loading transaction");
-    expect(el.querySelector(".state--error")).toBeNull();
+    expect(el.querySelector(".tx-page .state--error")).toBeNull();
     await vi.advanceTimersByTimeAsync(1000);
     expect(asked).toBe(2);
     expect(el.querySelector(".tx-status")?.textContent).toBe("Confirmed");
@@ -1145,7 +1282,7 @@ describe("TransactionPage", () => {
     );
   });
 
-  it("opens a card's inspector in the side panel, over the details it hides until it closes", async () => {
+  it("opens a card's inspector under the flow, above the details, until it closes", async () => {
     serve(payment(confirmed), [{ spent: false }, { spent: false }]);
     const el = page(`/tx/${TXID}`);
     await settle();
@@ -1153,10 +1290,9 @@ describe("TransactionPage", () => {
     const open = el.querySelectorAll<HTMLButtonElement>(".tx-flow__col--out .tx-flow__open")[1];
     open?.click();
     await settle();
-    // In the panel beside the flow, not under it: the details stay, holding the panel's room.
+    // Under the flow, with the details: they stay, under it.
     const inspector = rail.querySelector(".tx-rail__over #tx-inspector");
     expect(text(inspector as Element)).toContain("Output 1");
-    expect(rail.classList).toContain("tx-rail--open");
     expect(rail.querySelector(".tx-rail__details")).not.toBeNull();
     expect(el.querySelector(".tx-main__flow #tx-inspector")).toBeNull();
     expect(open?.getAttribute("aria-expanded")).toBe("true");
@@ -1167,7 +1303,6 @@ describe("TransactionPage", () => {
     el.querySelector<HTMLButtonElement>(".tx-flow__col--in .tx-flow__open")?.click();
     await settle();
     expect(rail.querySelector("#tx-inspector")).toBeNull();
-    expect(rail.classList).not.toContain("tx-rail--open");
   });
 
   it("a card's button pressed again closes its details and keeps the focus, never the page's", async () => {
@@ -1175,12 +1310,12 @@ describe("TransactionPage", () => {
     const el = page(`/tx/${TXID}`);
     const buttons = () =>
       el.querySelectorAll<HTMLButtonElement>(".tx-flow__col--out .tx-flow__open");
-    await vi.waitFor(() => expect(buttons()).toHaveLength(2));
+    await waitFor(() => expect(buttons()).toHaveLength(2));
     const open = buttons()[1];
     if (!open) throw new Error("no details button for output 1");
     // Clicks that do not move the focus, as Safari's on a button do not.
     open.click();
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const heading = el.querySelector("#tx-inspector-title");
       expect(heading?.textContent).toBe("Output 1");
       expect(document.activeElement).toBe(heading);
@@ -1188,7 +1323,7 @@ describe("TransactionPage", () => {
     open.click();
     // At once, not a frame later: a wait here would pass the old code too.
     expect(document.activeElement).toBe(open);
-    await vi.waitFor(() => expect(el.querySelector("#tx-inspector")).toBeNull());
+    await waitFor(() => expect(el.querySelector("#tx-inspector")).toBeNull());
   });
 
   it("Close gives the focus back at once, before anything else can take the opener's place", async () => {
@@ -1196,11 +1331,11 @@ describe("TransactionPage", () => {
     const el = page(`/tx/${TXID}`);
     const buttons = () =>
       el.querySelectorAll<HTMLButtonElement>(".tx-flow__col--out .tx-flow__open");
-    await vi.waitFor(() => expect(buttons()).toHaveLength(2));
+    await waitFor(() => expect(buttons()).toHaveLength(2));
     const open = buttons()[1];
     if (!open) throw new Error("no details button for output 1");
     open.click();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.activeElement).toBe(el.querySelector("#tx-inspector-title")),
     );
     const close = el.querySelector<HTMLButtonElement>("#tx-inspector button");
@@ -1243,7 +1378,7 @@ describe("TransactionPage", () => {
     });
     // Settled: the page follows nothing live, so it opens no socket, and asks all the same.
     const el = page(`/tx/${TXID}`);
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(el.querySelector(".tx-versions .tx-compare__figures")).not.toBeNull();
     });
@@ -1276,7 +1411,7 @@ describe("TransactionPage", () => {
     ws.receive(
       msg({ state: "replaced", truncated: false, chain: [{ txid: TXID, by: PARENT_REPLACEMENT }] }),
     );
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 1);
       expect(text(el)).toContain("Removed with a replaced transaction");
@@ -1330,7 +1465,7 @@ describe("TransactionPage", () => {
         ],
       }),
     );
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 2);
       expect(text(el)).toContain("99999999…99999999");
@@ -1366,7 +1501,7 @@ describe("TransactionPage", () => {
         ],
       }),
     );
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 3);
       expect(text(el)).toContain("88888888…88888888");
@@ -1407,7 +1542,7 @@ describe("TransactionPage", () => {
       },
     };
     ws.receive(msg({ state: "replaced", truncated: false, chain: [{ txid: TXID, by: NEWER }] }));
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(asked()).toBe(before + 1);
       expect(el.querySelector(".tx-chain__compare")).not.toBeNull();
@@ -1471,14 +1606,14 @@ describe("TransactionPage", () => {
       ...others(1).slice(1),
     ]);
     leaves();
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(badge()).toBe("Removed");
     });
     // Its line goes on, and the route now lists thirty-two other child links and not this one.
     replies[`/app/tx/${TXID}/replacements`] = answer(others(100));
     leaves({ txid: PARENT_REPLACEMENT, by: "9".repeat(64) });
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(text(el)).toContain("99999999…99999999");
     });
@@ -1486,7 +1621,7 @@ describe("TransactionPage", () => {
     // And then the route fails: the page has only what it remembers, the shown link among it.
     replies[`/app/tx/${TXID}/replacements`] = { status: 500, body: { error: "down" } };
     leaves({ txid: PARENT_REPLACEMENT, by: "8".repeat(64) });
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       await settle();
       expect(text(el)).toContain("88888888…88888888");
     });

@@ -1,6 +1,7 @@
 import { flush } from "solid-js";
 import { render } from "@solidjs/web";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { waitFor } from "../components/test-utils";
 import Scanner from "./Scanner";
 
 // The decoder is stood in for: what it reads is set per test. The real ones are in decode.test.ts
@@ -66,7 +67,7 @@ function open() {
 }
 
 const settle = async (check: () => void) =>
-  vi.waitFor(() => {
+  waitFor(() => {
     flush();
     check();
   });
@@ -130,7 +131,7 @@ describe("Scanner", () => {
     dispose();
     const { stream, track } = fakeStream();
     grant(stream);
-    await vi.waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
+    await waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
   });
 
   it("asks to close on Escape (the dialog's cancel)", () => {
@@ -168,7 +169,7 @@ describe("Scanner", () => {
     grant(second.stream, 1);
     await settle(() => expect(status()).toBe("Hold the code inside the frame."));
     grant(first.stream, 0);
-    await vi.waitFor(() => expect(first.track.stop).toHaveBeenCalledOnce());
+    await waitFor(() => expect(first.track.stop).toHaveBeenCalledOnce());
     dispose();
     expect(second.track.stop).toHaveBeenCalledOnce();
     vi.unstubAllGlobals();
@@ -183,7 +184,7 @@ describe("Scanner", () => {
     vi.stubGlobal("createImageBitmap", () => Promise.resolve({ width: 4, height: 4, close() {} }));
     choosePicture(el, "bitcoin:bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
     await settle(() => expect(button("Try again")).toBeUndefined());
-    await vi.waitFor(() => expect(onResult).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onResult).toHaveBeenCalledOnce());
     document.documentElement.style.removeProperty("--dur-base");
     vi.unstubAllGlobals();
     dispose();
@@ -219,9 +220,9 @@ describe("Scanner", () => {
     const bitmap = { width: 4, height: 4, close() {} };
     // The first picture is being opened when the second is chosen.
     choosePicture(el, null);
-    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    await waitFor(() => expect(pending).toHaveLength(1));
     choosePicture(el, null);
-    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    await waitFor(() => expect(pending).toHaveLength(2));
     pending[1]?.(bitmap);
     await settle(() => expect(status()).toMatch(/No QR code found/));
     // The first picture, read last, holds a code: it was replaced, so it opens nothing.

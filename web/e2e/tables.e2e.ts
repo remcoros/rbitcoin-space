@@ -194,6 +194,10 @@ for (const width of [320, 390, 720]) {
         await expect(
           page.getByRole("table", { name: table }).locator("tbody tr").first(),
         ).toBeVisible({ timeout: 30_000 });
+        // The ledger renders before the unconfirmed table replaces its placeholder rows.
+        if (path.startsWith(`/regtest/address/${LARGE}`)) {
+          await expect(page.locator(".address-pool")).toHaveAttribute("aria-busy", "false");
+        }
         await tablesFit(page, `${path} at ${width} px`);
       }
     });

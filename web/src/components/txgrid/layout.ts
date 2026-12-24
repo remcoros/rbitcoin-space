@@ -125,10 +125,15 @@ export function gridSize(aspect: number): { cols: number; rows: number } {
  * block is full (at least {@link MIN_ROWS}, narrower then), the dearest at the top left; the empty
  * band above it is the capacity left unused.
  */
-export function layout(txs: readonly GridTx[], aspect: number, capacity: number): Layout {
+export function layout(
+  txs: readonly GridTx[],
+  aspect: number,
+  capacity: number,
+  /** `rank(txs)`, when the caller has it already. */
+  order: Int32Array = rank(txs),
+): Layout {
   const n = txs.length;
   const { cols, rows } = gridSize(aspect);
-  const order = rank(txs);
   const size = (r: number) => {
     const v = txs[order[r] ?? 0]?.vsize ?? 0;
     return Number.isFinite(v) && v > 0 ? v : 0;

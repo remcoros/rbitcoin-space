@@ -1,0 +1,11 @@
+@layer components {
+  .pool-name__chip {
+    display: inline-block;
+    width: 0.625rem;
+    height: 0.625rem;
+    margin-right: 0.4em;
+    border-radius: var(--radius-s);
+    background: var(--chip);
+    vertical-align: -0.05em;
+  }
+}

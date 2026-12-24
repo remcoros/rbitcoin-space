@@ -298,10 +298,28 @@ impl Pages {
                     "Transactions replaced on {on}'s mempool, newest first: what replaced what, how much the fee rate rose, and which was mined, live."
                 ),
             },
+            [_, Some("tv"), None, None] => Head {
+                title: "TV view".into(),
+                description: format!(
+                    "{on}'s blocks, mempool and fees on one screen, for a wall display, live."
+                ),
+            },
             [_, Some("fees"), Some("score"), None] => Head {
                 title: "Fee track record".into(),
                 description: format!(
                     "How often this server's recommended fees on {on} were mined in time: each level against its 85% target, what it cost, and what the figures rest on."
+                ),
+            },
+            [_, Some("nodes"), None, None] if ctx.config.nodes => Head {
+                title: "Bitcoin nodes".into(),
+                description: format!(
+                    "The peers connected to this explorer's {on} node, their reported software and connections over time."
+                ),
+            },
+            [_, Some("nodes"), Some("public"), None] if ctx.config.crawl => Head {
+                title: "Public Bitcoin nodes".into(),
+                description: format!(
+                    "The Bitcoin nodes on {on} that anyone can connect to, counted by connecting to each: how many answer, where they are, what they run and how they are reached."
                 ),
             },
             [_, Some("lightning"), None, None] => Head {
@@ -426,6 +444,7 @@ fn chain(network: Network) -> &'static str {
         Network::Signet => "Signet",
         Network::Testnet4 => "Testnet4",
         Network::Testnet5 => "Testnet5",
+        Network::Shrincsnet => "Shrincsnet",
         Network::Regtest => "Regtest",
     }
 }
@@ -437,6 +456,7 @@ fn title_prefix(network: Network) -> &'static str {
         Network::Signet => "Signet: ",
         Network::Testnet4 => "Testnet4: ",
         Network::Testnet5 => "Testnet5: ",
+        Network::Shrincsnet => "Shrincsnet: ",
         Network::Regtest => "Regtest: ",
     }
 }

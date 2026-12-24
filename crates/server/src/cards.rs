@@ -336,6 +336,7 @@ fn network(n: Network) -> card::Network {
         Network::Signet => card::Network::Signet,
         Network::Testnet4 => card::Network::Testnet4,
         Network::Testnet5 => card::Network::Testnet5,
+        Network::Shrincsnet => card::Network::Shrincsnet,
         Network::Regtest => card::Network::Regtest,
     }
 }

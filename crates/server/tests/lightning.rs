@@ -381,6 +381,7 @@ async fn with_lightning_off_the_routes_say_so() {
         "/regtest/app/lightning/feed",
         "/regtest/app/lightning/movers?period=1m",
         "/regtest/app/lightning/closes?days=90",
+        "/regtest/app/lightning/flows?period=1w",
         "/regtest/app/lightning/penalties",
         "/regtest/app/lightning/search?q=acinq",
         "/regtest/app/lightning/channels/1x1x1",
@@ -1182,6 +1183,9 @@ async fn nodes_channels_search_and_rankings_answer_exactly_in_both_shapes() {
         ("/app/lightning/closes?days=91".to_owned(), 400),
         ("/app/lightning/closes?days=01".to_owned(), 400),
         ("/app/lightning/closes?days=-1".to_owned(), 400),
+        ("/app/lightning/flows?period=2d".to_owned(), 400),
+        ("/app/lightning/flows?period=1m&x=1".to_owned(), 400),
+        ("/app/lightning/flows?period=24h&period=24h".to_owned(), 400),
         // The penalties: a page 0 to 4000, written plainly, once; nothing else.
         ("/app/lightning/penalties?page=4000".to_owned(), 200),
         ("/app/lightning/penalties?page=4001".to_owned(), 400),
@@ -1302,10 +1306,10 @@ async fn penalties_are_listed_newest_sweep_first_a_page_at_a_time() {
         row["penalty"]["txid"],
         Txid::from_byte_array([29; 32]).to_string()
     );
-    // Both ends as `{id, alias}`: a node without an announcement, one the graph does not hold.
+    // Both ends as `{id, alias, color}`: a node without an announcement, one the graph does not hold.
     assert_eq!(
         row["node_one"],
-        serde_json::json!({ "id": "02".repeat(33), "alias": null })
+        serde_json::json!({ "id": "02".repeat(33), "alias": null, "color": null })
     );
     assert_eq!(row["node_two"]["alias"], Value::Null);
     let second = list("?page=1").await.json();
@@ -1580,11 +1584,11 @@ async fn a_block_s_channels_are_found_by_its_hash_and_capped() {
         serde_json::json!({
             "opened": {"count": 3, "capacity": 8_000_000, "channels": [
                 {"id": "900000x1x0", "scid": big.scid.to_string(), "capacity": 5_000_000,
-                 "node_one": {"id": one, "alias": "ACINQ"}, "node_two": {"id": two, "alias": "<b>\u{202e}x</b>"}},
+                 "node_one": {"id": one, "alias": "ACINQ", "color": "#010203"}, "node_two": {"id": two, "alias": "<b>\u{202e}x</b>", "color": "#010203"}},
                 {"id": "900000x3x0", "scid": mid.scid.to_string(), "capacity": 2_000_000,
-                 "node_one": {"id": one, "alias": "ACINQ"}, "node_two": {"id": three, "alias": null}},
+                 "node_one": {"id": one, "alias": "ACINQ", "color": "#010203"}, "node_two": {"id": three, "alias": null, "color": null}},
                 {"id": "900000x2x0", "scid": small.scid.to_string(), "capacity": 1_000_000,
-                 "node_one": {"id": two, "alias": "<b>\u{202e}x</b>"}, "node_two": {"id": three, "alias": null}},
+                 "node_one": {"id": two, "alias": "<b>\u{202e}x</b>", "color": "#010203"}, "node_two": {"id": three, "alias": null, "color": null}},
             ]},
             "closed": {"count": 0, "forced": 0, "channels": []},
         })

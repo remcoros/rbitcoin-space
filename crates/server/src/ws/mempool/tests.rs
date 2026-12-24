@@ -647,6 +647,52 @@ async fn converge(s: &Server, client: &mut Client, rx: &mut mpsc::Receiver<Frame
 // The tests.
 
 #[test]
+fn node_failures_are_logged_by_what_went_wrong() {
+    use axum::http::StatusCode;
+    use node::{esplora, rpc};
+    // Built from the clients' own errors, so a change to their wording fails here, not in the log.
+    let failed = |e: &dyn std::fmt::Display| error_label(&SourceError::Failed(e.to_string()));
+    let rpc_error = rpc::Error::Rpc {
+        code: -32601,
+        // The node's own words never choose the label.
+        message: "Method not found: request timed out, unavailable".into(),
+    };
+    let cases: [(&dyn std::fmt::Display, &str); 19] = [
+        (&rpc::Error::Timeout, "timeout"),
+        (&esplora::Error::Timeout, "timeout"),
+        (
+            &rpc::Error::Unavailable("connection refused".into()),
+            "unavailable",
+        ),
+        (&esplora::Error::Unavailable("502".into()), "unavailable"),
+        (&rpc::Error::Decode("eof".into()), "decode"),
+        (&esplora::Error::Decode("eof".into()), "decode"),
+        (&rpc::Error::Auth, "auth"),
+        (&rpc_error, "rpc_error"),
+        (&rpc::Error::RequestTooBig, "request_too_big"),
+        (&esplora::Error::NotFound, "not_found"),
+        (
+            &esplora::Error::from_status(StatusCode::BAD_REQUEST, b"timed out"),
+            "refused",
+        ),
+        (&esplora::Error::ChainViewMoved, "chain_moved"),
+        (&esplora::Error::TooLarge, "too_big"),
+        (&esplora::Error::AddressIndexDisabled, "config"),
+        (&esplora::Error::InternalUnavailable, "config"),
+        (&rpc::Error::Config("no host"), "config"),
+        (&esplora::Error::Config("no host"), "config"),
+        (&mempool::UNSTAMPED_TIP, "unstamped_tip"),
+        (&mempool::WRONG_BLOCK, "wrong_block"),
+    ];
+    for (e, label) in cases {
+        assert_eq!(failed(e), label, "{e}");
+    }
+    assert_eq!(failed(&"task 7 panicked"), "failed");
+    assert_eq!(error_label(&SourceError::Busy), "busy");
+    assert_eq!(error_label(&SourceError::TooBig), "response_too_big");
+}
+
+#[test]
 fn every_topic_name_parses_back() {
     for topic in topics() {
         assert_eq!(Topic::parse(topic.name()), Some(topic));

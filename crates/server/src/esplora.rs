@@ -1778,7 +1778,12 @@ mod tests {
     #[test]
     fn addresses_are_checked_for_the_network() {
         let p = format!("address/{TEST_ADDR}");
-        for net in [Network::Signet, Network::Testnet4, Network::Testnet5] {
+        for net in [
+            Network::Signet,
+            Network::Testnet4,
+            Network::Testnet5,
+            Network::Shrincsnet,
+        ] {
             assert!(parse(&p, None, net).is_ok());
         }
         assert!(parse(&format!("address/{MAIN_ADDR}"), None, Network::Signet).is_err());

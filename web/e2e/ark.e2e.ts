@@ -231,6 +231,45 @@ test.describe("with Arkade", () => {
     await expect(page).toHaveURL(`/regtest/ark/arkade/vtxo/${ID}`);
   });
 
+  test("a choice never points at the next outpoint while that one is asked about", async ({
+    page,
+  }) => {
+    await withBoth(page);
+    await arkadeKnowsBarks(page);
+    await page.goto(`/regtest/ark/vtxo/${ID}`);
+    await expect(page.getByText("Known to Bark and Arkade")).toBeVisible();
+    // The next outpoint's answers held back, while the page moves to it in place.
+    let release: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(/\/regtest\/app\/ark\/\w+\/vtxo\/(ab)+\//, async (route) => {
+      await held;
+      await route.fallback();
+    });
+    // Every change to the choice's links, as it happens.
+    await page.evaluate(() => {
+      const w = window as unknown as { rewrites: string[] };
+      w.rewrites = [];
+      const links = [...document.querySelectorAll(".ark-lookup__choice a")];
+      const watch = new MutationObserver((changes) => {
+        for (const c of changes) w.rewrites.push((c.target as HTMLAnchorElement).href);
+      });
+      for (const a of links) watch.observe(a, { attributes: true, attributeFilter: ["href"] });
+    });
+    await page.evaluate((next) => {
+      history.pushState(null, "", next);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, `/regtest/ark/vtxo/${UNKNOWN}`);
+    await expect(page.getByText("Asking Bark and Arkade")).toBeVisible();
+    await expect(page.getByText("Known to Bark and Arkade")).toBeHidden();
+    expect(
+      await page.evaluate(() => (window as unknown as { rewrites: string[] }).rewrites),
+    ).toStrictEqual([]);
+    release?.();
+    await expect(page.getByText("Not found on Bark or Arkade")).toBeVisible();
+  });
+
   test("a network with Arkade alone asks only Arkade", async ({ page }) => {
     await withArkade(page);
     const asked = lookups(page);

@@ -2,7 +2,7 @@
 // transaction this page has never tried to send. After a press, whatever came back, never again.
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "../../components/test-utils";
+import { mount, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import type { Transaction } from "../../lib/esplora";
 import { CheckedTx } from "./CheckedTx";
@@ -137,7 +137,7 @@ describe("the notice before sending", () => {
     press(el);
     attempted(el);
     // Whatever the button's own line says once the answer is in, the notice stays as it is.
-    await vi.waitFor(() => expect(el.querySelector(".push-send__why")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector(".push-send__why")).not.toBeNull());
     attempted(el);
   });
 
@@ -158,7 +158,7 @@ describe("the notice before sending", () => {
     answer = async () => new Response(c.tx.txid, { status: 200 });
     const el = mount(() => <CheckedTx c={c} hex="00" enabled />, "/regtest/tx/push");
     press(el);
-    await vi.waitFor(() => expect(text(el)).toContain("Follow it on its page"));
+    await waitFor(() => expect(text(el)).toContain("Follow it on its page"));
     attempted(el);
   });
 
@@ -167,7 +167,7 @@ describe("the notice before sending", () => {
     const c = checked();
     const first = mount(() => <CheckedTx c={c} hex="00" enabled />, "/regtest/tx/push");
     press(first);
-    await vi.waitFor(() => expect(first.querySelector(".push-send__why")).not.toBeNull());
+    await waitFor(() => expect(first.querySelector(".push-send__why")).not.toBeNull());
     attempted(mount(() => <CheckedTx c={c} hex="00" enabled />, "/regtest/tx/push"));
     // Another transaction is its own: never pressed, so not sent.
     const other = checked();
@@ -249,7 +249,7 @@ describe("whether its outputs are spent", () => {
     answer = async () => new Response(c.tx.txid, { status: 200 });
     const el = mount(() => <CheckedTx c={c} hex="00" enabled />, "/regtest/tx/push");
     press(el);
-    await vi.waitFor(() => expect(el.querySelectorAll(".tx-flow__spent")).toHaveLength(1));
+    await waitFor(() => expect(el.querySelectorAll(".tx-flow__spent")).toHaveLength(1));
     expect(spendsAsked()).toHaveLength(1);
     expect(details(el, 1)).toContain("Being spent");
   });
@@ -271,7 +271,7 @@ describe("whether its outputs are spent", () => {
     answer = async () => new Response("b".repeat(64), { status: 200 });
     const el = mount(() => <CheckedTx c={c} hex="00" enabled />, "/regtest/tx/push");
     press(el);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(el.querySelector(".push-send__why")?.textContent).toBe(
         "The server sent a reply that could not be read.",
       ),
@@ -289,7 +289,7 @@ describe("whether its outputs are spent", () => {
     flush();
     expect(el.querySelector("#tx-inspector")?.textContent).toContain("Output 0");
     closeDetails(el);
-    await vi.waitFor(() => expect(document.activeElement).toBe(open));
+    await waitFor(() => expect(document.activeElement).toBe(open));
   });
 
   it("a card's button pressed again closes its details and keeps the focus, never the page's", async () => {
@@ -302,11 +302,11 @@ describe("whether its outputs are spent", () => {
     flush();
     const heading = el.querySelector("#tx-inspector-title");
     expect(heading?.textContent).toBe("Output 1");
-    await vi.waitFor(() => expect(document.activeElement).toBe(heading));
+    await waitFor(() => expect(document.activeElement).toBe(heading));
     open.click();
     flush();
     expect(el.querySelector("#tx-inspector")).toBeNull();
-    await vi.waitFor(() => expect(document.activeElement).toBe(open));
+    await waitFor(() => expect(document.activeElement).toBe(open));
   });
 
   it("closed, details give the focus to the button clicked, not to one focused before", async () => {
@@ -322,7 +322,7 @@ describe("whether its outputs are spent", () => {
     expect(document.activeElement).toBe(before);
     expect(el.querySelector("#tx-inspector")?.textContent).toContain("Output 1");
     closeDetails(el);
-    await vi.waitFor(() => expect(document.activeElement).toBe(open));
+    await waitFor(() => expect(document.activeElement).toBe(open));
   });
 
   it("closed after the number that opened them is gone, details give the focus to another number for that output", async () => {
@@ -333,7 +333,7 @@ describe("whether its outputs are spent", () => {
     const others = numbersFor299(el);
     expect(others.length).toBeGreaterThan(0);
     closeDetails(el);
-    await vi.waitFor(() => expect(others).toContain(document.activeElement));
+    await waitFor(() => expect(others).toContain(document.activeElement));
   });
 
   it("closed after another number for the same output was followed, details give the focus to that one", async () => {
@@ -347,7 +347,7 @@ describe("whether its outputs are spent", () => {
     flush();
     expect(el.querySelector("#tx-inspector")?.textContent).toContain("Output 299");
     closeDetails(el);
-    await vi.waitFor(() => expect(document.activeElement).toBe(second));
+    await waitFor(() => expect(document.activeElement).toBe(second));
     expect(first.isConnected).toBe(true);
   });
 
@@ -359,7 +359,7 @@ describe("whether its outputs are spent", () => {
     closeDetails(el);
     const more = el.querySelector(".tx-flow__col--out .tx-flow__more");
     expect(more).not.toBeNull();
-    await vi.waitFor(() => expect(document.activeElement).toBe(more));
+    await waitFor(() => expect(document.activeElement).toBe(more));
   });
 
   it("closed after Broadcast redrew the check, details give the focus to the new number, never to the page", async () => {
@@ -368,14 +368,14 @@ describe("whether its outputs are spent", () => {
     const el = mount(() => <CheckedTx c={c} hex="00" enabled />, "/regtest/tx/push");
     const chip = openFar(el);
     press(el);
-    await vi.waitFor(() => expect(text(el)).not.toContain(NOT_SENT));
+    await waitFor(() => expect(text(el)).not.toContain(NOT_SENT));
     flush();
     // The press redrew every finding: the number that opened the details is gone.
     expect(chip.isConnected).toBe(false);
     const now = numbersFor299(el);
     expect(now.length).toBeGreaterThan(0);
     closeDetails(el);
-    await vi.waitFor(() => expect(now).toContain(document.activeElement));
+    await waitFor(() => expect(now).toContain(document.activeElement));
     expect(document.activeElement).not.toBe(document.body);
   });
 
@@ -384,7 +384,7 @@ describe("whether its outputs are spent", () => {
     const c = checked();
     const el = mount(() => <CheckedTx c={c} hex="00" enabled />, "/regtest/tx/push");
     press(el);
-    await vi.waitFor(() => expect(el.querySelector(".push-send__why")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector(".push-send__why")).not.toBeNull());
     expect(el.querySelectorAll(".tx-flow__status")).toHaveLength(0);
     expect(spendsAsked()).toStrictEqual([]);
   });

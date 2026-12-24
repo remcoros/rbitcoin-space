@@ -53,6 +53,158 @@ async function replacements(page: Page) {
   await page.route(/\/regtest\/api\/v1\/replacements$/, (route) => route.fulfill({ json: all }));
 }
 
+export async function stubAddressBook(page: Page) {
+  const time = Math.floor(Date.now() / 900_000) * 900;
+  const point = {
+    time,
+    ipv4: 10542,
+    ipv6: 3200,
+    connected: 16,
+    versions: {
+      software: { "Bitcoin Core 30.1": 15, "Bitcoin Knots 29.2": 6, Unknown: 2 },
+      protocol: { "70016": 22, "70015": 1 },
+    },
+    coverage: {
+      observers: 3,
+      reporting: 2,
+      known: 17400,
+      matched: 21,
+      reached_v4: 18,
+      reached_v6: 5,
+      shared: 3,
+    },
+  };
+  await page.route("**/regtest/app/nodes?*", (route) =>
+    route.fulfill({ status: 503, json: { error: "peer observations unavailable" } }),
+  );
+  await page.route("**/regtest/app/nodes/address-book?*", (route) =>
+    route.fulfill({
+      json: {
+        from: time - 95 * 900,
+        expected: 96,
+        interval: 900,
+        points: [{ ...point, time: time - 900, ipv4: 10540 }, point],
+        day_ago: { ...point, time: time - 86400, ipv4: 10200 },
+        week_ago: null,
+      },
+    }),
+  );
+}
+
+export async function stubGeography(page: Page) {
+  await page.route("**/regtest/app/nodes?*", (route) =>
+    route.fulfill({ json: { summary: { observation: {} }, page: 1, pages: 1, peers: [] } }),
+  );
+  const time = Math.floor(Date.now() / 900_000) * 900;
+  const at = { time, edition: "2026-12", observers: 3, reporting: 2 };
+  const counts = {
+    countries: { US: 12, DE: 6, GB: 4, CA: 3, SG: 3, IN: 2, FR: 1 },
+    unknown_country: 1,
+    networks: [{ asn: 64496, organization: "Example", count: 32 }],
+    other_networks: 0,
+    unknown_network: 0,
+  };
+  const values = { total: 32, top_five_countries: 28, top_five_networks: 32 };
+  const point = { ...at, known: values, reached: values };
+  await page.route("**/regtest/app/nodes/geography?*", (route) =>
+    route.fulfill({
+      json: {
+        from: time - 95 * 900,
+        as_of: time,
+        expected: 96,
+        interval: 900,
+        latest: { ...at, known: counts, reached: counts },
+        day_ago: null,
+        week_ago: null,
+        points: [{ ...point, time: time - 900 }, point],
+      },
+    }),
+  );
+}
+
+/** A public network report of three rounds: IPv6 dialled in the first alone, the second cut off. */
+export async function stubPublic(page: Page) {
+  const interval = 21_600;
+  const started = Math.floor(Date.now() / 1000) - 3600;
+  const none = {
+    unreachable: 0,
+    connect_timeout: 0,
+    closed: 0,
+    silent: 0,
+    wrong_network: 0,
+    malformed: 0,
+    local: 0,
+  };
+  const idle = { measured: false, tried: 0, reached: 0, unfinished: 0, failed: none };
+  const round = { seconds: 2912, complete: true, reached: 8412, v2: 6124, onion: null };
+  // Both node pages listed as on, so the switch between them is drawn and swept too.
+  await page.route(/\/app\/config$/, async (route) => {
+    const response = await route.fetch();
+    const config = (await response.json()) as Record<string, unknown>;
+    await route.fulfill({
+      response,
+      json: { ...config, nodes: ["regtest"], crawl: ["regtest"] },
+    });
+  });
+  await page.route("**/regtest/app/nodes/public", (route) =>
+    route.fulfill({
+      json: {
+        interval,
+        latest: {
+          ...round,
+          started,
+          truncated: false,
+          families: {
+            ipv4: {
+              measured: true,
+              known: 54_491,
+              tried: 54_491,
+              reached: 8412,
+              unfinished: 0,
+              failed: { ...none, connect_timeout: 42_302, unreachable: 3120, closed: 657 },
+            },
+            ipv6: { ...idle, known: 21_034 },
+            onion: { ...idle, known: 14_192 },
+          },
+          versions: {
+            software: {
+              "Bitcoin Core 31.1.0": 5210,
+              "Bitcoin Knots 29.2.0": 1616,
+              "btcd 0.25.0": 159,
+              "Remaining versions": 1427,
+            },
+            protocol: { "70016": 8412 },
+          },
+          geography: {
+            edition: "2026-12",
+            reached: {
+              countries: { US: 2308, DE: 1620, FR: 548, FI: 512, CA: 410, GB: 380 },
+              unknown_country: 2634,
+              networks: [{ asn: 64496, organization: "Example", count: 8412 }],
+              other_networks: 0,
+              unknown_network: 0,
+            },
+          },
+        },
+        rounds: [
+          { ...round, started: started - 2 * interval, reached: 10_150, ipv4: 8190, ipv6: 1960 },
+          {
+            ...round,
+            started: started - interval,
+            seconds: 7200,
+            complete: false,
+            reached: 5020,
+            v2: 3650,
+            ipv4: 5020,
+            ipv6: null,
+          },
+          { ...round, started, ipv4: 8412, ipv6: null },
+        ],
+      },
+    }),
+  );
+}
+
 const table = (page: Page) => page.getByRole("table").first();
 const outputs = (page: Page) => page.getByRole("list", { name: "Outputs" });
 const balance = (page: Page) => page.getByRole("button", { name: /^Copy the exact balance/ });
@@ -96,6 +248,11 @@ export const PAGES: SweptPage[] = [
   {
     path: "/regtest/",
     ready: (p) => p.getByRole("list", { name: "Mined blocks, newest first" }).getByRole("link"),
+  },
+  // The wall screen: no header or footer, the strip fitted to the stage.
+  {
+    path: "/regtest/tv",
+    ready: (p) => p.getByRole("region", { name: "Since the last block" }).getByText(/^Block /),
   },
   { path: "/regtest/blocks", ready: (p) => p.getByRole("cell") },
   {
@@ -153,6 +310,101 @@ export const PAGES: SweptPage[] = [
   { path: "/regtest/mining", stub: stubRetargets, ready: table },
   { path: "/regtest/mining/pool/unknown", ready: table },
   { path: "/regtest/mempool", ready: (p) => p.getByRole("slider") },
+  {
+    path: "/regtest/nodes",
+    stub: async (page) => {
+      const time = Math.floor(Date.now() / 1000);
+      await page.route("**/regtest/app/nodes?*", (route) =>
+        route.fulfill({
+          json: {
+            page: 1,
+            pages: 1,
+            summary: {
+              time,
+              total: 1,
+              v2: 1,
+              ages: [0, 0, 0, 0, 0, 1],
+              clients: { "Bitcoin Knots": 1 },
+              versions: { "Bitcoin Knots 29.1.0": 1 },
+              networks: { IPv6: 1 },
+              history: [
+                { time: time - 300, inbound: 1, outbound: 1 },
+                { time, inbound: 0, outbound: 1 },
+              ],
+            },
+            peers: [
+              {
+                network: "IPv6",
+                client: "Bitcoin Knots",
+                release: "29.1.0",
+                inbound: false,
+                transport: "v2",
+                minutes: 2879,
+              },
+            ],
+          },
+        }),
+      );
+    },
+    ready: (p) => p.getByRole("slider"),
+  },
+  {
+    path: "/regtest/nodes?view=network",
+    stub: async (page) => {
+      const time = Math.floor(Date.now() / 1000);
+      const day = 86_400;
+      const today = time - (time % day);
+      const observation = {
+        first: time,
+        hours: Array.from({ length: 24 }, (_, i) =>
+          Number(i === Math.floor((time - today) / 3600)),
+        ),
+        recovery: true,
+        ipv4: 12,
+        ipv6: 4,
+        clients: { "Bitcoin Core": 16 },
+        days: [4, 3, 2].map((n) => ({ start: today - n * day, ipv4: 1250 + n, ipv6: 320 })),
+        partial_days: [{ start: today - day, ipv4: 1182, ipv6: 287, minutes: 1439 }],
+      };
+      await page.route("**/regtest/app/nodes?*", (route) =>
+        route.fulfill({ json: { summary: { time, observation }, page: 1, pages: 1, peers: [] } }),
+      );
+    },
+    ready: (p) => p.getByRole("slider"),
+  },
+  {
+    path: "/regtest/nodes?view=geography",
+    stub: stubGeography,
+    ready: (p) => p.getByRole("slider"),
+  },
+  {
+    path: "/regtest/nodes?view=coverage",
+    stub: stubAddressBook,
+    ready: (p) => p.locator(".adoption").getByRole("slider"),
+  },
+  {
+    path: "/regtest/nodes?view=address-book",
+    stub: stubAddressBook,
+    ready: (p) => p.getByRole("slider"),
+  },
+  // Regtest has no observer, so the public network's rounds are stubbed.
+  { path: "/regtest/nodes/public", stub: stubPublic, ready: (p) => p.getByRole("slider") },
+  {
+    path: "/regtest/nodes/public?view=geography",
+    stub: stubPublic,
+    ready: (p) => p.getByRole("combobox", { name: "Country on map" }),
+  },
+  {
+    path: "/regtest/nodes/public?view=versions",
+    stub: stubPublic,
+    ready: (p) => p.getByRole("group", { name: "Version type" }),
+  },
+  {
+    path: "/regtest/nodes/public?view=transport",
+    stub: stubPublic,
+    ready: (p) => p.getByRole("slider"),
+  },
+  { path: "/regtest/nodes/public?view=coverage", stub: stubPublic, ready: table },
   // Regtest's own answer, then mainnet's recorded week: every level with its share and meter.
   { path: "/regtest/fees/score" },
   {

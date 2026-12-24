@@ -1,9 +1,11 @@
 // The mining routes' replies (docs/API.md "Mining"), the periods the page offers, and what the
 // page computes from them. Pure.
 import type { Coverage } from "../../lib/api";
+import type { Pair } from "./data";
 import { sorted } from "../../components/chart/geometry";
 import { formatDay, formatMoment } from "../../components/chart/scale";
 import type { Network } from "../../lib/network";
+import { poolColour } from "../../lib/pools";
 
 const DAY = 86_400;
 const WEEK = 7 * DAY;
@@ -198,8 +200,11 @@ export interface BlockPoint {
   timestamp: number;
 }
 
+/** A block series' point with its figure, by name: `avgFees`, `avgRewards`. */
+export type SeriesPoint = BlockPoint & Record<string, unknown>;
+
 export const isPoints = (field: string) =>
-  listOf((p): p is BlockPoint & Obj => isObj(p) && nums(p, ["avgHeight", "timestamp", field]));
+  listOf((p): p is SeriesPoint => isObj(p) && nums(p, ["avgHeight", "timestamp", field]));
 
 export const RATE_KEYS = [
   "avgFee_0",
@@ -211,9 +216,11 @@ export const RATE_KEYS = [
   "avgFee_100",
 ] as const;
 
+/** A fee-rate point: its blocks' percentiles, in sat/vB. */
+export type RatePoint = BlockPoint & Record<(typeof RATE_KEYS)[number], number>;
+
 export const isRatePoints = listOf(
-  (p): p is BlockPoint & Record<(typeof RATE_KEYS)[number], number> =>
-    isObj(p) && nums(p, ["avgHeight", "timestamp", ...RATE_KEYS]),
+  (p): p is RatePoint => isObj(p) && nums(p, ["avgHeight", "timestamp", ...RATE_KEYS]),
 );
 
 export const isSizes = (
@@ -314,36 +321,8 @@ export function hashrateSeries(h: Hashrates): {
 
 export const OTHER_POOLS = "Other pools";
 
-/**
- * Pools with a colour of their own, the same at every period and in every share graphic, so a
- * colour always names one pool: the twelve that reach a period's top six, over the last year and
- * all of history, as of November 2026. A period draws its own six largest of them, so the share
- * graphics agree with the table's top rows, and counts every other pool in "Other pools", in
- * grey; the table names them all.
- * shortcut: a fixed list, revise it when a pool outside it reaches a period's top six.
- */
-export const COLOURED_POOLS = [
-  "Foundry USA",
-  "AntPool",
-  "F2Pool",
-  "ViaBTC",
-  "SpiderPool",
-  "MARA Pool",
-  "Luxor",
-  "SecPool",
-  "Ocean.xyz",
-  "Poolin",
-  "BTC.com",
-  "Binance Pool",
-] as const;
-
 /** How many pools a share graphic draws on their own; the rest are "Other pools". */
 export const SHARES_DRAWN = 6;
-
-/** A pool's colour, 1–12, or 0 for the grey every other pool shares. */
-export function poolColour(name: string): number {
-  return (COLOURED_POOLS as readonly string[]).indexOf(name) + 1;
-}
 
 /**
  * Weekly pool shares as stacked layers: the period's six largest pools that have a colour, the
@@ -459,6 +438,8 @@ const NOTES: Record<Network, string | undefined> = {
     "Testnet4 lets anyone mine a block at the minimum difficulty when none has been found for 20 minutes, so its hashrate estimate swings widely and pool shares change from day to day.",
   // Testnet 5 has no minimum-difficulty exception (BIP 95): its figures read as mainnet's.
   testnet5: undefined,
+  shrincsnet:
+    "Shrincsnet is a signet: its blocks are signed by its authorized signers, not won by competing miners. The pool list names none of them, so blocks show as Unknown, and the hashrate says little about the network.",
   regtest:
     "Regtest blocks are made on demand by whoever runs the node, at the minimum difficulty. There are no pools and the hashrate is not meaningful here; the block figures are real.",
 };
@@ -617,4 +598,177 @@ export function healthCoverage(
   if (h.count >= blocks) return undefined;
   const pct = shareOf(h.count, blocks);
   return `${pct.charAt(0).toUpperCase()}${pct.slice(1)} audited, from ${from}.`;
+}
+
+// The pools' weave, the fee columns' cut axis, the difficulty periods behind the hashrate and the
+// figures' sparklines.
+
+/** `/app/mining/blocks/pools`: `[timestamp, height, poolId]`, lowest height first. */
+export type BlockPool = readonly [time: number, height: number, pool: number];
+export const isBlockPools = listOf((v): v is BlockPool => numbers(v, 3));
+
+/**
+ * The weave's row: a day from a week up, three hours over a day (a day's row would be one line).
+ * Undefined past a month: a year of days is 365 rows, and the route answers a month at most.
+ */
+export function weaveRow(p: Period): number | undefined {
+  if (p.id === "24h") return 3 * 3600;
+  return p.id === "1w" || p.id === "1m" ? DAY : undefined;
+}
+
+export interface WeaveRow {
+  /** The row's start, unix seconds, on a UTC boundary of its length. */
+  start: number;
+  /** Its blocks in height order. */
+  blocks: BlockPool[];
+}
+
+/** The most rows a weave draws, whatever the data holds: a month's days and some to spare. */
+export const MAX_WEAVE_ROWS = 40;
+/** The share of a weave's blocks that may be stamped outside its window before it is not drawn. */
+export const WEAVE_DROPPED = 0.1;
+/** How far past its chain's tip a block may be stamped and still be valid: two hours. */
+const FUTURE = 7200;
+
+/**
+ * The most rows a weave of `period` in rows of `seconds` can draw: every bucket from the one
+ * holding the period's start to the one holding two hours past the tip (32 for a month of days,
+ * 10 for a day of three hours). The page holds that many while it loads.
+ */
+export function weaveMaxRows(period: number, seconds: number): number {
+  return Math.min(MAX_WEAVE_ROWS, Math.ceil((period + FUTURE) / seconds) + 1);
+}
+
+/**
+ * Blocks into one row per `seconds` bucket from UTC midnight, oldest first, over the window from
+ * `period` seconds before the tip (the highest block's own time, never the reader's clock) to two
+ * hours after it. Each block stamped inside the window takes its own timestamp's bucket, in
+ * height order within it; a bucket with no block is an empty row, so the rows are the window's
+ * buckets one to one, at most {@link weaveMaxRows}. A block stamped outside the window, by a
+ * second or by years, is in no row and counted in `dropped`; undefined when more than
+ * {@link WEAVE_DROPPED} of them are, so the page draws the shares instead.
+ */
+export function weaveRows(
+  blocks: readonly BlockPool[],
+  seconds: number,
+  period: number,
+): { rows: WeaveRow[]; dropped: number } | undefined {
+  if (!(seconds > 0) || !(period > 0) || !Number.isFinite(seconds + period)) return undefined;
+  let tip: BlockPool | undefined;
+  for (const b of blocks) if (tip === undefined || b[1] > tip[1]) tip = b;
+  if (tip === undefined) return { rows: [], dropped: 0 };
+  const from = tip[0] - period;
+  const to = tip[0] + FUTURE;
+  const inside = (b: BlockPool) => b[0] >= from && b[0] <= to;
+  const bucket = (t: number) => Math.floor(t / seconds) * seconds;
+  let last = bucket(tip[0]);
+  for (const b of blocks) if (inside(b)) last = Math.max(last, bucket(b[0]));
+  const first = Math.max(bucket(from), last - (weaveMaxRows(period, seconds) - 1) * seconds);
+  const rows = new Map<number, BlockPool[]>();
+  for (let t = first; t <= last; t += seconds) rows.set(t, []);
+  let dropped = 0;
+  for (const b of sorted(blocks, (x, y) => x[1] - y[1])) {
+    const row = inside(b) ? rows.get(bucket(b[0])) : undefined;
+    if (row) row.push(b);
+    else dropped += 1;
+  }
+  if (dropped > blocks.length * WEAVE_DROPPED) return undefined;
+  return { rows: [...rows].map(([start, list]) => ({ start, blocks: list })), dropped };
+}
+
+/**
+ * The largest value once the top `share` of them (at least one) is set aside: of 101 values, the
+ * third largest at 1%; of 20, the second. Undefined with fewer than two.
+ */
+export function trimmedTop(values: readonly number[], share: number): number | undefined {
+  const by = sorted(
+    values.filter((v) => Number.isFinite(v)),
+    (a, b) => b - a,
+  );
+  return by[Math.max(1, Math.ceil(by.length * share))];
+}
+
+/**
+ * Where a column chart's axis stops, so one huge block does not flatten the rest: a quarter above
+ * the largest value once the top 1% (at least one) is set aside. Undefined when every value fits
+ * under it, or with fewer than 20 to judge.
+ */
+export function axisCap(values: readonly number[]): number | undefined {
+  if (values.length < 20) return undefined;
+  const top = trimmedTop(values, 0.01);
+  if (top === undefined || top <= 0) return undefined;
+  const cap = top * 1.25;
+  return values.some((v) => v > cap) ? cap : undefined;
+}
+
+/** A difficulty period: from its retarget to the next, the block that began it and its change. */
+export interface DifficultyPeriod {
+  from: number;
+  to: number;
+  height: number;
+  /** The retarget's change in percent. */
+  percent: number;
+}
+
+/**
+ * The difficulty periods over `[from, to]`, oldest first, from the past adjustments (newest
+ * first): each runs from its retarget to the next one, the last to `to`.
+ */
+export function difficultyPeriods(
+  adjustments: readonly Adjustment[],
+  from: number,
+  to: number,
+): DifficultyPeriod[] {
+  const by = sorted(adjustments, (a, b) => a[1] - b[1]);
+  const out: DifficultyPeriod[] = [];
+  by.forEach((a, k) => {
+    const end = by[k + 1]?.[0] ?? to;
+    if (end <= from || a[0] >= to) return;
+    out.push({
+      from: Math.max(from, a[0]),
+      to: Math.min(to, end),
+      height: a[1],
+      percent: adjustmentPercent(a[3]),
+    });
+  });
+  return out;
+}
+
+/** At most `n` points: each the mean of a run of neighbours, so a sparkline keeps its shape. */
+export function thin(values: readonly number[], n: number): number[] {
+  if (values.length <= n) return values.filter((v) => Number.isFinite(v));
+  const per = values.length / n;
+  const out: number[] = [];
+  for (let k = 0; k < n; k++) {
+    const run = values.slice(Math.floor(k * per), Math.floor((k + 1) * per));
+    const ok = run.filter((v) => Number.isFinite(v));
+    if (ok.length > 0) out.push(ok.reduce((s, v) => s + v, 0) / ok.length);
+  }
+  return out;
+}
+
+/** What the fee columns show for the period asked for (`key`), from the fees and rates pair. */
+export type FeeState<A, B> =
+  | { kind: "loading" }
+  | { kind: "failed"; error: unknown }
+  | { kind: "drawn"; fees: A; rates: B | undefined; ratesError: unknown };
+
+/**
+ * The fee columns' state. The pair settles both routes together under one key, so the only cases
+ * are: nothing settled for this key yet (another period's pair, or none) is loading; the fees
+ * failed is a failure, whatever the rates did; the fees with the rates draws coloured columns;
+ * the fees without them (they failed, or were of another tip on every try) draws pale columns
+ * and says why.
+ */
+export function feeState<A, B>(key: string, pair: Pair<A, B> | undefined): FeeState<A, B> {
+  if (pair === undefined || pair.key !== key) return { kind: "loading" };
+  if (!pair.a.ok) return { kind: "failed", error: pair.a.error };
+  return pair.b.ok
+    ? {
+        kind: "drawn",
+        fees: pair.a.answer.value,
+        rates: pair.b.answer.value,
+        ratesError: undefined,
+      }
+    : { kind: "drawn", fees: pair.a.answer.value, rates: undefined, ratesError: pair.b.error };
 }

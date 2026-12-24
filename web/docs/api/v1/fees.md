@@ -2,7 +2,7 @@
 
 What to pay to be mined within a given time, and the projected blocks behind it. The server works these out from its own projection of the next blocks, refreshed every two seconds.
 
-Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1` and `/testnet5/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
+Every route here is under the explorer routes' base: `/api/v1` on mainnet, `/signet/api/v1`, `/testnet4/api/v1`, `/testnet5/api/v1` and `/shrincsnet/api/v1` on the others. The shapes match mempool.space's, so a client written for it reads them unchanged.
 
 ## GET /api/v1/fees/precise
 

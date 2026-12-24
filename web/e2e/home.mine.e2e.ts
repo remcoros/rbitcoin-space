@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { expect, PROJECTION_LAG_MS, test } from "./fixtures";
 
 const heights = (page: Page) =>
-  page.$$eval(".home-strip__lane > li[data-height]:not(.home-tile--leaving)", (els) =>
+  page.$$eval(".block-strip__lane > li[data-height]:not(.strip-tile--leaving)", (els) =>
     els.map((e) => Number((e as HTMLElement).dataset["height"])),
   );
 
@@ -23,11 +23,11 @@ const record = (page: Page) =>
     const read = () => {
       const lane = [
         ...document.querySelectorAll<HTMLElement>(
-          ".home-strip__lane > li[data-id]:not(.home-tile--leaving)",
+          ".block-strip__lane > li[data-id]:not(.strip-tile--leaving)",
         ),
       ];
       const next = document.querySelector(
-        ".home-strip__projected > li[data-key]:not(.home-tile--leaving) a",
+        ".block-strip__projected > li[data-key]:not(.strip-tile--leaving) a",
       );
       frames.push({
         at: performance.timeOrigin + performance.now(),
@@ -197,6 +197,6 @@ test("a new block's tile fills from the WebSocket's summary, not over HTTP", asy
   await expect(tile).toHaveAccessibleName(/median fee|only the coinbase/, { timeout: 3_000 });
   // The push names the miner too: regtest has no pools, so Unknown, under the tile and in its name.
   await expect(tile).toHaveAccessibleName(/^Block \d+, mined by Unknown,/);
-  await expect(lane.locator(".home-tile__pool").first()).toHaveText("Unknown");
+  await expect(lane.locator(".strip-tile__pool").first()).toHaveText("Unknown");
   expect(asked.filter((u) => u.includes(hash))).toEqual([]);
 });

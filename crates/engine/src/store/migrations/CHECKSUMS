@@ -22,3 +22,13 @@
 0020_lightning_blocks.sql ef1b71c089090a34
 0021_replacement_outputs.sql a00b75d36c5c6293
 0022_lightning_closes_by_height.sql 05a96b93fedaa634
+0023_peer_counts.sql c7e05d125840e001
+0024_peer_days.sql d0993164e6147071
+0025_address_book_counts.sql 51ac7a5a226b0373
+0026_observer_coverage.sql f38b339b21b1fefd
+0027_endpoint_versions.sql 25a074c308263391
+0028_geography.sql 7465408b10860940
+0029_peer_sampling.sql f06dfc484111755b
+0030_peer_day_minutes.sql 32a6c3ffd1e8751c
+0031_network_rounds.sql 0cf336615aeae77f
+0032_round_geography.sql fad648f819565f1a

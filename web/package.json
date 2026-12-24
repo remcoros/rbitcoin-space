@@ -15,22 +15,22 @@
     "e2e": "scripts/e2e.sh"
   },
   "dependencies": {
-    "@solidjs/router": "2.0.0-next.44",
-    "@solidjs/web": "2.0.0-rc.21",
+    "@solidjs/router": "2.0.1",
+    "@solidjs/web": "2.0.4",
     "jsqr": "1.4.0",
-    "solid-js": "2.0.0-rc.21"
+    "solid-js": "2.0.4"
   },
   "devDependencies": {
-    "@playwright/test": "1.64.1",
-    "@solidjs/vite-plugin": "3.0.0-next.57",
-    "axe-core": "4.14.0",
+    "@playwright/test": "1.65.2",
+    "@solidjs/vite-plugin": "3.0.1",
+    "axe-core": "4.14.1",
     "happy-dom": "21.0.4",
-    "oxfmt": "0.78.0",
-    "oxlint": "1.93.0",
-    "oxlint-tsgolint": "7.0.2006",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2",
-    "vite": "8.3.8",
-    "vitest": "5.1.0"
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
   },
   "packageManager": "bun@1.4.4"
 }

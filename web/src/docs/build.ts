@@ -11,7 +11,7 @@ export type Files = Map<string, string>;
 const NAME = "rbitcoin.space";
 
 /** The opening of /llms.txt: what the site is, for a model that reads nothing else. */
-const ABOUT = `> Block explorer and free public API for rbitcoin on mainnet, signet, testnet4 and Testnet 5. No key and no account.
+const ABOUT = `> Block explorer and free public API for rbitcoin on mainnet, signet, testnet4, Testnet 5 and Shrincsnet. No key and no account.
 > Esplora-compatible REST at /api, the explorer's own routes at /api/v1, a WebSocket at /api/v1/ws, and a read-only MCP server at /mcp.
 > Every page below is Markdown. Keep to the limits in "Limits and errors", and on a 429 or 503 wait for Retry-After before asking again.`;
 

@@ -91,6 +91,10 @@ fn peer_json(index: &Index, p: &Peer, open: &HashMap<[u8; 33], u32>) -> Value {
             "alias".into(),
             index.node(&p.id).and_then(Node::alias).into(),
         );
+        o.insert(
+            "color".into(),
+            index.node(&p.id).and_then(super::nodes::color).into(),
+        );
         o.insert("closed".into(), p.total().into());
         o.insert("shares".into(), shares_json(&p.closes));
         o.insert("open".into(), open.get(&p.id).copied().unwrap_or(0).into());

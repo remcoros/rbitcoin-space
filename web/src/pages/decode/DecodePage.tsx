@@ -426,8 +426,9 @@ export default function DecodePage() {
           <Match when={answer.loading || answer.latest === undefined}>
             <Loading label="Decoding" />
           </Match>
-          <Match when={answer.latest?.kind === "tx" && answer.latest}>
-            {(t) => <TxResult t={t()} />}
+          {/* Keyed: a new answer is a new result, so its network's scope is set afresh. */}
+          <Match when={answer.latest?.kind === "tx" && answer.latest} keyed>
+            {(t) => <TxResult t={t} />}
           </Match>
           <Match when={answer.latest?.kind !== "tx" && answer.latest}>
             {(d) => <Result d={d()} current={() => text().trim() === pasted()} />}
@@ -507,25 +508,27 @@ function Result(props: { d: Decoded; current: () => boolean }) {
             </>
           )}
         </Match>
-        <Match when={props.d.kind === "ark_address" && props.d}>
-          {(d) => {
-            const a = d();
-            return a.implementation === "bark" ? (
-              <BarkBody d={a} />
-            ) : (
-              <Facts>
-                <Fact label="Server key">
-                  <Hash value={a.server_key} copyLabel="Copy the server key" />
-                </Fact>
-                <Fact label="Output key">
-                  <Hash value={a.p2tr_key} copyLabel="Copy the output key" />
-                </Fact>
-                <Fact label="Script">
-                  <Hash value={a.script} copyLabel="Copy the script" />
-                </Fact>
-              </Facts>
-            );
-          }}
+        <Match
+          when={props.d.kind === "ark_address" && props.d.implementation === "bark" && props.d}
+        >
+          {(d) => <BarkBody d={d()} />}
+        </Match>
+        <Match
+          when={props.d.kind === "ark_address" && props.d.implementation === "arkade" && props.d}
+        >
+          {(a) => (
+            <Facts>
+              <Fact label="Server key">
+                <Hash value={a().server_key} copyLabel="Copy the server key" />
+              </Fact>
+              <Fact label="Output key">
+                <Hash value={a().p2tr_key} copyLabel="Copy the output key" />
+              </Fact>
+              <Fact label="Script">
+                <Hash value={a().script} copyLabel="Copy the script" />
+              </Fact>
+            </Facts>
+          )}
         </Match>
       </Switch>
     </article>
@@ -830,6 +833,21 @@ function quantity(q: "one" | "any" | number | null): string {
 
 const isCurrency = (p: Offer["amount"]) => p !== null && "currency" in p;
 
+/** An offer's amount: in sats, or in the currency it names. */
+function Price(props: { p: NonNullable<Offer["amount"]> }) {
+  return (
+    <>
+      {"msat" in props.p ? (
+        <Figure msat={props.p.msat} />
+      ) : (
+        <p class="dec-figure num">
+          {groupDigits(props.p.amount)} <span class="dec-figure__unit">{props.p.currency}</span>
+        </p>
+      )}
+    </>
+  );
+}
+
 function OfferBody(props: { d: Offer }) {
   const d = () => props.d;
   const amount = () => d().amount;
@@ -837,16 +855,7 @@ function OfferBody(props: { d: Offer }) {
     <>
       <div class="dec-top">
         <Show when={amount()} fallback={<p class="dec-figure">Any amount</p>}>
-          {(a) => {
-            const p = a();
-            return "msat" in p ? (
-              <Figure msat={p.msat} />
-            ) : (
-              <p class="dec-figure num">
-                {groupDigits(p.amount)} <span class="dec-figure__unit">{p.currency}</span>
-              </p>
-            );
-          }}
+          {(a) => <Price p={a()} />}
         </Show>
         <Show when={d().expires}>{(at) => <Expiry at={at()} />}</Show>
       </div>

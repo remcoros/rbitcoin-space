@@ -1,11 +1,10 @@
 // scrollCue and DataTable watch a scroller with a ResizeObserver, which jsdom lacks: a stand-in
 // records what is observed and disconnected, so an unmounted one is shown to leave nothing running.
-// Set up from a ref, which Solid runs with no owner, they need `owned` for their cleanups to run.
+// A ref callback owns nothing, so each registers its cleanup through `owned`, in the factory.
 import { render } from "@solidjs/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DataTable } from "./DataTable";
 import { dragScroll } from "./dragScroll";
-import { owned } from "./owned";
 import { scrollCue } from "./scrollCue";
 
 const live: { disconnected: boolean; watched: Element[] }[] = [];
@@ -38,7 +37,7 @@ afterEach(() => {
 describe("observers set up for a scroller", () => {
   it("scrollCue's goes with the element it marks", async () => {
     vi.stubGlobal("ResizeObserver", FakeObserver);
-    const dispose = mount(() => <div ref={owned(scrollCue)} />);
+    const dispose = mount(() => <div ref={scrollCue()} />);
     await vi.waitFor(() => expect(live).toHaveLength(1));
     expect(live[0]?.disconnected).toBe(false);
     dispose();
@@ -65,15 +64,17 @@ describe("observers set up for a scroller", () => {
     const removed: string[] = [];
     const dispose = mount(() => (
       <div
-        ref={owned((el) => {
-          box = el;
-          const remove = el.removeEventListener.bind(el);
-          el.removeEventListener = (type: string, ...rest: [EventListener, boolean?]) => {
-            removed.push(type);
-            remove(type, ...rest);
-          };
-          dragScroll(el);
-        })}
+        ref={[
+          (el) => {
+            box = el;
+            const remove = el.removeEventListener.bind(el);
+            el.removeEventListener = (type: string, ...rest: [EventListener, boolean?]) => {
+              removed.push(type);
+              remove(type, ...rest);
+            };
+          },
+          dragScroll(),
+        ]}
       />
     ));
     await vi.waitFor(() => expect(box).toBeDefined());

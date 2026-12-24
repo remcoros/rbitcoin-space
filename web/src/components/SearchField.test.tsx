@@ -1,11 +1,11 @@
 import { createRouter, memoryHistory, useLocation, useNavigate } from "@solidjs/router";
 import { type Component, flush, lazy, Loading } from "solid-js";
 import { type JSX, render } from "@solidjs/web";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { clearApiCache } from "../lib/api";
 import type { Network } from "../lib/network";
 import { SearchField } from "./SearchField";
-import { mount } from "./test-utils";
+import { mount, waitFor } from "./test-utils";
 
 /** The networks the faked server config has Lightning on; each test sets it through `server`. */
 const config = vi.hoisted(() => ({ lightning: [] as Network[] }));
@@ -15,6 +15,7 @@ vi.mock(import("../lib/config"), () => ({
     version: "",
     ark: {},
     lightning: config.lightning,
+    nodes: [],
     broadcast: false,
   }),
 }));
@@ -60,6 +61,7 @@ function setup(url = "/") {
 const reply = (status: number, body: unknown) => Response.json(body, { status });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   clearApiCache();
 });
@@ -78,10 +80,10 @@ describe("SearchField", () => {
     const { el, type } = setup();
     type("840000");
     const reading = () => el.querySelector(".search__reading");
-    await vi.waitFor(() => expect(reading()?.textContent).toContain("Block 840\u{202F}000"));
+    await waitFor(() => expect(reading()?.textContent).toContain("Block 840\u{202F}000"));
     expect(reading()?.querySelector("kbd")).not.toBeNull();
     type(`${TXID.slice(0, 10)}abc`);
-    await vi.waitFor(() => expect(reading()?.textContent).toBe("13 of 64 characters"));
+    await waitFor(() => expect(reading()?.textContent).toBe("13 of 64 characters"));
     expect(reading()?.querySelector("kbd")).toBeNull();
   });
 
@@ -91,7 +93,7 @@ describe("SearchField", () => {
     const { input, path, type, enter } = setup("/signet/");
     type(" #975,411 ");
     enter();
-    await vi.waitFor(() => expect(path()).toBe("/signet/block/975411"));
+    await waitFor(() => expect(path()).toBe("/signet/block/975411"));
     expect(input.value).toBe("");
     expect(fetch).not.toHaveBeenCalled();
   });
@@ -103,7 +105,7 @@ describe("SearchField", () => {
     const { path, type, enter } = setup();
     type(`https://mempool.space/tx/${TXID}#vout=1`);
     enter();
-    await vi.waitFor(() => expect(path()).toBe(`/tx/${TXID}`));
+    await waitFor(() => expect(path()).toBe(`/tx/${TXID}`));
   });
 
   it("shows what was searched and what search finds when nothing matches", async () => {
@@ -112,7 +114,7 @@ describe("SearchField", () => {
     type(TXID);
     enter();
     const panel = () => el.querySelector(".search__panel");
-    await vi.waitFor(() => expect(panel()?.textContent).toContain("Nothing matches"));
+    await waitFor(() => expect(panel()?.textContent).toContain("Nothing matches"));
     expect(panel()?.textContent).toContain("No block or transaction on Testnet4 has the ID");
     expect(panel()?.querySelector("[title]")?.getAttribute("title")).toBe(TXID);
     expect(panel()?.querySelector("dl")?.textContent).toContain("the whole address");
@@ -122,7 +124,7 @@ describe("SearchField", () => {
     const reading = () => el.querySelector(".search__reading")?.textContent;
     expect(reading()).toBe("Nothing has this ID");
     type(TXID.slice(1));
-    await vi.waitFor(() => expect(reading()).toBe("63 of 64 characters"));
+    await waitFor(() => expect(reading()).toBe("63 of 64 characters"));
   });
 
   it("explains an unrecognised query as text, and closes on Escape", async () => {
@@ -131,7 +133,7 @@ describe("SearchField", () => {
     type('<img src=x onerror="alert(1)">');
     enter();
     const panel = () => el.querySelector(".search__panel");
-    await vi.waitFor(() => expect(panel()).not.toBeNull());
+    await waitFor(() => expect(panel()).not.toBeNull());
     expect(panel()?.querySelector("q")?.textContent).toBe('<img src=x onerror="alert(1)">');
     expect(panel()?.querySelector("img")).toBeNull();
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -149,11 +151,11 @@ describe("SearchField", () => {
     type(TXID);
     enter();
     const panel = () => el.querySelector(".search__panel");
-    await vi.waitFor(() => expect(panel()?.textContent).toContain("Search could not finish"));
+    await waitFor(() => expect(panel()?.textContent).toContain("Search could not finish"));
     expect(panel()?.textContent).toContain("Upstream unavailable.");
     up = true;
     panel()?.querySelector("button")?.click();
-    await vi.waitFor(() => expect(path()).toBe(`/tx/${TXID}`));
+    await waitFor(() => expect(path()).toBe(`/tx/${TXID}`));
   });
 
   it("shows it is looking while the answer is slow, and typing cancels it", async () => {
@@ -168,7 +170,7 @@ describe("SearchField", () => {
     const { el, path, type, enter } = setup();
     type(TXID);
     enter();
-    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    await waitFor(() => expect(signals).toHaveLength(1));
     expect(el.querySelector(".search__busy")?.textContent).toBe("Looking up");
     type(`${TXID}0`);
     expect(el.querySelector(".search__busy")).toBeNull();
@@ -223,7 +225,7 @@ describe("SearchField and navigation", () => {
     input.dispatchEvent(new InputEvent("input", { bubbles: true }));
     flush();
     input.form?.requestSubmit();
-    await vi.waitFor(() => expect(answer).toBeDefined());
+    await waitFor(() => expect(answer).toBeDefined());
     go("/slow");
     // The search answers while the page the reader chose is still loading.
     answer?.(Response.json({ confirmed: true }));
@@ -231,7 +233,7 @@ describe("SearchField and navigation", () => {
       setTimeout(resolve, 20);
     });
     release();
-    await vi.waitFor(() => expect(el.textContent).toContain("slow page"));
+    await waitFor(() => expect(el.textContent).toContain("slow page"));
     expect(history.get()).toBe("/slow");
     // The query left with its page: the next page's field is empty, with nothing to say.
     expect(input.value).toBe("");
@@ -241,6 +243,10 @@ describe("SearchField and navigation", () => {
 });
 
 describe("SearchField and Lightning", () => {
+  // The field loads its search code on first use; loaded here, a fake clock's advance runs the
+  // debounced search itself instead of racing that import.
+  beforeAll(() => import("../search/search"));
+
   const KEY = "03864ef025fde8fb587d989186ce6a4a186895ee44a926bfc370e2c366597a3f8f";
   const OTHER = `02${"ab".repeat(32)}`;
   /** A server with Lightning `on` everywhere or nowhere, finding two nodes for any name (one for
@@ -267,13 +273,15 @@ describe("SearchField and Lightning", () => {
   };
 
   it("suggests nodes as a name is typed, names as text with their keys, and opens one by keyboard", async () => {
+    vi.useFakeTimers();
     const asked = server(true);
     const { el, input, path, type } = setup("/signet/");
     type("ac");
     type("aci");
     type("acinq");
     const list = () => el.querySelector('[role="listbox"]');
-    await vi.waitFor(() => expect(list()).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(400);
+    await waitFor(() => expect(list()).not.toBeNull());
     // One search: the edits before the pause asked nothing.
     expect(asked).toStrictEqual(["/signet/app/lightning/search?q=acinq"]);
     const options = [...el.querySelectorAll('[role="option"]')];
@@ -290,20 +298,22 @@ describe("SearchField and Lightning", () => {
     key(input, "ArrowDown");
     expect(options[0]?.getAttribute("aria-selected")).toBe("true");
     key(input, "Enter");
-    await vi.waitFor(() => expect(path()).toBe(`/signet/lightning/node/${KEY}`));
+    await waitFor(() => expect(path()).toBe(`/signet/lightning/node/${KEY}`));
     expect(input.value).toBe("");
   });
 
   it("opens the results page for a name on Enter, and closes the list on Escape", async () => {
+    vi.useFakeTimers();
     server(true);
     const { el, input, path, type, enter } = setup("/signet/");
     type("noderunner");
-    await vi.waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(400);
+    await waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
     key(input, "Escape");
     expect(el.querySelector('[role="listbox"]')).toBeNull();
     expect(input.getAttribute("aria-expanded")).toBe("false");
     enter();
-    await vi.waitFor(() => expect(path()).toBe("/signet/lightning/search"));
+    await waitFor(() => expect(path()).toBe("/signet/lightning/search"));
   });
 
   it("goes straight to a node or a channel by its id", async () => {
@@ -311,88 +321,91 @@ describe("SearchField and Lightning", () => {
     const { path, type, enter } = setup("/signet/");
     type(KEY);
     enter();
-    await vi.waitFor(() => expect(path()).toBe(`/signet/lightning/node/${KEY}`));
+    await waitFor(() => expect(path()).toBe(`/signet/lightning/node/${KEY}`));
     type("811984x2037x0");
     enter();
-    await vi.waitFor(() => expect(path()).toBe("/signet/lightning/channel/811984x2037x0"));
+    await waitFor(() => expect(path()).toBe("/signet/lightning/channel/811984x2037x0"));
     expect(asked).toStrictEqual([]);
   });
 
   it("never searches a network without Lightning, where a name is still not recognised", async () => {
+    vi.useFakeTimers();
     const asked = server(false);
     const { el, type, enter } = setup();
     type("noderunner");
-    await new Promise((resolve) => {
-      setTimeout(resolve, 400);
-    });
+    await vi.advanceTimersByTimeAsync(400);
     expect(el.querySelector('[role="listbox"]')).toBeNull();
     expect(el.querySelector(".search__reading")?.textContent).toBe("Not recognised");
     enter();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(el.querySelector(".search__panel")?.textContent).toContain("Nothing matches"),
     );
     expect(asked).toStrictEqual([]);
   });
 
-  const pause = (ms: number) =>
-    new Promise((resolve) => {
-      setTimeout(resolve, ms);
-    });
-
   it("never opens a list the reader closed before it answered", async () => {
+    vi.useFakeTimers();
     const asked = server(true);
     const { el, input, type } = setup("/signet/");
     type("acinq");
     document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-    await pause(400);
+    await vi.advanceTimersByTimeAsync(400);
     expect(el.querySelector('[role="listbox"]')).toBeNull();
     expect(asked).toStrictEqual([]);
     // Escape while a newer list is on its way keeps it closed too.
     type("acinq");
-    await vi.waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(400);
+    await waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
     type("acinqs");
     key(input, "Escape");
-    await pause(400);
+    await vi.advanceTimersByTimeAsync(400);
     expect(el.querySelector('[role="listbox"]')).toBeNull();
     // Escape before any list has come, and focus leaving for nowhere, close it too.
     type("acinqss");
     key(input, "Escape");
-    await pause(400);
+    await vi.advanceTimersByTimeAsync(400);
     expect(el.querySelector('[role="listbox"]')).toBeNull();
     type("acinq");
-    await vi.waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(400);
+    await waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
     input.blur();
     flush();
     expect(el.querySelector('[role="listbox"]')).toBeNull();
   });
 
   it("drops the highlight when a newer list replaces the one it was on", async () => {
+    vi.useFakeTimers();
     server(true);
     const { el, input, type } = setup("/signet/");
     type("acinq");
-    await vi.waitFor(() => expect(el.querySelectorAll('[role="option"]')).toHaveLength(3));
+    await vi.advanceTimersByTimeAsync(400);
+    await waitFor(() => expect(el.querySelectorAll('[role="option"]')).toHaveLength(3));
     type("someone");
     key(input, "ArrowUp");
     expect(input.getAttribute("aria-activedescendant")).toMatch(/option-2$/);
-    await vi.waitFor(() => expect(el.querySelectorAll('[role="option"]')).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(400);
+    await waitFor(() => expect(el.querySelectorAll('[role="option"]')).toHaveLength(2));
     expect(input.hasAttribute("aria-activedescendant")).toBe(false);
   });
 
   it("brings the highlighted option into view", async () => {
+    vi.useFakeTimers();
     server(true);
     const scrolled: Element[] = [];
-    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-      scrolled.push(this);
-    };
+    const spy = vi
+      .spyOn(Element.prototype, "scrollIntoView")
+      .mockImplementation(function scrollIntoView(this: Element) {
+        scrolled.push(this);
+      });
     try {
       const { el, input, type } = setup("/signet/");
       type("acinq");
-      await vi.waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
+      await vi.advanceTimersByTimeAsync(400);
+      await waitFor(() => expect(el.querySelector('[role="listbox"]')).not.toBeNull());
       key(input, "ArrowUp");
-      await vi.waitFor(() => expect(scrolled.at(-1)?.textContent).toContain("All results"));
+      await waitFor(() => expect(scrolled.at(-1)?.textContent).toContain("All results"));
     } finally {
-      // @ts-expect-error -- jsdom has none; the stand-in goes with the test
-      delete Element.prototype.scrollIntoView;
+      spy.mockRestore();
     }
   });
 });
@@ -408,7 +421,7 @@ describe("SearchField and a scanned code", () => {
     config.lightning = ["signet"];
     const { el, path } = setup("/signet/");
     scanned(el, " bitcoin:TB1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KXPJZSX?amount=0.1 ");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(path()).toBe("/signet/address/tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"),
     );
   });
@@ -420,7 +433,7 @@ describe("SearchField and a scanned code", () => {
     const { el, input } = setup("/signet/");
     scanned(el, "<b>menu</b>\u{202E}gpj.exe");
     const panel = () => el.querySelector(".search__panel");
-    await vi.waitFor(() => expect(panel()?.textContent).toContain("Code not recognised"));
+    await waitFor(() => expect(panel()?.textContent).toContain("Code not recognised"));
     // The override is shown as a mark, not obeyed; the markup is text.
     expect(panel()?.querySelector("q")?.textContent).toBe("<b>menu</b>\u{FFFD}gpj.exe");
     expect(panel()?.querySelector("b")).toBeNull();

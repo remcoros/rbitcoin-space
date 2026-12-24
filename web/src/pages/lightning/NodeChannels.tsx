@@ -61,6 +61,7 @@ import {
 } from "./lightning";
 import {
   Alias,
+  NodeMark,
   ask,
   BlockLink,
   ChannelId,
@@ -74,7 +75,6 @@ import {
   usePhone,
 } from "./parts";
 import { dragScroll } from "../../components/dragScroll";
-import { owned } from "../../components/owned";
 
 /** How long typing must pause before the filter asks, as the header's search waits. */
 export const FILTER_WAIT_MS = 280;
@@ -392,6 +392,7 @@ export function OpenList(props: ListProps) {
               noscroll
               title="Show only this peer's channels"
             >
+              <NodeMark colour={c.peer.color} />
               <Alias alias={c.peer.alias} max={24} />
             </Link>
             <span class="ln-key" title={c.peer.id}>
@@ -474,10 +475,7 @@ export function OpenList(props: ListProps) {
           class="ln-node-chips"
           role="group"
           aria-label="Channel state"
-          ref={owned((el) => {
-            scrollCue(el);
-            dragScroll(el);
-          })}
+          ref={[scrollCue(), dragScroll()]}
         >
           <Link
             class="btn ln-node-chip"
@@ -679,6 +677,7 @@ function OpenCard(props: {
           noscroll
           title="Show only this peer's channels"
         >
+          <NodeMark colour={c().peer.color} />
           <Alias alias={c().peer.alias} max={22} />
         </Link>
         <Show when={c().with_peer > 1}>
@@ -827,6 +826,7 @@ export function ClosedList(props: { node: ClosedOf; network: Network; now: numbe
               noscroll
               title="Show only closes with this peer"
             >
+              <NodeMark colour={c.peer.color} />
               <Alias alias={c.peer.alias} max={24} />
             </Link>
             <span class="ln-key" title={c.peer.id}>
@@ -933,10 +933,7 @@ export function ClosedList(props: { node: ClosedOf; network: Network; now: numbe
             class="ln-node-chips"
             role="group"
             aria-label="Kind of close"
-            ref={owned((el) => {
-              scrollCue(el);
-              dragScroll(el);
-            })}
+            ref={[scrollCue(), dragScroll()]}
           >
             <Link
               class="btn ln-node-chip"
@@ -1090,6 +1087,7 @@ function ClosedCard(props: { c: ClosedChannel; peerHref: string }) {
     <li class="ln-node-card">
       <p class="ln-node-card__id">
         <Link class="ln-node-peer" href={props.peerHref} noscroll>
+          <NodeMark colour={c().peer.color} />
           <Alias alias={c().peer.alias} max={22} />
         </Link>
         <span class="ln-node-card__chan">

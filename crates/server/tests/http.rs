@@ -46,10 +46,11 @@ fn fixture() -> PathBuf {
     root.join("web")
 }
 
-/// Mainnet, signet, testnet4 and testnet5 enabled; regtest disabled. Nothing listens on the endpoints.
+/// Mainnet, signet, testnet4, testnet5 and shrincsnet enabled; regtest disabled. Nothing listens
+/// on the endpoints.
 fn config(limits: Limits) -> Config {
     let mut vars = std::collections::HashMap::new();
-    for net in ["MAINNET", "SIGNET", "TESTNET4", "TESTNET5"] {
+    for net in ["MAINNET", "SIGNET", "TESTNET4", "TESTNET5", "SHRINCSNET"] {
         for (k, v) in [
             ("RPC_HOST", "127.0.0.1"),
             ("RPC_PORT", "1"),
@@ -115,7 +116,10 @@ async fn start(limits: Limits) -> String {
 }
 
 async fn start_with(config: Config) -> String {
-    let app = App::with_routes(&config, probes());
+    start_app(App::with_routes(&config, probes())).await
+}
+
+async fn start_app(app: App) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     tokio::spawn(app.serve(listener, std::future::pending()));
@@ -224,20 +228,249 @@ async fn backend_info_says_the_version_and_revision_and_nothing_about_the_host()
 }
 
 #[tokio::test]
+async fn address_book_reports_survive_a_restart_with_the_node_offline() {
+    let mut c = config(limits());
+    let dir = c.web_dir.take().unwrap().join("data");
+    c.data_dir = Some(dir.clone());
+    c.networks.retain(|n| n.network.name() == "signet");
+    c.networks[0].observatory = true;
+    c.networks[0].nodes = true;
+    c.networks[0].mempool = false;
+    let opts = engine::store::Options {
+        genesis: Some(rbitcoin_space::blocks::genesis(c.networks[0].network)),
+        ..engine::store::Options::default()
+    };
+    let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
+    store.set_gate(engine::store::Gate::Open);
+    let geo = serde_json::json!({
+        "edition":"2026-12",
+        "known":{"countries":{"BR":1,"US":4,"CA":2,"FR":1,"DE":2,"NL":1},
+                 "unknown_country":1,"networks":[{"asn":64496,"organization":null,"count":9}],
+                 "other_networks":0,"unknown_network":3},
+        "reached":{"countries":{},"unknown_country":3,"networks":[],
+                   "other_networks":0,"unknown_network":3}
+    });
+    let counts = engine::peers::BookCounts {
+        geography: Some(serde_json::from_value(geo.clone()).unwrap()),
+        versions: engine::peers::Versions {
+            software: [("Bitcoin Core 30.0".into(), 2), ("Mixed".into(), 1)].into(),
+            protocol: [("70016".into(), 3)].into(),
+        },
+        ipv4: 5,
+        ipv6: 2,
+        connected: 1,
+        coverage: engine::peers::Coverage {
+            observers: 3,
+            reporting: 2,
+            known: 12,
+            reached_v4: 2,
+            reached_v6: 1,
+            shared: 1,
+            matched: 2,
+        },
+    };
+    engine::peers::record_book(&store, store.generation(), 900, counts)
+        .await
+        .unwrap();
+    store.close().await;
+
+    let addr = start_app(App::new(&c)).await;
+    let report = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let r = get_path(&addr, "/signet/app/nodes/address-book").await;
+            if r.status != 503 {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.status, 200);
+    assert_eq!(report.header("cache-control"), Some("no-store"));
+    let data: serde_json::Value = serde_json::from_str(&report.body).unwrap();
+    assert_eq!(
+        data["points"],
+        serde_json::json!([{"time":900,"versions":{"software":{"Bitcoin Core 30.0":2,"Mixed":1},"protocol":{"70016":3}},"ipv4":5,"ipv6":2,"connected":1,"coverage":{"observers":3,"reporting":2,"known":12,"reached_v4":2,"reached_v6":1,"shared":1,"matched":2}}])
+    );
+    let geography = get_path(&addr, "/signet/app/nodes/geography?period=7d").await;
+    assert_eq!(geography.status, 200);
+    assert_eq!(geography.header("cache-control"), Some("no-store"));
+    let data: serde_json::Value = serde_json::from_str(&geography.body).unwrap();
+    assert_eq!(data["latest"]["known"], geo["known"]);
+    assert_eq!(data["latest"]["reached"], geo["reached"]);
+    assert_eq!(data["latest"]["reporting"], 2);
+    assert_eq!(data["expected"], 672);
+    assert_eq!(
+        data["points"],
+        serde_json::json!([{
+            "time":900,"edition":"2026-12","observers":3,"reporting":2,
+            "known":{"total":12,"countries":6,"unknown_country":1,"unknown_network":3,
+                     "top_country":4,"top_five_countries":10,"top_network":9,"top_five_networks":9},
+            "reached":{"total":3,"countries":0,"unknown_country":3,"unknown_network":3,
+                       "top_country":0,"top_five_countries":0,"top_network":0,"top_five_networks":0}
+        }])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn the_public_network_report_is_served_from_the_rounds_kept_where_the_crawl_is_on() {
+    let mut c = config(limits());
+    let dir = c.web_dir.take().unwrap().join("public-network-data");
+    c.data_dir = Some(dir.clone());
+    c.networks
+        .retain(|n| matches!(n.network.name(), "signet" | "testnet4"));
+    c.networks[0].crawl = true;
+    c.networks[0].mempool = false;
+    c.networks[1].mempool = false;
+    let opts = engine::store::Options {
+        genesis: Some(rbitcoin_space::blocks::genesis(c.networks[0].network)),
+        ..engine::store::Options::default()
+    };
+    let store = engine::store::Store::open(&dir, "signet", opts).unwrap();
+    store.set_gate(engine::store::Gate::Open);
+    // Kept just now, so no round is due while the test runs.
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let ipv4 = engine::peers::rounds::Family {
+        measured: true,
+        known: 9,
+        tried: 9,
+        reached: 3,
+        ..Default::default()
+    };
+    let round = engine::peers::rounds::Round {
+        started,
+        seconds: 40,
+        complete: true,
+        truncated: false,
+        reached: 3,
+        v2: 2,
+        families: engine::peers::rounds::Families {
+            ipv4,
+            ..Default::default()
+        },
+        versions: engine::peers::Versions {
+            software: [("Bitcoin Core 30.0".into(), 3)].into(),
+            protocol: [("70016".into(), 3)].into(),
+        },
+        geography: Some(
+            serde_json::from_value(serde_json::json!({
+                "edition": "2026-12",
+                "reached": {
+                    "countries": {"DE": 2}, "unknown_country": 1,
+                    "networks": [{"asn": 64496, "organization": "Example", "count": 2}],
+                    "other_networks": 0, "unknown_network": 1
+                }
+            }))
+            .unwrap(),
+        ),
+    };
+    engine::peers::rounds::record(&store, round).await.unwrap();
+    store.close().await;
+
+    let addr = start_app(App::new(&c)).await;
+    let config: serde_json::Value =
+        serde_json::from_str(&get_path(&addr, "/app/config").await.body).unwrap();
+    assert_eq!(config["crawl"], serde_json::json!(["signet"]));
+    assert_json_error(
+        &get_path(&addr, "/testnet4/app/nodes/public").await,
+        404,
+        "not found",
+    );
+    let report = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let r = get_path(&addr, "/signet/app/nodes/public").await;
+            if r.status != 503 {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(report.status, 200, "{report:?}");
+    assert_eq!(report.header("cache-control"), Some("no-store"));
+    let data: serde_json::Value = serde_json::from_str(&report.body).unwrap();
+    assert_eq!(data["interval"], 21_600);
+    assert_eq!(data["latest"]["families"]["ipv4"]["known"], 9);
+    assert_eq!(
+        data["latest"]["versions"]["software"],
+        serde_json::json!({"Bitcoin Core 30.0": 3})
+    );
+    assert_eq!(
+        data["latest"]["geography"],
+        serde_json::json!({
+            "edition": "2026-12",
+            "reached": {
+                "countries": {"DE": 2}, "unknown_country": 1,
+                "networks": [{"asn": 64496, "organization": "Example", "count": 2}],
+                "other_networks": 0, "unknown_network": 1
+            }
+        })
+    );
+    assert_eq!(
+        data["rounds"],
+        serde_json::json!([{
+            "started": started, "seconds": 40, "complete": true, "reached": 3, "v2": 2,
+            "ipv4": 3, "ipv6": null, "onion": null
+        }])
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn address_book_reports_require_collection_and_publication_on_the_same_network() {
+    let mut c = config(limits());
+    c.networks[0].observatory = true;
+    c.networks[1].nodes = true;
+    c.networks[2].nodes = true;
+    c.networks[2].observatory = true;
+    let addr = start_app(App::new(&c)).await;
+    let config: serde_json::Value =
+        serde_json::from_str(&get_path(&addr, "/app/config").await.body).unwrap();
+    assert_eq!(config["observatory"], serde_json::json!(["testnet4"]));
+    for route in ["address-book", "geography"] {
+        for prefix in ["", "/signet", "/testnet5"] {
+            let path = format!("{prefix}/app/nodes/{route}");
+            assert_json_error(&get_path(&addr, &path).await, 404, "not found");
+        }
+        let base = format!("/testnet4/app/nodes/{route}");
+        assert_json_error(
+            &get_path(&addr, &base).await,
+            503,
+            "address book unavailable",
+        );
+        for invalid in ["period=1h", "period=7d&period=24h", "page=1"] {
+            assert_json_error(
+                &get_path(&addr, &format!("{base}?{invalid}")).await,
+                400,
+                "invalid period",
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn app_config_lists_enabled_networks_at_the_root_only() {
-    let addr = start(limits()).await;
+    let addr = start_app(App::new(&config(limits()))).await;
     let r = get_path(&addr, "/app/config").await;
     assert_eq!(r.status, 200, "{r:?}");
     assert!(r.head.contains("content-type: application/json"));
     let json: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(
         json["networks"],
-        serde_json::json!(["mainnet", "signet", "testnet4", "testnet5"])
+        serde_json::json!(["mainnet", "signet", "testnet4", "testnet5", "shrincsnet"])
     );
     assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
     // No network has an Ark implementation configured.
     assert_eq!(json["ark"], serde_json::json!({}));
     assert_eq!(json["lightning"], serde_json::json!([]));
+    assert_eq!(json["nodes"], serde_json::json!([]));
+    assert_json_error(&get_path(&addr, "/app/nodes").await, 404, "not found");
     assert_eq!(json["broadcast"], true);
     // MCP is off by default; the docs pages show its actions only where it is on.
     assert_eq!(json["mcp"], false);
@@ -283,6 +516,7 @@ async fn each_enabled_network_gets_its_own_context() {
         ("/signet/api/net", "signet"),
         ("/testnet4/api/net", "testnet4"),
         ("/testnet5/api/net", "testnet5"),
+        ("/shrincsnet/api/net", "shrincsnet"),
     ] {
         let r = get_path(&addr, path).await;
         assert_eq!(r.status, 200, "{path}");
@@ -308,7 +542,7 @@ async fn disabled_and_unknown_networks_are_404() {
 #[tokio::test]
 async fn api_paths_do_not_fall_back_to_the_app_shell() {
     let addr = start(limits()).await;
-    for prefix in ["", "/signet", "/testnet4", "/testnet5"] {
+    for prefix in ["", "/signet", "/testnet4", "/testnet5", "/shrincsnet"] {
         for path in [
             "/api",
             "/api/",
@@ -337,6 +571,8 @@ async fn pages_fall_back_to_the_app_shell() {
         "/signet/tx/abc",
         "/testnet4/",
         "/testnet5/tx/abc",
+        "/shrincsnet",
+        "/shrincsnet/tx/abc",
     ] {
         let r = get_path(&addr, path).await;
         assert_eq!(r.status, 200, "{path}");

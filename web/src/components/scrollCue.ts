@@ -1,12 +1,16 @@
-import { onCleanup } from "solid-js";
+import { owned } from "./owned";
 
 /**
- * Use as a `ref` through `owned` (./owned.ts) on anything that scrolls sideways. It marks the
- * edges that hide more, `data-more-start` and `data-more-end`, and global.css fades them, so a
- * cut-off column reads as "there is more this way", not as a fault. While it scrolls, it also takes keyboard focus, so the
- * arrow keys can reach what is off to the side.
+ * A `ref` for anything that scrolls sideways (`ref={scrollCue()}`). It marks the edges that hide
+ * more, `data-more-start` and `data-more-end`, and global.css fades them, so a cut-off column reads
+ * as "there is more this way", not as a fault. While it scrolls, it also takes keyboard focus, so
+ * the arrow keys can reach what is off to the side.
  */
-export function scrollCue(el: HTMLElement): void {
+export function scrollCue(): (el: HTMLElement) => void {
+  return owned(cue);
+}
+
+function cue(el: HTMLElement): () => void {
   const mark = () => {
     const more = el.scrollWidth - el.clientWidth;
     el.toggleAttribute("data-more-start", el.scrollLeft > 1);
@@ -29,9 +33,9 @@ export function scrollCue(el: HTMLElement): void {
   const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(later);
   observer?.observe(el);
   if (el.firstElementChild) observer?.observe(el.firstElementChild);
-  onCleanup(() => {
+  return () => {
     observer?.disconnect();
     cancelAnimationFrame(frame);
     el.removeEventListener("scroll", mark);
-  });
+  };
 }

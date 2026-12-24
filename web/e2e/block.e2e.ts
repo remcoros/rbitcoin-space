@@ -136,7 +136,7 @@ test("every block names its miner: Unknown on regtest, which has no pools", asyn
   // Every block tile in the page, the older ones' once their facts come.
   await expect
     .poll(async () => {
-      const names = await lane.locator(":scope > li[data-id] .home-tile__pool").allTextContents();
+      const names = await lane.locator(":scope > li[data-id] .strip-tile__pool").allTextContents();
       return names.length > 0 && names.every((n) => n === "Unknown");
     })
     .toBe(true);

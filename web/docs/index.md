@@ -6,12 +6,13 @@ rbitcoin.space is a block explorer for [rbitcoin](https://github.com/rbitcoin-or
 
 Each network has its own prefix. Drop the prefix for mainnet.
 
-| Network   | REST (Esplora)  | Explorer routes    | WebSocket             |
-| --------- | --------------- | ------------------ | --------------------- |
-| Mainnet   | `/api`          | `/api/v1`          | `/api/v1/ws`          |
-| Signet    | `/signet/api`   | `/signet/api/v1`   | `/signet/api/v1/ws`   |
-| Testnet4  | `/testnet4/api` | `/testnet4/api/v1` | `/testnet4/api/v1/ws` |
-| Testnet 5 | `/testnet5/api` | `/testnet5/api/v1` | `/testnet5/api/v1/ws` |
+| Network    | REST (Esplora)    | Explorer routes      | WebSocket               |
+| ---------- | ----------------- | -------------------- | ----------------------- |
+| Mainnet    | `/api`            | `/api/v1`            | `/api/v1/ws`            |
+| Signet     | `/signet/api`     | `/signet/api/v1`     | `/signet/api/v1/ws`     |
+| Testnet4   | `/testnet4/api`   | `/testnet4/api/v1`   | `/testnet4/api/v1/ws`   |
+| Testnet 5  | `/testnet5/api`   | `/testnet5/api/v1`   | `/testnet5/api/v1/ws`   |
+| Shrincsnet | `/shrincsnet/api` | `/shrincsnet/api/v1` | `/shrincsnet/api/v1/ws` |
 
 All of them live on `https://rbitcoin.space`. A server you run yourself serves the same paths for the networks it has turned on.
 

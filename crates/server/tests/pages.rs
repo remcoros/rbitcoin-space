@@ -225,7 +225,14 @@ async fn start_with(dir: &Path, site: Option<&str>, more: &[(&str, &str)]) -> (S
     fill(dir).await;
     let (http, electrum, log) = mock_node().await;
     let mut vars: HashMap<String, String> = HashMap::new();
-    for net in ["MAINNET", "SIGNET", "TESTNET4", "TESTNET5", "REGTEST"] {
+    for net in [
+        "MAINNET",
+        "SIGNET",
+        "TESTNET4",
+        "TESTNET5",
+        "SHRINCSNET",
+        "REGTEST",
+    ] {
         for (k, v) in [
             ("RPC_HOST", "127.0.0.1".to_owned()),
             ("RPC_PORT", http.to_string()),
@@ -407,6 +414,14 @@ async fn every_kind_of_page_on_every_network_says_what_it_is() {
             "Testnet5",
             "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
             "tb1qw508…7kxpjzsx",
+        ),
+        // A pay-to-Merkle-root address (witness version 2), from SHRINCSnet block 6855.
+        (
+            "/shrincsnet",
+            "Shrincsnet: ",
+            "Shrincsnet",
+            "tb1zj9jylsevgs9m0zycq7qs53kr86q5gejedlhzqhdjuvun420z5pmqhvytqv",
+            "tb1zj9jy…mqhvytqv",
         ),
         (
             "/regtest",
@@ -700,6 +715,26 @@ async fn every_kind_of_page_on_every_network_says_what_it_is() {
         get(&addr, "/signet/").await.title(),
         format!("Signet: Blocks and mempool{SITE}")
     );
+}
+
+#[tokio::test]
+async fn the_public_network_s_page_is_named_only_where_the_observer_runs() {
+    let dir = temp("public");
+    let (addr, _) = start_with(&dir.0, None, &[("SIGNET_CRAWL_ENABLED", "true")]).await;
+    // Whichever view the address asks for, it is the one page.
+    for target in ["/signet/nodes/public", "/signet/nodes/public?view=coverage"] {
+        let r = get(&addr, target).await;
+        assert_filled(&r, target);
+        assert_eq!(r.title(), format!("Signet: Public Bitcoin nodes{SITE}"));
+        assert_eq!(
+            r.meta("name", "description"),
+            "The Bitcoin nodes on Signet that anyone can connect to, counted by connecting to each: how many answer, where they are, what they run and how they are reached."
+        );
+    }
+    // Mainnet's observer is off here, so its address is the shell as built.
+    let off = get(&addr, "/nodes/public").await;
+    assert_eq!(off.status, 200);
+    assert_eq!(off.body, served(SHELL));
 }
 
 #[tokio::test]

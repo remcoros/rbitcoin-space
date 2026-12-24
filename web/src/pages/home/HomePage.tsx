@@ -1,11 +1,11 @@
 import { createEffect, lazy, Loading as Pending, Show } from "solid-js";
-import { ApiError } from "../../lib/api";
 import { useLiveStatus } from "../../lib/live";
 import type { Network } from "../../lib/network";
 import { useNetwork, usePageTitle } from "../../lib/page";
-import { BlockStrip } from "./BlockStrip";
+import { BlockStrip } from "../../components/strip/BlockStrip";
+import { nodeSilent } from "../../components/strip/PageStrip";
 import { FeePanel } from "./FeePanel";
-import { createBlockFeed } from "./feeds";
+import { createBlockFeed } from "../../lib/feeds";
 import { createFees } from "./fees";
 import { createLiveMempool } from "./live-mempool";
 import { MempoolPanel } from "./MempoolPanel";
@@ -17,12 +17,6 @@ import "./HomePage.css";
 // live topic anyway: its code comes after the page's, so a cold home page still needs ten files
 // (docs/FRONTEND.md).
 const RecentReplacements = lazy(() => import("../mempool/RecentReplacements"));
-
-/** A failure that means the node, not the request, is the problem. */
-// The server's word that its node is not answering: a 5xx. A request that got no answer at all
-// (status 0) is the reader's own connection, as when a phone wakes a tab it had frozen, and the
-// socket's state says that already.
-const nodeSilent = (e: unknown) => e instanceof ApiError && e.status >= 500;
 
 export default function HomePage() {
   usePageTitle(() => "Blocks and mempool");
@@ -44,11 +38,12 @@ function Home(props: { network: Network }) {
   // A new tip changes the mempool when it is polled: ask at once rather than at the next tick.
   // Only on a change of tip, not when the first list arrives.
   createEffect(
-    () => blocks.data()?.[0]?.id,
-    (tip, before) => {
-      if (before === undefined || tip === undefined) return;
-      if (live.polling.mempool()) live.mempool.refresh();
-      if (live.polling.recent()) live.recent.refresh();
+    () => [blocks.data()?.[0]?.id, live.polling.mempool(), live.polling.recent()] as const,
+    ([tip, mempool, recent], prev) => {
+      const before = prev?.[0];
+      if (before === undefined || tip === undefined || tip === before) return;
+      if (mempool) live.mempool.refresh();
+      if (recent) live.recent.refresh();
     },
   );
 
@@ -69,7 +64,12 @@ function Home(props: { network: Network }) {
         <FeePanel answer={fees} />
         <MempoolPanel feed={live.mempool} network={props.network} />
         <RecentTxs feed={live.recent} />
-        <DifficultyPanel network={props.network} tip={() => blocks.data()?.[0]?.id} />
+        <DifficultyPanel
+          network={props.network}
+          tip={() => blocks.data()?.[0]?.id}
+          height={() => blocks.data()?.[0]?.height}
+          failed={() => (blocks.data()?.length ?? 0) === 0 && blocks.error() !== undefined}
+        />
         <Pending>
           <RecentReplacements network={props.network} class="home-rbf" />
         </Pending>

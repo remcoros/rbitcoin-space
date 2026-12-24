@@ -3,6 +3,7 @@
 !Cargo.toml
 !Cargo.lock
 !crates/
+!data/geoip/
 !dev/load/
 !web/
 !design/tokens.css

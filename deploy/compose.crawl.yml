@@ -1,0 +1,41 @@
+# A Tor client for the network observer (docs/DEPLOY.md, "Count Tor nodes too"): with it a round
+# visits the network's Tor services as well. Set CRAWL_TOR_PROXY=tor:9050 in .env, then:
+#   docker compose -f compose.yml -f compose.crawl.yml up -d
+# With the tunnel, the proxy or the onion service, put this file's -f after theirs.
+services:
+  tor:
+    # The image of compose.onion.yml (deploy/tor/Dockerfile): Alpine's tor package and nothing
+    # else, as uid 100. A container of its own, so the load of a round never falls on the Tor
+    # that serves the site, and this one holds no key.
+    image: ${ONION_IMAGE:-ghcr.io/smolcars/rbitcoin-space-tor:0.4.9.17-r0@sha256:a829020ba524ab504dda7ee9bbe96a5aec8f74926a158f739a32e3663106c28d}
+    # build: tor
+    # Each option is a name and a value, as torrc lines.
+    command:
+      - --DataDirectory
+      - /var/lib/tor
+      # A client only, and for Tor services only: it refuses any other destination. The port is
+      # published nowhere. This compose network (the node and the server) and the Docker host
+      # itself can reach it, which is why Tor warns of the wide address at start.
+      - --SocksPort
+      - 0.0.0.0:9050 OnionTrafficOnly
+      # A round visits each service once, so Tor may retire a circuit a minute after its last
+      # use. By default it keeps one for ten, and the thousands left open cost it its one core
+      # (docs/OBSERVER.md).
+      - --MaxCircuitDirtiness
+      - "60"
+    # The same hardening as the server: Tor writes only its volume.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    logging:
+      driver: local
+    volumes:
+      # Tor's cached view of the network, so a restart does not fetch it again. No key.
+      - tor-data:/var/lib/tor
+
+  server:
+    depends_on: [tor]
+
+volumes:
+  tor-data:

@@ -2,7 +2,7 @@ import { createRouter, memoryHistory } from "@solidjs/router";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mount } from "../../components/test-utils";
+import { mount, waitFor } from "../../components/test-utils";
 import { clearApiCache } from "../../lib/api";
 import { FakeSocket } from "../../lib/fakes";
 import ChannelPage from "./ChannelPage";
@@ -48,7 +48,7 @@ import {
   top,
 } from "./testdata";
 
-type Reply = () => Response;
+type Reply = () => Response | Promise<Response>;
 let replies: Record<string, Reply>;
 let requests: string[];
 
@@ -63,7 +63,7 @@ beforeEach(() => {
   replies = { "/app/lightning/status": json(synced) };
   vi.stubGlobal("fetch", async (url: string) => {
     requests.push(url);
-    const reply = replies[url.replace(/^\/(regtest|signet|testnet4|testnet5)/, "")];
+    const reply = replies[url.replace(/^\/(regtest|signet|testnet4|testnet5|shrincsnet)/, "")];
     return reply ? reply() : Response.json({ error: "not found" }, { status: 404 });
   });
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -86,7 +86,12 @@ function open(url: string): HTMLElement {
     { path: "/lightning/channel/:id", component: ChannelPage },
   ];
   const Router = createRouter({
-    routes: [{ path: ["/", "/signet", "/testnet4", "/testnet5", "/regtest"], children: pages }],
+    routes: [
+      {
+        path: ["/", "/signet", "/testnet4", "/testnet5", "/shrincsnet", "/regtest"],
+        children: pages,
+      },
+    ],
     history: memoryHistory(url),
   });
   const el = document.createElement("div");
@@ -97,7 +102,7 @@ function open(url: string): HTMLElement {
 
 // Figures group digits with a narrow no-break space; the tests write a plain one.
 const text = (el: HTMLElement) => (el.textContent ?? "").replaceAll("\u202F", " ");
-const shows = async (el: HTMLElement, s: string) => vi.waitFor(() => expect(text(el)).toContain(s));
+const shows = async (el: HTMLElement, s: string) => waitFor(() => expect(text(el)).toContain(s));
 const links = (el: HTMLElement) => [...el.querySelectorAll("a")].map((a) => a.getAttribute("href"));
 
 describe("the Lightning section's states", () => {
@@ -121,6 +126,14 @@ describe("the Lightning section's states", () => {
     const el = mount(() => <LightningPage />, "/testnet5/lightning");
     await shows(el, "There is no Lightning on Testnet5 here");
     expect(text(el)).not.toContain("switched off");
+  });
+
+  it("says why Shrincsnet has no Lightning: its first block is signet's", async () => {
+    replies["/app/lightning/status"] = json({ state: "off" });
+    const el = mount(() => <LightningPage />, "/shrincsnet/lightning");
+    await shows(el, "There is no Lightning on Shrincsnet here");
+    expect(text(el)).toContain("would hear signet's channels");
+    expect(text(el)).not.toContain("does not know");
   });
 
   it("shows how far a sync has come, then the pages once it is done, without a reload", async () => {
@@ -161,6 +174,12 @@ describe("the Lightning section's states", () => {
   });
 });
 
+/** The lane's line in the readout as shown: its live text, not the unseen forms under it. */
+const laneRead = (el: Element) =>
+  [...el.querySelectorAll(".chart__lane-readout :is(.chart__stack-now, .chart__name)")]
+    .map((e) => e.textContent)
+    .join("");
+
 describe("the overview", () => {
   beforeEach(() => {
     replies["/app/lightning/overview"] = json(
@@ -197,7 +216,7 @@ describe("the overview", () => {
 
   it("charts the figure pressed, keeping it across periods", async () => {
     const el = mount(() => <LightningPage />, "/regtest/lightning");
-    await vi.waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
     const fee = [...el.querySelectorAll<HTMLButtonElement>(".ln-ov-fig")].find((b) =>
       b.textContent?.startsWith("Median fee rate"),
     );
@@ -215,7 +234,7 @@ describe("the overview", () => {
   it("shows each kind of event, with its channel, its ends and what moved", async () => {
     const el = mount(() => <LightningPage />, "/regtest/lightning");
     (await socket()).hello();
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(FakeSocket.last().sent).toContainEqual({
         op: "subscribe",
         topics: ["lightning-feed"],
@@ -242,6 +261,7 @@ describe("the overview", () => {
   });
 
   it("puts a batch on top at once, says how many it left out, and drops a reconnect's repeats", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const el = mount(() => <LightningPage />, "/regtest/lightning");
     (await socket()).hello();
     recent([openEvent(1), feeEvent(1)]);
@@ -263,7 +283,8 @@ describe("the overview", () => {
     click(el, "All");
     // A reconnect: the snapshot again, one missed open in it.
     FakeSocket.last().drop();
-    await vi.waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(1), { timeout: 3000 });
+    await vi.advanceTimersByTimeAsync(1_500);
+    await waitFor(() => expect(FakeSocket.all.length).toBeGreaterThan(1), { timeout: 3000 });
     (await socket()).hello();
     recent([openEvent(1), openEvent(2), feeEvent(1)]);
     click(el, "Opens");
@@ -357,7 +378,7 @@ describe("the overview", () => {
     await shows(section, "−1 channels");
     click(section, "Either way");
     click(section, "Capacity");
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(rowsOf(section, "Nodes by capacity moved")).toStrictEqual([
         "Binance",
         "ACINQ",
@@ -391,10 +412,285 @@ describe("the overview", () => {
     expect(text(el)).toContain("None in this period");
   });
 
+  it("draws each span's opens and closes under the channels, and reads them out", async () => {
+    const step = 21_600;
+    const last = Math.floor((T0 + 60) / step) * step;
+    const spans = Array.from({ length: 29 }, (_, i) => ({
+      time: last - (28 - i) * step,
+      opened: i === 28 ? 4 : 9,
+      cooperative: i === 28 ? 2 : 9,
+      force: i === 28 ? 1 : 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=1w"] = json({ period: "1w", time: T0, step, spans });
+    const el = mount(() => <LightningPage />, "/regtest/lightning");
+    const lane = await waitFor(() => {
+      const g = el.querySelector(".chart__lane") as SVGGElement;
+      expect(g).not.toBeNull();
+      return g;
+    });
+    // Only the span the record reaches is drawn: opened up, then the closes and the force close.
+    const fills = [...lane.querySelectorAll<SVGRectElement>(".chart__lane-bar")].map((r) =>
+      r.style.getPropertyValue("fill"),
+    );
+    expect(fills).toStrictEqual(["var(--ln-age)", "var(--color-line-strong)", "var(--ln-caution)"]);
+    expect(lane.textContent).toBe("openedclosed");
+    // The latest point's span is read out on a line of its own, its force closes in words.
+    expect(laneRead(el)).toBe("12 Nov 2026, 18:00 to 00:00 UTCOpened4Closed3, 1 by force");
+    expect(el.querySelector("[role=slider]")?.getAttribute("aria-valuetext")).toContain(
+      "; 12 Nov 2026, 18:00 to 00:00 UTC: Opened 4, Closed 3, 1 by force",
+    );
+    await shows(el, "Under the line, each 6 hours: opened closed of them by force");
+    // Another figure draws no lane.
+    [...el.querySelectorAll<HTMLButtonElement>(".ln-ov-fig")]
+      .find((b) => b.textContent?.startsWith("Nodes"))
+      ?.click();
+    flush();
+    await waitFor(() => expect(el.querySelector(".chart__lane")).toBeNull());
+  });
+
+  it("announces failed flows even when the history chart never loaded", async () => {
+    delete replies["/app/lightning/statistics/1w"];
+    // The flows held back: the region is there, and says nothing, before they fail.
+    let fail = () => {};
+    const held = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    replies["/app/lightning/flows?period=1w"] = () =>
+      held.then(() => Response.json({ error: "broken" }, { status: 500 }));
+    const el = mount(() => <LightningPage />, "/regtest/lightning");
+    await waitFor(() => expect(el.querySelector(".ln-lane-live")).not.toBeNull());
+    expect(el.querySelector(".ln-lane-live")?.textContent).toBe("");
+    fail();
+    await waitFor(() =>
+      expect(el.querySelector(".ln-lane-live")?.textContent).toBe(
+        "The opens and closes under the line did not load.",
+      ),
+    );
+    expect(el.querySelector(".chart__lane")).toBeNull();
+  });
+
+  it("says when the flows did not load, and asks again on Try again, the lane's room held", async () => {
+    const step = 21_600;
+    const last = Math.floor((T0 + 60) / step) * step;
+    const spans = Array.from({ length: 29 }, (_, i) => ({
+      time: last - (28 - i) * step,
+      opened: 9,
+      cooperative: 9,
+      force: 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=1w"] = json({ error: "broken" }, 500);
+    const el = mount(() => <LightningPage />, "/regtest/lightning");
+    // Announced once, through a live region there from the first draw, and shown in the key's room.
+    await waitFor(() =>
+      expect(el.querySelector(".ln-lane-live")?.textContent).toBe(
+        "The opens and closes under the line did not load.",
+      ),
+    );
+    expect(el.querySelector(".ln-lane-failed")?.classList.contains("ln-lane-key--pending")).toBe(
+      false,
+    );
+    // The lane stays held, unseen, while the key's room says what happened.
+    await waitFor(() => expect(el.querySelector(".chart__lane--pending")).not.toBeNull());
+    replies["/app/lightning/flows?period=1w"] = json({ period: "1w", time: T0, step, spans });
+    const retry = [...el.querySelectorAll("button")].find((b) => b.textContent === "Try again");
+    retry?.click();
+    flush();
+    await shows(el, "Under the line, each 6 hours: opened closed of them by force");
+    await waitFor(() => expect(el.querySelector(".chart__lane-bar")).not.toBeNull());
+    // The failure line is held unseen again, and the live region says nothing.
+    expect(el.querySelector(".ln-lane-failed")?.classList.contains("ln-lane-key--pending")).toBe(
+      true,
+    );
+    expect(el.querySelector(".ln-lane-live")?.textContent).toBe("");
+  });
+
+  it("reads a span between two samples by its own time: under the pointer, by the keyboard and in the figures", async () => {
+    // Samples at 00:00 and 04:00 only; seven opens and thirteen closes, three forced, at 01:00.
+    const day = Math.floor(T0 / 86_400) * 86_400;
+    const H = 3600;
+    replies["/app/lightning/statistics/24h"] = json(
+      series({
+        interval: "24h",
+        from: day,
+        to: day + 86_400,
+        first: day,
+        points: [at(day), at(day + 4 * H)],
+      }),
+    );
+    const spans = Array.from({ length: 25 }, (_, i) => ({
+      time: day + i * H,
+      opened: i === 1 ? 7 : 0,
+      cooperative: i === 1 ? 10 : 0,
+      force: i === 1 ? 2 : 0,
+      penalty: i === 1 ? 1 : 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=24h"] = json({ period: "24h", time: T0, step: H, spans });
+    const el = mount(() => <LightningPage />, "/regtest/lightning?interval=24h");
+    const chart = await waitFor(() => {
+      const c = el.querySelector<HTMLElement>(".ln-history [role=slider]");
+      expect(c).not.toBeNull();
+      expect(c?.querySelector(".chart__lane-bar")).not.toBeNull();
+      return c as HTMLElement;
+    });
+    const read = () => laneRead(el);
+    const hour1 = "Opened7Closed13, 3 by force";
+    // The pointer at 01:30, nearer the 00:00 sample: the lane reads the span under it.
+    const svg = chart.querySelector("svg") as SVGSVGElement;
+    svg.dispatchEvent(
+      new PointerEvent("pointermove", {
+        clientX: 66 + (1.5 / 24) * (800 - 14 - 66),
+        clientY: 250,
+        bubbles: true,
+        pointerType: "mouse",
+      }),
+    );
+    flush();
+    expect(read()).toContain("01:00 to 02:00 UTC");
+    expect(read()).toContain(hour1);
+    expect(chart.querySelector(".chart__lane-at")).not.toBeNull();
+    // The keyboard steps through the samples and the spans' starts: 00:00, then 01:00.
+    const key = (k: string) => {
+      chart.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      flush();
+    };
+    // The slider counts the stops, the samples and the drawn spans' starts merged: 24 here
+    // (00:00 and 04:00 are spans' starts too). With nothing picked it is on the latest, 04:00.
+    const aria = () => [chart.getAttribute("aria-valuenow"), chart.getAttribute("aria-valuemax")];
+    key("Escape");
+    expect(aria()).toStrictEqual(["4", "23"]);
+    expect(read()).toContain("04:00 to 05:00 UTC");
+    key("Home");
+    expect(aria()).toStrictEqual(["0", "23"]);
+    expect(read()).toContain("00:00 to 01:00 UTC");
+    expect(read()).toContain("Opened0Closed0");
+    key("PageUp");
+    expect(aria()).toStrictEqual(["10", "23"]);
+    key("End");
+    expect(aria()).toStrictEqual(["23", "23"]);
+    key("Home");
+    key("ArrowRight");
+    expect(aria()).toStrictEqual(["1", "23"]);
+    expect(read()).toContain(hour1);
+    expect(chart.getAttribute("aria-valuetext")).toContain("Opened 7, Closed 13, 3 by force");
+    // The points' readout stays on the sample nearest, 00:00.
+    expect(chart.getAttribute("aria-valuetext")).toMatch(/^\d+ \w+ \d{4}, 00:00 UTC: /);
+    key("ArrowRight");
+    expect(read()).toContain("02:00 to 03:00 UTC");
+    // Every drawn span has its row in the figures, with its forced closes in words.
+    const details = el.querySelector(".ln-history .chart__figures") as HTMLDetailsElement;
+    details.open = true;
+    details.dispatchEvent(new Event("toggle"));
+    flush();
+    const table = await waitFor(() => {
+      const t = [...el.querySelectorAll(".ln-history table")].find((x) =>
+        x.querySelector("caption")?.textContent?.startsWith("Channels opened and closed each hour"),
+      );
+      expect(t).toBeDefined();
+      return t as HTMLTableElement;
+    });
+    const rows = [...table.querySelectorAll("tbody tr")].map((r) => text(r as HTMLElement));
+    expect(rows).toHaveLength(24);
+    expect(rows.find((r) => r.includes("01:00 to 02:00"))).toContain("713, 3 by force");
+    // With the figures open, a period whose flows have not come: the lane's room is held, unseen
+    // and unannounced, its spans' table gone; nothing breaks.
+    el.querySelector<HTMLAnchorElement>(".periods a[href*='1w']")?.click();
+    flush();
+    await shows(el, "Channels, over time");
+    await waitFor(() =>
+      expect(el.querySelector(".chart__lane")?.classList.contains("chart__lane--pending")).toBe(
+        true,
+      ),
+    );
+    expect(text(el)).not.toContain("could not be shown");
+    expect(el.querySelector(".chart__lane-readout.chart__lane--pending")).not.toBeNull();
+    expect(el.querySelector(".ln-lane-key--pending")?.getAttribute("aria-hidden")).toBe("true");
+    const week = el.querySelector(".ln-history [role=slider]");
+    expect(week?.getAttribute("aria-valuetext")).not.toContain(";");
+    expect(
+      [...el.querySelectorAll(".ln-history caption")].some((c) =>
+        c.textContent?.startsWith("Channels opened and closed"),
+      ),
+    ).toBe(false);
+  });
+
+  it("starts a period's chart with nothing picked, never a point of one period beside a span of another", async () => {
+    const day = Math.floor(T0 / 86_400) * 86_400;
+    const H = 3600;
+    replies["/app/lightning/statistics/24h"] = json(
+      series({
+        interval: "24h",
+        from: day,
+        to: day + 86_400,
+        first: day,
+        points: [at(day), at(day + 4 * H)],
+      }),
+    );
+    const hours = Array.from({ length: 25 }, (_, i) => ({
+      time: day + i * H,
+      opened: i === 1 ? 7 : 0,
+      cooperative: 0,
+      force: 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=24h"] = json({
+      period: "24h",
+      time: T0,
+      step: H,
+      spans: hours,
+    });
+    // The week: samples from 12 Nov, 18:30 (the record's start), in six-hour spans.
+    const six = 21_600;
+    const last = Math.floor((T0 + 60) / six) * six;
+    const spans = Array.from({ length: 29 }, (_, i) => ({
+      time: last - (28 - i) * six,
+      opened: 2,
+      cooperative: 1,
+      force: 0,
+      penalty: 0,
+      other: 0,
+    }));
+    replies["/app/lightning/flows?period=1w"] = json({ period: "1w", time: T0, step: six, spans });
+    const el = mount(() => <LightningPage />, "/regtest/lightning?interval=24h");
+    const slider = async () =>
+      waitFor(() => {
+        const c = el.querySelector<HTMLElement>(".ln-history [role=slider]");
+        expect(c).not.toBeNull();
+        expect(c?.querySelector(".chart__lane-bar")).not.toBeNull();
+        return c as HTMLElement;
+      });
+    const chart = await slider();
+    for (const k of ["Home", "ArrowRight"]) {
+      chart.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
+      flush();
+    }
+    expect(chart.getAttribute("aria-valuetext")).toContain("01:00 to 02:00 UTC: Opened 7");
+    // Another period: nothing picked, so the latest point and the span holding it.
+    el.querySelector<HTMLAnchorElement>(".periods a[href*='1w']")?.click();
+    flush();
+    await waitFor(() =>
+      expect(el.querySelector(".ln-history [role=slider]")?.getAttribute("aria-label")).toContain(
+        "the last week",
+      ),
+    );
+    const week = await slider();
+    await waitFor(() =>
+      expect(week.getAttribute("aria-valuetext")?.replaceAll(/[\u00A0\u202F]/g, " ")).toBe(
+        "12 Nov 2026, 18:30 UTC: Channels 36 228; 12 Nov 2026, 18:00 to 00:00 UTC: Opened 2, Closed 1",
+      ),
+    );
+    expect(laneRead(el)).toContain("18:00 to 00:00 UTC");
+  });
+
   it("draws closes from the first recorded day, a week at least, and gives the same days' figures", async () => {
     const el = mount(() => <LightningPage />, "/regtest/lightning");
     // The record began on the last of the 30 days: a week is drawn, its first six days unknown.
-    const section = await vi.waitFor(() => {
+    const section = await waitFor(() => {
       const s = el.querySelector("[aria-labelledby=ln-closes-title]") as HTMLElement;
       expect(s.querySelectorAll(".ln-bars__day")).toHaveLength(7);
       return s;
@@ -410,7 +706,7 @@ describe("the overview", () => {
     details.open = true;
     details.dispatchEvent(new Event("toggle"));
     flush();
-    await vi.waitFor(() => expect(section.querySelectorAll("tbody tr")).toHaveLength(7));
+    await waitFor(() => expect(section.querySelectorAll("tbody tr")).toHaveLength(7));
     // The days before the record are unknown in the figures too, never "0".
     const rows = [...section.querySelectorAll("tbody tr")].map((r) => text(r as HTMLElement));
     expect(rows[0]).toBe("12 Nov 20263100");
@@ -449,7 +745,7 @@ describe("the overview", () => {
   it("draws the period's whole width, hatching before the first record", async () => {
     const el = mount(() => <LightningPage />, "/regtest/lightning");
     await shows(el, "Recorded from 12 Nov");
-    await vi.waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
     expect(el.querySelector(".periods [aria-current=page]")?.textContent).toBe(
       "1 w: the last week",
     );
@@ -465,7 +761,7 @@ describe("the overview", () => {
       }),
     );
     const el = mount(() => <LightningPage />, "/regtest/lightning?interval=24h");
-    await vi.waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
     const line = el.querySelector("[role=slider] .chart__line")?.getAttribute("d") ?? "";
     expect(line.match(/M/g)).toHaveLength(2);
     expect(requests).toContain("/regtest/app/lightning/statistics/24h");
@@ -473,13 +769,13 @@ describe("the overview", () => {
 });
 
 /** The page's socket, once the status has let the page open it. */
-const socket = () => vi.waitFor(() => FakeSocket.last());
+const socket = () => waitFor(() => FakeSocket.last());
 const recent = (evs: unknown[]) =>
   FakeSocket.last().receive({ topic: "lightning-feed", type: "recent", events: evs });
 const events = (evs: unknown[], more = 0) =>
   FakeSocket.last().receive({ topic: "lightning-feed", type: "events", events: evs, more });
 const feedOf = (el: HTMLElement) =>
-  vi.waitFor(() => {
+  waitFor(() => {
     const f = el.querySelector(".ln-feed");
     expect(f).not.toBeNull();
     return f as HTMLElement;
@@ -547,7 +843,7 @@ describe("a node", () => {
     replies[list("sort=out")] = () =>
       new Promise<Response>((resolve) => {
         answer = resolve;
-      }) as unknown as Response;
+      });
     const el = open(`/lightning/node/${ACINQ}`);
     await shows(el, "Page 1 of 73");
     const header = [...el.querySelectorAll("th button")].find((b) =>
@@ -555,7 +851,7 @@ describe("a node", () => {
     ) as HTMLElement;
     header.click();
     flush();
-    await vi.waitFor(() => expect(requests).toContain(list("sort=out")));
+    await waitFor(() => expect(requests).toContain(list("sort=out")));
     // Still the last rows, marked busy, until the answer comes.
     expect(el.querySelectorAll("tbody tr")).toHaveLength(25);
     expect(el.querySelector(".ln-busy")?.getAttribute("aria-busy")).toBe("true");
@@ -603,6 +899,7 @@ describe("a node", () => {
   });
 
   it("asks for the text filter once typing pauses", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     replies[node] = json(acinq());
     replies[list("q=bfx")] = json(page(0, "900006x1x1", { total: 10 }));
     const el = open(`/lightning/node/${ACINQ}`);
@@ -614,11 +911,13 @@ describe("a node", () => {
       field.dispatchEvent(new Event("input", { bubbles: true }));
     }
     expect(requests.some((r) => r.includes("q="))).toBe(false);
+    await vi.advanceTimersByTimeAsync(400);
     await shows(el, "900006x1x1");
     expect(requests.filter((r) => r.includes("q="))).toStrictEqual([list("q=bfx")]);
   });
 
   it("drops typing still waiting when the filter is cleared", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     replies[node] = json(acinq());
     replies[list("q=old")] = json(page(0, "900009x1x1", { total: 1 }));
     const el = open(`/lightning/node/${ACINQ}?q=old`);
@@ -629,9 +928,7 @@ describe("a node", () => {
     field.dispatchEvent(new Event("input", { bubbles: true }));
     press(el, "Clear");
     await shows(el, "Page 1 of 73");
-    await new Promise((resolve) => {
-      setTimeout(resolve, 400);
-    });
+    await vi.advanceTimersByTimeAsync(400);
     flush();
     expect(field.value).toBe("");
     expect(requests.some((r) => r.includes("q=newer"))).toBe(false);
@@ -643,12 +940,12 @@ describe("a node", () => {
     replies[list("page=1")] = () =>
       new Promise<Response>((resolve) => {
         slow = resolve;
-      }) as unknown as Response;
+      });
     replies[list("page=2")] = json(page(2, "900008x1x1"));
     const el = open(`/lightning/node/${ACINQ}`);
     await shows(el, "Page 1 of 73");
     press(el, "Next");
-    await vi.waitFor(() => expect(requests).toContain(list("page=1")));
+    await waitFor(() => expect(requests).toContain(list("page=1")));
     press(el, "Next");
     await shows(el, "900008x1x1");
     slow(Response.json(page(1, "900007x1x1")));
@@ -748,7 +1045,7 @@ describe("a node", () => {
       ],
     });
     const el = open(`/lightning/node/${ACINQ}?view=closed`);
-    await vi.waitFor(() => expect(el.querySelector(".ln-node-card__toggle")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector(".ln-node-card__toggle")).not.toBeNull());
     el.querySelector<HTMLElement>(".ln-node-card__toggle")?.click();
     flush();
     await shows(el, "Closing fee0 sats");
@@ -890,7 +1187,7 @@ describe("a node", () => {
     });
     const el = open(`/lightning/node/${ACINQ}?view=history`);
     await shows(el, "Recorded since 12 Nov 2026, 17:30 UTC");
-    await vi.waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector("[role=slider] svg")).not.toBeNull());
     replies[`${node}/history`] = json({
       from: null,
       points: [{ time: 1_794_593_410, channels: 1793, capacity: 28_497_516_531 }],
@@ -1147,9 +1444,9 @@ describe("a node's close record", () => {
     replies[`${node}/channels?status=closed`] = closedList(6);
     const el = open(`/lightning/node/${ACINQ}?view=closed`);
     const list = () => el.querySelector<HTMLElement>("[aria-labelledby=ln-node-closed-title]");
-    await vi.waitFor(() => expect(text(list() ?? el)).toContain("All 6"));
+    await waitFor(() => expect(text(list() ?? el)).toContain("All 6"));
     const line = () => text(list()?.querySelector(".ln-node-total") ?? el);
-    await vi.waitFor(() => expect(line()).toBe("6 closes"));
+    await waitFor(() => expect(line()).toBe("6 closes"));
   });
 
   it("never takes the graph's count as the whole beside a capped record", async () => {
@@ -1174,13 +1471,13 @@ describe("a node's close record", () => {
     replies[`${node}/channels?status=closed`] = () =>
       new Promise<Response>((resolve) => {
         release = () => resolve(closedList(12_000)());
-      }) as unknown as Response;
+      });
     const el = open(`/lightning/node/${ACINQ}?view=closed&kind=cooperative`);
     await shows(el, "3 200 closes match");
     const list = () => el.querySelector<HTMLElement>("[aria-labelledby=ln-node-closed-title]");
     const all = [...(list()?.querySelectorAll<HTMLAnchorElement>(".ln-node-chip") ?? [])][0];
     all?.click();
-    await vi.waitFor(() => expect(requests).toContain(`${node}/channels?status=closed`));
+    await waitFor(() => expect(requests).toContain(`${node}/channels?status=closed`));
     // Pending: the filtered count is not the whole list's.
     expect(text(list() ?? el)).not.toContain("3 200 closes");
     release();
@@ -1533,9 +1830,7 @@ describe("a channel", () => {
     expect(fees).toContain("bfx-lnd0 → ACINQ1 ppm");
     expect(fees).toContain("ACINQ → bfx-lnd02 499 ppmNo change seen since");
     // Its life counts the changes, not the first record, and leads to the chart.
-    await vi.waitFor(() =>
-      expect(steps(el)).toStrictEqual(["Funded", "2 fee changes", "Open now"]),
-    );
+    await waitFor(() => expect(steps(el)).toStrictEqual(["Funded", "2 fee changes", "Open now"]));
     expect(links(el)).toContain("#fee-history");
     expect(text(el)).toContain("bfx-lnd0 2, ACINQ 0; the latest");
     // The latest is the last record whose fee moved, not one that charged the same.
@@ -1679,10 +1974,8 @@ describe("search and rankings", () => {
     expect(optional("Channels")).toBe(true);
     expect(optional("Capacity, BTC")).toBe(false);
     el.querySelector<HTMLAnchorElement>("a[href='/lightning/rankings?by=channels']")?.click();
-    await vi.waitFor(() =>
-      expect(requests).toContain("/app/lightning/rankings/channels?limit=100"),
-    );
-    await vi.waitFor(() => expect(optional("Channels")).toBe(false));
+    await waitFor(() => expect(requests).toContain("/app/lightning/rankings/channels?limit=100"));
+    await waitFor(() => expect(optional("Channels")).toBe(false));
     expect(optional("Capacity, BTC")).toBe(true);
   });
 
@@ -1751,7 +2044,7 @@ describe("the penalties", () => {
     await shows(el, "975574x26x1");
     const previous = [...el.querySelectorAll("button")].find((b) => b.textContent === "Previous");
     previous?.click();
-    await vi.waitFor(() => expect(requests).toContain(LIST));
+    await waitFor(() => expect(requests).toContain(LIST));
     await shows(el, "Page 1 of 2");
     await shows(el, "975574x1x1");
   });
@@ -1771,7 +2064,7 @@ describe("the penalties", () => {
     }));
     replies[LIST] = json(answer());
     const el = mount(() => <PenaltiesPage />, "/lightning/penalties");
-    await vi.waitFor(() => expect(el.querySelectorAll(".ln-node-card")).toHaveLength(2));
+    await waitFor(() => expect(el.querySelectorAll(".ln-node-card")).toHaveLength(2));
     expect(el.querySelector("table")).toBeNull();
     const card = text(el.querySelector(".ln-node-card") as HTMLElement);
     expect(card).toContain("swept after 2\u00A0blocks");
@@ -1796,7 +2089,7 @@ describe("the penalties", () => {
     replies["/app/lightning/closes?days=30"] = json(closes());
     replies["/app/lightning/feed"] = json({ events: [] });
     const el = mount(() => <LightningPage />, "/regtest/lightning");
-    const section = await vi.waitFor(() => {
+    const section = await waitFor(() => {
       const s = el.querySelector("[aria-labelledby=ln-closes-title]") as HTMLElement;
       expect(s.querySelector("a")).not.toBeNull();
       return s;
@@ -1811,9 +2104,32 @@ describe("hostile names", () => {
   const searchFor = async (alias: string) => {
     replies["/app/lightning/search?q=acinq"] = json({ nodes: [impostor(alias)], channels: [] });
     const el = mount(() => <SearchPage />, "/lightning/search?q=acinq");
-    await vi.waitFor(() => expect(el.querySelector(".ln-alias")).not.toBeNull());
+    await waitFor(() => expect(el.querySelector(".ln-alias")).not.toBeNull());
     return el;
   };
+
+  it("draws a node's colour only from a checked #rrggbb, as a custom property", async () => {
+    const markOf = async (color: unknown) => {
+      replies["/app/lightning/search?q=acinq"] = json({
+        nodes: [{ ...impostor("ACINQ"), color }],
+        channels: [],
+      });
+      clearApiCache();
+      const el = mount(() => <SearchPage />, "/lightning/search?q=acinq");
+      await waitFor(() => expect(el.querySelector(".ln-alias")).not.toBeNull());
+      return el.querySelector<HTMLElement>(".ln-mark");
+    };
+    const good = await markOf("#A1b2C3");
+    expect(good?.style.getPropertyValue("--node")).toBe("#a1b2c3");
+    expect(good?.classList.contains("ln-mark--none")).toBe(false);
+    expect(good?.getAttribute("aria-hidden")).toBe("true");
+    for (const bad of ["red", "#fff", "#12345g", "url(x)", "#a1b2c3;background:url(x)", null]) {
+      const mark = await markOf(bad);
+      // Anything else is a node that announced no colour: the ring alone, nothing set.
+      expect(mark?.classList.contains("ln-mark--none")).toBe(true);
+      expect(mark?.getAttribute("style") ?? "").toBe("");
+    }
+  });
 
   it("shows markup as text and builds no element from it", async () => {
     const el = await searchFor("<b>ACINQ</b><img src=x>");
@@ -1896,7 +2212,7 @@ describe("the transaction page's note", () => {
   it("shows nothing for an ordinary transaction", async () => {
     replies[`/app/lightning/tx/${CLOSING}`] = json({ opened: [], closed: [] });
     const el = mount(() => <Note />, `/tx/${CLOSING}`);
-    await vi.waitFor(() => expect(requests).toContain(`/app/lightning/tx/${CLOSING}`));
+    await waitFor(() => expect(requests).toContain(`/app/lightning/tx/${CLOSING}`));
     flush();
     expect(text(el)).toBe("");
   });
@@ -1912,7 +2228,7 @@ describe("the transaction page's note", () => {
   it("asks only the status where Lightning is off, and only once a tab", async () => {
     replies["/app/lightning/status"] = json({ state: "off" });
     mount(() => <Note />, `/testnet4/tx/${CLOSING}`);
-    await vi.waitFor(() => expect(requests).toStrictEqual(["/testnet4/app/lightning/status"]));
+    await waitFor(() => expect(requests).toStrictEqual(["/testnet4/app/lightning/status"]));
     await new Promise((resolve) => {
       setTimeout(resolve, 20);
     });

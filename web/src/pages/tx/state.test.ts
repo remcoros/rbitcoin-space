@@ -5,6 +5,7 @@ import { txTopic, type TxMessage } from "../../lib/track-topics";
 import {
   announcement,
   answered,
+  confirmedWhileOpen,
   EMPTY,
   group,
   heard,
@@ -19,8 +20,6 @@ import {
   duration,
   type Shown,
   shown,
-  STRIP_BLOCKS,
-  stripPlace,
 } from "./state";
 
 const A = "a".repeat(64);
@@ -349,6 +348,31 @@ describe("what is announced", () => {
   });
 });
 
+describe("when the chime plays", () => {
+  const s = (m: Model): Shown => shown(m);
+  const waits = s(run(waiting, mempool()));
+  const confirms = s(run(waiting, confirmed()));
+  it("plays when it confirms in front of the reader, from whatever the page showed", () => {
+    expect(confirmedWhileOpen(waits, confirms)).toBe(true);
+    // Waiting over HTTP while the socket is down: the next poll finds it mined.
+    expect(confirmedWhileOpen(s(run(waiting)), s(run(waiting, mined)))).toBe(true);
+    // A version shown replaced or dropped that is mined after all, or one opened before it was
+    // broadcast.
+    expect(confirmedWhileOpen(s(run(waiting, replaced())), confirms)).toBe(true);
+    expect(confirmedWhileOpen(s(run(waiting, evicted())), confirms)).toBe(true);
+    expect(confirmedWhileOpen(s(run("missing")), s(run("missing", mined)))).toBe(true);
+    // Sent back by a reorganisation and mined again.
+    expect(confirmedWhileOpen(s(run(mined, mempool())), confirms)).toBe(true);
+  });
+
+  it("stays quiet on the first load, and for a confirmed transaction that only moves", () => {
+    expect(confirmedWhileOpen(s(EMPTY), s(run(mined)))).toBe(false);
+    expect(confirmedWhileOpen(confirms, s(run(waiting, confirmed(HASH2, 975_531))))).toBe(false);
+    expect(confirmedWhileOpen(confirms, waits)).toBe(false);
+    expect(confirmedWhileOpen(waits, s(run(waiting, replaced())))).toBe(false);
+  });
+});
+
 describe("the position in words", () => {
   const p = (block: number, aheadTxs = 1022) => ({
     block,
@@ -377,6 +401,11 @@ describe("the position in words", () => {
     );
     expect(place(p(7), "mainnet").when).toMatch(/^Not soon: more than 1 hour 10 minutes/);
     expect(place(p(2), "regtest").when).toMatch(/^Regtest has no block schedule/);
+    // Shrincsnet's blocks come every 150 seconds.
+    expect(place(p(2), "shrincsnet").when).toBe(
+      "Roughly 7.5 minutes at the usual pace of a block every 2.5 minutes, if nothing that pays more arrives.",
+    );
+    expect(place(p(0), "shrincsnet").when).toMatch(/on average 2.5 minutes away.*more than 5\./);
     expect(duration(40)).toBe("40 minutes");
     expect(duration(120)).toBe("2 hours");
     expect(duration(60)).toBe("1 hour");
@@ -429,7 +458,7 @@ describe("the routes", () => {
   });
 });
 
-describe("the summary's block strip", () => {
+describe("the projected block in a few words", () => {
   const at = (block: number, blocks = 8) => ({
     block,
     blocks,
@@ -438,37 +467,10 @@ describe("the summary's block strip", () => {
     aheadTxs: 0,
   });
 
-  it("puts a waiting transaction in its projected block, the next one beside the line", () => {
-    expect(stripPlace({ position: at(0) })).toStrictEqual({ projected: 8, mined: 0, here: 7 });
-    expect(stripPlace({ position: at(2) })).toStrictEqual({ projected: 8, mined: 0, here: 5 });
+  it("names the next block, a later one, and the last, which holds everything after it", () => {
     expect(placeShort(at(0))).toBe("Next block");
     expect(placeShort(at(2))).toBe("~3 blocks");
-    // A projection of one block has only the next.
-    expect(stripPlace({ position: at(0, 1) })).toStrictEqual({ projected: 1, mined: 0, here: 0 });
-  });
-
-  it("puts one deep in the queue in the farthest slot, which holds everything after it", () => {
-    expect(stripPlace({ position: at(7) })).toStrictEqual({ projected: 8, mined: 0, here: 0 });
-    // A position past the projection's last block still lands in it, never off the strip.
-    expect(stripPlace({ position: at(12) })).toStrictEqual({ projected: 8, mined: 0, here: 0 });
     expect(placeShort(at(7))).toBe("7+ blocks");
-  });
-
-  it("puts a mined one past the line, the blocks found since between, six in all", () => {
-    expect(stripPlace({ confirmations: 1 })).toStrictEqual({ projected: 5, mined: 1, here: 5 });
-    expect(stripPlace({ confirmations: 3 })).toStrictEqual({ projected: 3, mined: 3, here: 5 });
-    // Settled: six solid blocks, its own the farthest; nothing left to come.
-    expect(stripPlace({ confirmations: 400 })).toStrictEqual({
-      projected: 0,
-      mined: STRIP_BLOCKS,
-      here: STRIP_BLOCKS - 1,
-    });
-    // The tip not known yet: its own block, at least.
-    expect(stripPlace({ confirmations: undefined })).toStrictEqual({
-      projected: 5,
-      mined: 1,
-      here: 5,
-    });
   });
 });
 

@@ -227,6 +227,25 @@ export function frames(page: Page): Promise<void> {
   );
 }
 
+/** Waits until the page has stopped scrolling: a smooth scroll a link started has ended. */
+export function scrolled(page: Page): Promise<void> {
+  return page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        let still = 0;
+        let last = `${scrollX},${scrollY}`;
+        const step = () => {
+          const now = `${scrollX},${scrollY}`;
+          still = now === last ? still + 1 : 0;
+          last = now;
+          if (still >= 3) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+}
+
 /** The page holds: no faults, once whatever follows a change has had a moment to settle. */
 export async function layoutHolds(page: Page, label: string) {
   await expect(async () => {

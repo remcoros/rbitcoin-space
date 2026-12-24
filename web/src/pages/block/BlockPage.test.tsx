@@ -3,7 +3,7 @@ import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUDIT } from "../../components/audit/fakes";
-import { FakeSocket } from "../../lib/fakes";
+import { FakeSocket, fakeBlock } from "../../lib/fakes";
 import { clearApiCache } from "../../lib/api";
 import { type BlockSummary, clearSummaries } from "../../lib/summary";
 import type { Block, BlockStatus, Transaction } from "../../lib/esplora";
@@ -19,6 +19,7 @@ vi.mock(import("../../lib/config"), () => ({
       networks: ["mainnet" as const],
       version: "",
       ark: {},
+      nodes: [],
       broadcast: false,
       ...config,
     }),
@@ -201,7 +202,12 @@ const fact = (el: Element, label: string) =>
       .find((f) => f.querySelector("dt")?.textContent === label)
       ?.querySelector("dd") ?? document.createElement("dd"),
   );
-const until = <T,>(fn: () => T) => vi.waitFor(fn, { timeout: 2000 });
+const until = <T,>(fn: () => T) => vi.waitFor(fn, { timeout: 2000, interval: 2 });
+/** The strip's newest ten from `tip`, this page's block among them at its height. */
+const stripBlocks = (tip: number) =>
+  Array.from({ length: 10 }, (_, i) =>
+    tip - i === block.height ? { ...fakeBlock(tip - i), id: HASH } : fakeBlock(tip - i),
+  );
 
 describe("BlockPage", () => {
   it("shows skeletons until the data arrives", () => {
@@ -310,6 +316,23 @@ describe("BlockPage", () => {
       (a) => a.textContent === "Foundry USA",
     );
     expect(link?.getAttribute("href")).toBe("/mining/pool/foundryusa");
+    expect(link?.getAttribute("title")).toBe("Foundry USA");
+    // The pool's colour chip leads the name, inside the link; the name keeps the text colour.
+    const chip = link?.querySelector<HTMLElement>(".pool-name__chip");
+    expect(chip?.style.getPropertyValue("--chip")).toBe("var(--pool-1)");
+    expect(link?.firstElementChild).toBe(chip);
+  });
+
+  it("gives a pool off the coloured list the shared grey chip", async () => {
+    const miner = { name: "<b>Tiny</b> Pool", slug: "tinypool" };
+    serve({ ...normal(), [summaryPath(HASH)]: { body: [{ ...SUMMARY, miner }] } });
+    const el = open(`/block/${HASH}`);
+    await until(() => expect(fact(el, "Miner")).toContain("<b>Tiny</b> Pool"));
+    const link = el.querySelector<HTMLAnchorElement>('.block-fact a[href="/mining/pool/tinypool"]');
+    expect(link?.textContent).toBe("<b>Tiny</b> Pool");
+    expect(link?.querySelector("b")).toBeNull();
+    const chip = link?.querySelector<HTMLElement>(".pool-name__chip");
+    expect(chip?.style.getPropertyValue("--chip")).toBe("var(--pool-other)");
   });
 
   it("says Unknown as such, never the miner's own tag", async () => {
@@ -389,7 +412,7 @@ describe("BlockPage", () => {
   });
 
   it("waits out a busy server without showing an error, as Retry-After says", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0); // no jitter
     const busy = (code: number, after: string): Reply => ({
       status: code,
@@ -408,11 +431,14 @@ describe("BlockPage", () => {
       return served(input);
     });
     const el = open(`/block/${HASH}`);
+    await until(() => expect(asked).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(1000);
     await until(() => expect(asked).toHaveLength(2));
     // No error while a retry is pending, and none sooner than Retry-After.
     expect(el.querySelector(".block-fact__retry")).toBeNull();
     expect(text(el)).not.toContain("Busy");
     expect(fact(el, "Median fee rate")).toBe("");
+    await vi.advanceTimersByTimeAsync(2000);
     await until(() => expect(fact(el, "Median fee rate")).toContain("1.09 sat/vB"));
     expect(asked).toHaveLength(3);
     const [a = 0, b = 0, c = 0] = asked;
@@ -491,6 +517,56 @@ describe("BlockPage", () => {
     await until(() => expect(el.querySelector(".block-fact__retry")).not.toBeNull());
     history.set({ value: `/block/${HASH}` });
     await until(() => expect(fact(el, "Median fee rate")).toContain("1.09 sat/vB"));
+  });
+
+  it("marks the block on the strip above the page, its link the current page", async () => {
+    // The strip a block behind the status reply's tip: its tag counts from its own.
+    serve({ ...normal(), "/blocks": { body: stripBlocks(975_419) } });
+    const el = open(`/block/${HASH}`);
+    const tile = await until(() => {
+      const t = el.querySelector<HTMLElement>(".block-strip .strip-tile--marked");
+      expect(t).not.toBeNull();
+      return t as HTMLElement;
+    });
+    expect(tile.dataset["height"]).toBe("975411");
+    expect(text(tile.querySelector(".strip-tile__tag") as Element)).toBe(
+      "This block9 confirmations",
+    );
+    expect(tile.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+    // A new block moves the count on with the strip, whatever the status reply said.
+    const socket = FakeSocket.last();
+    socket.hello({ network: "mainnet" });
+    socket.receive({ topic: "blocks", type: "block", block: fakeBlock(975_420) });
+    await until(() =>
+      expect(text(el.querySelector(".strip-tile--marked .strip-tile__tag") as Element)).toBe(
+        "This block10 confirmations",
+      ),
+    );
+    // The strip is a section of this page, under its own heading.
+    expect(text(el.querySelector(".block-strip h2") as Element)).toBe("Blocks");
+    expect(el.querySelectorAll("h1")).toHaveLength(1);
+  });
+
+  it("marks nothing on the strip where another block stands at its height", async () => {
+    // A reorganisation the strip has heard of and this page has not.
+    const list = Array.from({ length: 10 }, (_, i) => fakeBlock(975_420 - i));
+    serve({ ...normal(), "/blocks": { body: list } });
+    const el = open(`/block/${HASH}`);
+    await until(() => expect(el.querySelectorAll(".block-strip li[data-height]")).toHaveLength(10));
+    await until(() => expect(text(el.querySelector("h1") as Element)).toBe("Block 975 411"));
+    expect(el.querySelector(".strip-tile--marked")).toBeNull();
+  });
+
+  it("marks nothing on the strip for a block off the best chain", async () => {
+    const list = stripBlocks(975_420);
+    serve({
+      ...normal(),
+      "/blocks": { body: list },
+      [`/block/${HASH}/status`]: status({ in_best_chain: false }),
+    });
+    const el = open(`/block/${HASH}`);
+    await until(() => expect(el.querySelectorAll(".block-strip li[data-height]")).toHaveLength(10));
+    expect(el.querySelector(".strip-tile--marked")).toBeNull();
   });
 
   it("counts confirmations from the tip the status reply is stamped with", async () => {
@@ -715,7 +791,7 @@ describe("BlockPage", () => {
     serve({ ...normal(), [`/block/${HASH}`]: (n) => (n === 1 ? down : { body: block }) });
     const el = open(`/block/${HASH}`);
     const retry = await until(() => {
-      const b = el.querySelector<HTMLButtonElement>(".state--error button");
+      const b = el.querySelector<HTMLButtonElement>(".block-page .state--error button");
       expect(b).not.toBeNull();
       return b as HTMLButtonElement;
     });
@@ -881,6 +957,43 @@ describe("BlocksPage", () => {
     expect(el.querySelectorAll("tbody .block-sv2")).toHaveLength(1);
   });
 
+  it("puts each miner's pool colour chip in its link, grey for a pool off the list", async () => {
+    const rows = list(975_420);
+    const table: typeof replies = {
+      "/blocks": { body: rows },
+      "/blocks/975410": { body: [] },
+      "/blocks/tip/height": { body: "975420" },
+    };
+    const pools = [
+      { name: "AntPool", slug: "antpool" },
+      { name: "Unknown", slug: "unknown" },
+      { name: "<img src=x onerror=alert(1)>", slug: "odd" },
+    ];
+    for (const [i, b] of rows.entries()) {
+      const miner = pools[i];
+      table[summaryPath(b.id)] = { body: [{ ...SUMMARY, id: b.id, ...(miner && { miner }) }] };
+    }
+    serve(table);
+    const el = open("/blocks");
+    const header = [...el.querySelectorAll("thead th")].map((th) => text(th));
+    const col = header.indexOf("Miner");
+    const cell = (i: number) => el.querySelectorAll("tbody tr")[i]?.querySelectorAll("td")[col];
+    await until(() => expect(text(cell(2) as Element)).toBe("<img src=x onerror=alert(1)>"));
+    const chip = (i: number) =>
+      cell(i)?.querySelector<HTMLElement>("a .pool-name__chip")?.style.getPropertyValue("--chip");
+    expect(chip(0)).toBe("var(--pool-2)");
+    expect(chip(1)).toBe("var(--pool-other)");
+    expect(chip(2)).toBe("var(--pool-other)");
+    const link = cell(0)?.querySelector("a");
+    expect(link?.getAttribute("href")).toBe("/mining/pool/antpool");
+    expect(link?.getAttribute("title")).toBe("AntPool");
+    expect(link?.textContent).toBe("AntPool");
+    expect(el.querySelector("img")).toBeNull();
+    // A block the server names no miner for keeps its dash, and no chip.
+    await until(() => expect(text(cell(3) as Element)).toBe("–"));
+    expect(cell(3)?.querySelector(".pool-name__chip")).toBeNull();
+  });
+
   it("refuses a bad height", () => {
     serve({});
     const el = open("/blocks/abc");
@@ -1037,7 +1150,7 @@ describe("BlockPage's Lightning panel", () => {
     await until(() => expect(calls).toContain(lnPath));
     await moment();
     expect(el.querySelector(".blk-ln")).toBeNull();
-    expect(el.querySelector(".state--error, [role=alert]")).toBeNull();
+    expect(el.querySelector(".block-page :is(.state--error, [role=alert])")).toBeNull();
     expect(text(el.querySelector("h1") as Element)).toBe("Block 975 411");
   });
 });

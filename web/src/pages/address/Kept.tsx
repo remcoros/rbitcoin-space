@@ -24,7 +24,7 @@ import { formatBtc, formatBtcScale, groupDigits } from "../../lib/format";
 import { paths } from "../../lib/network";
 import type { Ledger, LedgerTx } from "./ledger";
 import { UnconfirmedTransactions, useUnconfirmed } from "./Large";
-import { Notice } from "./parts";
+import { BalanceFade, Notice } from "./parts";
 import { Totals } from "./Totals";
 import "../../components/SectionHeader.css";
 
@@ -105,6 +105,7 @@ function KeptChart(props: { ledger: Tracked }) {
         >
           {(p) => (
             <Pending>
+              <BalanceFade />
               <Chart
                 label="Confirmed balance after each block, since this server began keeping it"
                 x={p().map((q) => q.time)}
@@ -116,7 +117,8 @@ function KeptChart(props: { ledger: Tracked }) {
                   {
                     name: "Balance",
                     values: p().map((q) => q.balance),
-                    draw: "step",
+                    // Chart fills it only over an axis from zero: this one is cut unless the balance nears it.
+                    draw: "step-area",
                     until: Math.max(now(), p().at(-1)?.time ?? 0),
                     format: btc,
                     rawUnit: "sat",
@@ -264,6 +266,7 @@ export function AddingUp(props: { ledger: Ledger }) {
   const now = useNow();
   // The seconds the server reported, counted on from when the page heard them.
   const heard = createMemo(() => {
+    // oxlint-disable-next-line typescript/no-meaningless-void-operator -- read only to track it
     void props.ledger;
     return untrack(now);
   });

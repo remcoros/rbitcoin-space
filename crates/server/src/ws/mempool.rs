@@ -697,16 +697,37 @@ fn latest(list: &[Seen]) -> Value {
 // The log.
 
 /// The label of a node failure, for the log. Classified from our own clients' error text, which
-/// is all `SourceError::Failed` keeps.
+/// is all `SourceError::Failed` keeps: by the prefix our code writes, never by the node's words
+/// after it, so a node's message cannot pick the label.
 fn error_label(e: &SourceError) -> &'static str {
+    const PREFIXES: [(&str, &str); 19] = [
+        ("rpc request timed out", "timeout"),
+        ("esplora request timed out", "timeout"),
+        ("rpc unavailable: ", "unavailable"),
+        ("esplora unavailable: ", "unavailable"),
+        ("rpc response did not decode: ", "decode"),
+        ("esplora response did not decode: ", "decode"),
+        ("rpc authentication failed", "auth"),
+        ("rpc error ", "rpc_error"),
+        ("rpc request too big", "request_too_big"),
+        ("not found", "not_found"),
+        ("rejected (", "refused"),
+        ("chain view moved", "chain_moved"),
+        ("history too large for an unpaged answer", "too_big"),
+        ("address index disabled on the node", "config"),
+        ("internal routes need a unix-socket endpoint", "config"),
+        ("invalid rpc endpoint: ", "config"),
+        ("invalid esplora endpoint: ", "config"),
+        (mempool::UNSTAMPED_TIP, "unstamped_tip"),
+        (mempool::WRONG_BLOCK, "wrong_block"),
+    ];
     match e {
         SourceError::Busy => "busy",
         SourceError::TooBig => "response_too_big",
-        SourceError::Failed(m) if m.contains("timed out") => "timeout",
-        SourceError::Failed(m) if m.contains("unavailable") => "unavailable",
-        SourceError::Failed(m) if m.contains("did not decode") => "decode",
-        SourceError::Failed(m) if m.contains("authentication") => "auth",
-        SourceError::Failed(_) => "failed",
+        SourceError::Failed(m) => PREFIXES
+            .iter()
+            .find(|(p, _)| m.starts_with(p))
+            .map_or("failed", |(_, label)| label),
     }
 }
 

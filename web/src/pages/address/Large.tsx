@@ -91,9 +91,12 @@ export function LargeAddress(props: { address: string; note?: JSX.Element }) {
           <p class="address-unshown">
             Its balance, unspent outputs and confirmed transactions are not shown.{" "}
             <Show when={size()} fallback="It has more history than this server's node adds up,">
-              {(s) =>
-                `The node adds up only addresses paid by at most ${groupDigits(s().cap)} transactions,`
-              }
+              {(s) => (
+                <>
+                  The node adds up only addresses paid by at most {groupDigits(s().cap)}{" "}
+                  transactions,
+                </>
+              )}
             </Show>{" "}
             and reading even its newest confirmed transactions would keep the node busy for tens of
             seconds or more.

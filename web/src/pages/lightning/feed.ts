@@ -145,6 +145,37 @@ export const isCloses = (v: unknown): v is Closes =>
   obj(v["total"]) &&
   COUNTS.every((k) => num((v["total"] as Obj)[k]));
 
+/** One span's channels funded and closed by kind (`/app/lightning/flows`). */
+export interface FlowSpan {
+  time: number;
+  opened: number;
+  cooperative: number;
+  force: number;
+  penalty: number;
+  other: number;
+}
+
+export interface Flows {
+  period: string;
+  time: number;
+  /** Each span's length, seconds: an hour, six hours or a day. */
+  step: number;
+  spans: FlowSpan[];
+}
+
+const SPAN_COUNTS = ["time", "opened", "cooperative", "force", "penalty", "other"];
+const isSpan = (v: unknown): v is FlowSpan => obj(v) && SPAN_COUNTS.every((k) => num(v[k]));
+export const isFlows = (v: unknown): v is Flows =>
+  obj(v) &&
+  str(v["period"]) &&
+  num(v["time"]) &&
+  num(v["step"]) &&
+  v["step"] > 0 &&
+  list(v["spans"], isSpan);
+
+/** Every close in a span, whatever its kind. */
+export const closedIn = (s: FlowSpan) => s.cooperative + s.force + s.penalty + s.other;
+
 // The feed's list.
 
 /** Rows the page holds of each kind, and the most it shows at once. */
@@ -250,4 +281,18 @@ export function moversFor(
     Math.abs(measure === "capacity" ? r.capacity_change : r.channels_change);
   // The ten largest either way are among the ten largest each way.
   return sorted([...up, ...down], (a, b) => change(b) - change(a)).slice(0, 10);
+}
+
+/** The smallest and largest capacities a feed's bar spans, sats: 10 000 sats to 10 BTC. */
+const CAP_FLOOR = 1e4;
+const CAP_CEILING = 1e9;
+
+/**
+ * A channel's capacity as a share of the feed's bar, on a log scale from 10 000 sats to 10 BTC:
+ * never less than a sliver, so the smallest channel still has a mark.
+ */
+export function capacityShare(sats: number): number {
+  if (!(sats > CAP_FLOOR)) return 0.04;
+  const share = Math.log10(sats / CAP_FLOOR) / Math.log10(CAP_CEILING / CAP_FLOOR);
+  return Math.min(1, Math.max(0.04, share));
 }

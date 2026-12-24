@@ -21,6 +21,19 @@
   "settings": { "jsx-a11y": { "attributes": { "for": ["htmlFor", "for"] } } },
   "ignorePatterns": ["dist"],
   "rules": {
+    // Every root app code made was made in a ref callback, which Solid 2 refuses (FRONTEND.md 10).
+    "eslint/no-restricted-imports": [
+      "error",
+      {
+        "paths": [
+          {
+            "name": "solid-js",
+            "importNames": ["createRoot"],
+            "message": "A ref or effect callback owns nothing, so a root made there throws in development. Set up from a ref with owned() (components/owned.ts), which returns the teardown, and create primitives in the component body."
+          }
+        ]
+      }
+    ],
     // Tuned rather than off.
     "import/no-unassigned-import": ["error", { "allow": ["**/*.css"] }],
     // Optional boolean and string props are tested by truth everywhere in Solid; numbers and
@@ -151,6 +164,8 @@
       "files": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/components/test-utils.tsx"],
       "plugins": ["vitest"],
       "rules": {
+        // Tests mount and dispose their own roots.
+        "eslint/no-restricted-imports": "off",
         // Fake servers in tests branch on the request, and stubs are empty or async on purpose.
         "vitest/no-conditional-in-test": "off",
         "eslint/no-empty-function": "off",
@@ -171,6 +186,24 @@
         "vitest/no-hooks": "off",
         "vitest/require-hook": "off",
         "vitest/padding-around-test-blocks": "off",
+        // expectSameNodes (components/test-utils.tsx) asserts by identity, which expect cannot.
+        "vitest/expect-expect": [
+          "error",
+          {
+            "assertFunctionNames": [
+              "expect",
+              "expectTypeOf",
+              "assert",
+              "assertType",
+              "expectSameNodes"
+            ]
+          }
+        ],
+        // The same taste, added in oxlint 1.96: blank lines between a test's statements.
+        "vitest/padding-around-all": "off",
+        "vitest/padding-around-expect-groups": "off",
+        "vitest/padding-around-before-each-blocks": "off",
+        "vitest/padding-around-after-each-blocks": "off",
         // A unit test never passes or fails on how fast the machine is (docs/CI.md "Rules for
         // tests"), so it reads no clock to time a run.
         "eslint/no-restricted-properties": [
