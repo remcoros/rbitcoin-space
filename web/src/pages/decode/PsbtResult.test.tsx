@@ -238,7 +238,7 @@ describe("PSBT decoding on /decode", () => {
   it("offers opt-in prevout lookup when input UTXO amounts are missing, never fetching automatically", async () => {
     const raw = makeSamplePsbt({ withUtxo: false });
     services["/app/config"] = () =>
-      Response.json({ networks: ["mainnet"], version: "0.6.0", broadcast: true });
+      Response.json({ networks: ["mainnet"], version: "0.7.0", broadcast: true });
     services["/api/v1/prevouts"] = () =>
       Response.json([
         {
@@ -275,7 +275,7 @@ describe("PSBT decoding on /decode", () => {
     services["/app/config"] = () =>
       Response.json({
         networks: ["mainnet", "signet", "testnet4"],
-        version: "0.6.0",
+        version: "0.7.0",
         broadcast: true,
       });
 
@@ -303,7 +303,7 @@ describe("PSBT decoding on /decode", () => {
     const raw = makeSamplePsbt({ withUtxo: false, inputs: 205 });
     const batches: { txid: string; vout: number }[][] = [];
     services["/app/config"] = () =>
-      Response.json({ networks: ["mainnet"], version: "0.6.0", broadcast: false });
+      Response.json({ networks: ["mainnet"], version: "0.7.0", broadcast: false });
     services["/api/v1/prevouts"] = (init) => {
       const rawBody = typeof init?.body === "string" ? init.body : "[]";
       const req = JSON.parse(rawBody) as { txid: string; vout: number }[];
@@ -358,7 +358,7 @@ describe("PSBT decoding on /decode", () => {
     // Finalized with a 64-byte Taproot key-path sig, missing UTXO at parse time
     const raw = makeSamplePsbt({ withUtxo: false, finalized: true });
     services["/app/config"] = () =>
-      Response.json({ networks: ["mainnet"], version: "0.6.0", broadcast: true });
+      Response.json({ networks: ["mainnet"], version: "0.7.0", broadcast: true });
     // Node returns P2WPKH prevout -> 1-item witness is INVALID for P2WPKH!
     services["/api/v1/prevouts"] = () =>
       Response.json([
@@ -418,7 +418,7 @@ describe("PSBT decoding on /decode", () => {
 
     // The config lands while the lookup is still out: the handoff must not go ahead.
     resolveBroadcastConfig(
-      Response.json({ networks: ["mainnet"], version: "0.6.0", broadcast: true }),
+      Response.json({ networks: ["mainnet"], version: "0.7.0", broadcast: true }),
     );
     await settle();
     expect(seen.pathname).toBe("/decode");
@@ -488,7 +488,7 @@ describe("PSBT decoding on /decode", () => {
     await waitFor(() => expect(text(el)).toContain("Invalid final data"));
 
     // Only then does the config return: the handoff must not go ahead.
-    resolveConfig(Response.json({ networks: ["mainnet"], version: "0.6.0", broadcast: true }));
+    resolveConfig(Response.json({ networks: ["mainnet"], version: "0.7.0", broadcast: true }));
     await settle();
     expect(seen.pathname).toBe("/decode");
   });
@@ -520,7 +520,7 @@ describe("PSBT decoding on /decode", () => {
   it("extracts a finalized PSBT locally and checks broadcast config only on click", async () => {
     const raw = makeSamplePsbt({ withUtxo: true, finalized: true });
     services["/app/config"] = () =>
-      Response.json({ networks: ["mainnet"], version: "0.6.0", broadcast: false });
+      Response.json({ networks: ["mainnet"], version: "0.7.0", broadcast: false });
 
     const el = mount(() => <DecodePage />, "/decode");
     submitBox(el, toBase64(raw));
